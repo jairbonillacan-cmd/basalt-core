@@ -116,6 +116,15 @@ export default {
       return new Response(loginRes.body, { status: loginRes.status, headers });
     }
 
+    // 5b2. Billetera de boletos (`/tickets`) — privada, sin caché pública ni Set-Cookie SSR
+    if (pathname === "/tickets" || pathname === "/tickets/") {
+      const ticketsRes = await handler.fetch(request);
+      const headers = new Headers(ticketsRes.headers);
+      headers.delete("set-cookie");
+      headers.set("Cache-Control", "private, no-store");
+      return new Response(ticketsRes.body, { status: ticketsRes.status, headers });
+    }
+
     // 5c. Página pública de evento `/e/{slug}` — Outer/Inner Cache zero-cookie con Cache-Tag `event:{slug}`
     if (pathname.startsWith("/e/")) {
       const slug = pathname.slice(3);

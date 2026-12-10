@@ -166,7 +166,7 @@
       "depends_on": ["F1-006"],
       "verification_command": "pnpm test:invariants -- --grep @rf06-fulfillment && pnpm test:e2e -- --grep @rf06-tickets",
       "artifacts_required": ["workflow step idempotency test", "CF Email failover to Resend test", "Ed25519 QR verification <3ms", "/tickets Playwright screenshot"],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F1-008",

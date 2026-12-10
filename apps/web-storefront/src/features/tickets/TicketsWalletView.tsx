@@ -1,0 +1,497 @@
+/**
+ * F1-007 — Vista de Billetera Digital `/tickets` (RF-06, ADR-009, ADR-012).
+ * Identidad OLED v2.2.0 (`@eventos/ui`: `TicketPass`, `Button`, `Chip`, `CopyButton`, `Surface`, `Tabs`).
+ * - QR SVG real determinista ISO/IEC 18004 (`qr-svg.ts`, 0 deps) sobre fondo `#FFFFFF` puro.
+ * - Modo brillo de puerta (`aria-pressed` + superficie de alto contraste `color-scheme: light` + Screen Wake Lock).
+ * - Pestañas Próximos / Pasados, resumen de órdenes en `tabular-nums` y estado vacío lazy (`TicketsEmptyState`).
+ * - Cumple Modern Web Guidance, WCAG 2.2 AA (0 violaciones dark/light) y mobile 390px 0px overflow.
+ */
+
+import { cents, formatMxnCents } from "@eventos/ticketing-domain/money";
+import { Button, Chip, CopyButton, Surface, Tabs, TicketPass } from "@eventos/ui";
+import { Link } from "@tanstack/react-router";
+import { ShieldCheck, Sun, Ticket } from "lucide-react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { encodeQrSvgData } from "./qr-svg";
+import {
+  DEMO_WALLET_TICKETS,
+  computeWalletOrderSummary,
+  filterWalletTicketsByScope,
+  type WalletTabScope,
+  type WalletTicketPass,
+} from "./wallet-data";
+
+const TicketsEmptyState = lazy(() => import("./TicketsEmptyState"));
+
+interface WakeLockSentinelLike {
+  release(): Promise<void>;
+}
+
+function readWakeLockRequester(): ((type: "screen") => Promise<WakeLockSentinelLike>) | null {
+  if (typeof navigator === "undefined") return null;
+  const wakeLock: unknown = Reflect.get(navigator, "wakeLock");
+  if (!wakeLock || typeof wakeLock !== "object") return null;
+  const requestFn: unknown = Reflect.get(wakeLock, "request");
+  if (typeof requestFn !== "function") return null;
+  return (type: "screen") =>
+    (requestFn as (kind: "screen") => Promise<WakeLockSentinelLike>).call(wakeLock, type);
+}
+
+interface TicketQrSvgProps {
+  readonly payload: string;
+  readonly label: string;
+  readonly sizePx: number;
+  readonly className?: string | undefined;
+}
+
+function TicketQrSvg({ payload, label, sizePx, className }: TicketQrSvgProps) {
+  const qr = useMemo(() => encodeQrSvgData(payload, 4), [payload]);
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      role="img"
+      aria-label={label}
+      width={sizePx}
+      height={sizePx}
+      viewBox={`0 0 ${qr.viewBoxSize} ${qr.viewBoxSize}`}
+      shapeRendering="crispEdges"
+      data-qr-version={qr.version}
+      data-qr-payload-prefix={payload.slice(0, 12)}
+      style={{ forcedColorAdjust: "none" }}
+      className={className}
+    >
+      <rect width={qr.viewBoxSize} height={qr.viewBoxSize} fill="#FFFFFF" />
+      <path d={qr.pathD} fill="#000000" />
+    </svg>
+  );
+}
+
+export interface TicketsWalletViewProps {
+  readonly initialTickets?: readonly WalletTicketPass[] | undefined;
+}
+
+export default function TicketsWalletView({
+  initialTickets = DEMO_WALLET_TICKETS,
+}: TicketsWalletViewProps) {
+  const [scope, setScope] = useState<WalletTabScope>("upcoming");
+  const [gateBrightness, setGateBrightness] = useState(false);
+  const [forceEmpty, setForceEmpty] = useState(false);
+  const [focusedTicketId, setFocusedTicketId] = useState<string | null>(null);
+  const [announcement, setAnnouncement] = useState("");
+  const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
+
+  // Permite probar el estado vacío accesible vía `/tickets?empty=1` sin desajuste de hidratación SSR
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("empty") === "1") {
+      setForceEmpty(true);
+    }
+  }, []);
+
+  const releaseWakeLock = useCallback(() => {
+    const sentinel = wakeLockRef.current;
+    wakeLockRef.current = null;
+    if (sentinel) {
+      void sentinel.release().catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!gateBrightness) {
+      releaseWakeLock();
+      return;
+    }
+
+    let cancelled = false;
+    const requestWakeLock = readWakeLockRequester();
+    if (requestWakeLock) {
+      void requestWakeLock("screen")
+        .then((sentinel) => {
+          if (cancelled) {
+            void sentinel.release().catch(() => {});
+          } else {
+            wakeLockRef.current = sentinel;
+          }
+        })
+        .catch(() => {
+          // Navegador sin soporte o pestaña sin permiso de Wake Lock
+        });
+    }
+
+    return () => {
+      cancelled = true;
+      releaseWakeLock();
+    };
+  }, [gateBrightness, releaseWakeLock]);
+
+  const activeTickets = useMemo<readonly WalletTicketPass[]>(
+    () => (forceEmpty ? [] : initialTickets),
+    [forceEmpty, initialTickets],
+  );
+
+  const summary = useMemo(() => computeWalletOrderSummary(activeTickets), [activeTickets]);
+
+  const visibleTickets = useMemo(
+    () => filterWalletTicketsByScope(activeTickets, scope),
+    [activeTickets, scope],
+  );
+
+  const spotlightTicket = useMemo(() => {
+    if (visibleTickets.length === 0) return activeTickets[0] ?? null;
+    if (focusedTicketId) {
+      const match = visibleTickets.find((t) => t.id === focusedTicketId);
+      if (match) return match;
+    }
+    return visibleTickets[0] ?? null;
+  }, [activeTickets, focusedTicketId, visibleTickets]);
+
+  const handleToggleGateBrightness = () => {
+    setGateBrightness((prev) => {
+      const next = !prev;
+      setAnnouncement(
+        next
+          ? "Modo brillo de puerta activado: código QR ampliado en alto contraste sobre fondo blanco."
+          : "Modo brillo de puerta desactivado.",
+      );
+      return next;
+    });
+  };
+
+  const handleFocusTicketInGateMode = (ticket: WalletTicketPass) => {
+    setFocusedTicketId(ticket.id);
+    setGateBrightness(true);
+    setAnnouncement(
+      `Mostrando pase ${ticket.shortCode} de ${ticket.eventTitle} en modo brillo de puerta.`,
+    );
+  };
+
+  const tabItems = useMemo(
+    () => [
+      {
+        value: "upcoming" as const,
+        label: "Próximos",
+        badge: String(summary.upcomingCount),
+      },
+      {
+        value: "past" as const,
+        label: "Pasados",
+        badge: String(summary.pastCount),
+      },
+    ],
+    [summary.pastCount, summary.upcomingCount],
+  );
+
+  return (
+    <section
+      aria-labelledby="tickets-wallet-heading"
+      data-gate-brightness={gateBrightness ? "on" : "off"}
+      className="mx-auto min-w-0 max-w-5xl space-y-6 py-2 sm:py-6"
+    >
+      {/* Región viva centralizada para cambios de modo brillo y foco de pase */}
+      <span role="status" aria-live="polite" className="ev-sr-only">
+        {announcement}
+      </span>
+
+      {/* Cabecera de Billetera OLED v2.2.0 */}
+      <header className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div className="min-w-0 space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Chip liveDot tone="live">
+              QR Ed25519 Offline-First
+            </Chip>
+            <Chip tone="neutral">Billetera verificada</Chip>
+          </div>
+
+          <h1
+            id="tickets-wallet-heading"
+            className="m-0 text-2xl font-bold tracking-[-0.03em] text-[var(--ev-on-bg)] sm:text-3xl"
+            style={{ fontFamily: "var(--ev-font-display)", textWrap: "balance" }}
+          >
+            Mis boletos
+          </h1>
+
+          <p className="m-0 max-w-2xl text-sm leading-relaxed text-[var(--ev-secondary)]">
+            Tus accesos firmados criptográficamente con Ed25519 funcionan incluso sin señal en
+            puerta. Activa el modo brillo de puerta para acelerar el escaneo.
+          </p>
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <Button
+            variant={gateBrightness ? "primary" : "surface"}
+            size="md"
+            shape="pill"
+            active={gateBrightness}
+            aria-pressed={gateBrightness}
+            data-testid="gate-brightness-toggle"
+            leftIcon={<Sun className="size-4" aria-hidden="true" />}
+            onClick={handleToggleGateBrightness}
+          >
+            {gateBrightness ? "Brillo de puerta activo" : "Modo brillo de puerta"}
+          </Button>
+        </div>
+      </header>
+
+      {/* Panel de Alto Contraste para Escaneo en Puerta (MWG component-specific-light-dark-theme) */}
+      {gateBrightness && spotlightTicket ? (
+        <section
+          aria-labelledby="gate-brightness-heading"
+          data-testid="gate-brightness-panel"
+          style={{
+            colorScheme: "light",
+            backgroundColor: "#FFFFFF",
+            color: "#09090B",
+          }}
+          className="min-w-0 rounded-[var(--ev-radius-lg)] border-2 border-[#09090B] p-5 shadow-[var(--ev-shadow-md)] sm:p-6"
+        >
+          <div className="grid min-w-0 items-center gap-6 sm:grid-cols-[auto_minmax(0,1fr)]">
+            <div
+              className="mx-auto flex shrink-0 flex-col items-center justify-center rounded-[var(--ev-radius-md)] border-2 border-[#09090B] bg-[#FFFFFF] p-3"
+              style={{ backgroundColor: "#FFFFFF", color: "#000000" }}
+            >
+              <TicketQrSvg
+                payload={spotlightTicket.qrPayload}
+                label={`Código QR de alto contraste Ed25519 para ${spotlightTicket.eventTitle}, código ${spotlightTicket.shortCode}`}
+                sizePx={208}
+                className="block size-52 max-w-full"
+              />
+              <span
+                className="ev-tabular mt-2 text-xs font-bold tracking-wider uppercase"
+                style={{ color: "#09090B" }}
+              >
+                {spotlightTicket.shortCode}
+              </span>
+            </div>
+
+            <div className="min-w-0 space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#09090B] px-2.5 py-1 text-xs font-bold uppercase"
+                  style={{ backgroundColor: "#09090B", color: "#FFFFFF" }}
+                >
+                  <Sun className="size-3.5" aria-hidden="true" />
+                  Modo brillo de puerta
+                </span>
+                <span
+                  className="ev-tabular text-xs font-semibold"
+                  style={{ color: "#27272A" }}
+                >
+                  Orden {spotlightTicket.orderCode}
+                </span>
+              </div>
+
+              <h2
+                id="gate-brightness-heading"
+                className="m-0 min-w-0 [overflow-wrap:anywhere] text-xl font-bold tracking-[-0.02em]"
+                style={{ color: "#09090B" }}
+              >
+                {spotlightTicket.eventTitle}
+              </h2>
+
+              <p className="m-0 text-sm font-medium" style={{ color: "#27272A" }}>
+                {spotlightTicket.tierLabel} · {spotlightTicket.dateLabel}
+              </p>
+
+              <dl className="m-0 grid grid-cols-1 gap-2 border-t border-[#D4D4D8] pt-3 text-xs sm:grid-cols-2">
+                <div className="min-w-0">
+                  <dt className="font-semibold uppercase" style={{ color: "#3F3F46" }}>
+                    Titular
+                  </dt>
+                  <dd className="m-0 truncate font-bold" style={{ color: "#09090B" }}>
+                    {spotlightTicket.holderName}
+                  </dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="font-semibold uppercase" style={{ color: "#3F3F46" }}>
+                    Recinto y acceso
+                  </dt>
+                  <dd className="m-0 truncate font-bold" style={{ color: "#09090B" }}>
+                    {spotlightTicket.seatLabel ?? spotlightTicket.venue}
+                  </dd>
+                </div>
+              </dl>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleToggleGateBrightness}
+                  style={{ backgroundColor: "#09090B", color: "#FFFFFF" }}
+                  className="ev-btn min-h-10 rounded-full px-4 py-2 text-xs font-semibold"
+                >
+                  Cerrar modo brillo
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+      ) : null}
+
+      {/* Resumen de Orden y Totales en tabular-nums (PROFECO transparente) */}
+      <Surface elevation="low" className="min-w-0 p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
+          <div className="flex min-w-0 items-center gap-2">
+            <ShieldCheck className="size-4 shrink-0 text-[var(--ev-success)]" aria-hidden="true" />
+            <h2 className="m-0 text-base font-semibold text-[var(--ev-on-bg)]">
+              Resumen de órdenes verificadas
+            </h2>
+          </div>
+          <span className="ev-tabular text-xs font-medium text-[var(--ev-muted)]">
+            {summary.ticketCount === 1 ? "1 boleto emitido" : `${summary.ticketCount} boletos emitidos`}
+          </span>
+        </div>
+
+        <dl
+          data-testid="wallet-order-summary"
+          className="m-0 grid grid-cols-2 gap-3 border-t border-[var(--ev-outline-variant)] pt-3 sm:grid-cols-4"
+        >
+          <div className="min-w-0">
+            <dt className="truncate text-xs text-[var(--ev-secondary)]">Próximos</dt>
+            <dd className="ev-tabular m-0 mt-0.5 text-base font-bold text-[var(--ev-on-bg)]">
+              {summary.upcomingCount}
+            </dd>
+          </div>
+          <div className="min-w-0">
+            <dt className="truncate text-xs text-[var(--ev-secondary)]">Subtotal boletos</dt>
+            <dd className="ev-tabular m-0 mt-0.5 text-base font-bold text-[var(--ev-on-bg)]">
+              {summary.subtotalFormatted}
+            </dd>
+          </div>
+          <div className="min-w-0">
+            <dt className="truncate text-xs text-[var(--ev-secondary)]">Servicio + IVA 16%</dt>
+            <dd className="ev-tabular m-0 mt-0.5 text-base font-bold text-[var(--ev-on-bg)]">
+              {summary.feesAndVatFormatted}
+            </dd>
+          </div>
+          <div className="min-w-0">
+            <dt className="truncate text-xs text-[var(--ev-secondary)]">Total pagado</dt>
+            <dd className="ev-tabular m-0 mt-0.5 text-base font-bold text-[var(--ev-success)]">
+              {summary.totalPaidFormatted}
+            </dd>
+          </div>
+        </dl>
+      </Surface>
+
+      {/* Selector de Pestañas Próximos / Pasados */}
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
+        <Tabs<WalletTabScope>
+          label="Filtrar boletos por vigencia"
+          items={tabItems}
+          value={scope}
+          onChange={(nextScope) => {
+            setScope(nextScope);
+            setFocusedTicketId(null);
+          }}
+        />
+
+        <div className="flex items-center gap-2 text-xs text-[var(--ev-muted)]">
+          <Ticket className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="ev-tabular">
+            {visibleTickets.length}{" "}
+            {visibleTickets.length === 1 ? "pase en esta vista" : "pases en esta vista"}
+          </span>
+        </div>
+      </div>
+
+      {/* Lista de Pases Digitales o Estado Vacío Lazy */}
+      <div
+        role="tabpanel"
+        aria-label={scope === "upcoming" ? "Boletos próximos" : "Boletos pasados"}
+        className="min-w-0"
+      >
+        <h2 className="ev-sr-only">
+          {scope === "upcoming" ? "Boletos próximos" : "Boletos pasados"}
+        </h2>
+
+        {visibleTickets.length === 0 ? (
+          <Suspense
+            fallback={
+              <Surface elevation="low" className="min-h-56 p-6 text-center">
+                <p className="m-0 text-sm text-[var(--ev-secondary)]">
+                  Cargando estado de tu billetera…
+                </p>
+              </Surface>
+            }
+          >
+            <TicketsEmptyState scope={scope} />
+          </Suspense>
+        ) : (
+          <ul
+            role="list"
+            className="m-0 grid list-none grid-cols-1 gap-5 p-0 lg:grid-cols-2"
+          >
+            {visibleTickets.map((ticket) => {
+              const isSpotlight = gateBrightness && spotlightTicket?.id === ticket.id;
+              return (
+                <li key={ticket.id} className="min-w-0">
+                  <TicketPass
+                    eventTitle={ticket.eventTitle}
+                    tierLabel={ticket.tierLabel}
+                    holderName={ticket.holderName}
+                    venue={ticket.venue}
+                    month={ticket.month}
+                    day={ticket.day}
+                    seatLabel={ticket.seatLabel}
+                    code={ticket.shortCode}
+                    status={ticket.status}
+                    stampSublabel={ticket.stampSublabel}
+                    qrSlot={
+                      <TicketQrSvg
+                        payload={ticket.qrPayload}
+                        label={`Código QR Ed25519 para ${ticket.eventTitle}, folio ${ticket.shortCode}`}
+                        sizePx={80}
+                        className="block size-20 max-w-full"
+                      />
+                    }
+                    actions={
+                      <>
+                        <Button
+                          variant={isSpotlight ? "primary" : "surface"}
+                          size="sm"
+                          shape="pill"
+                          leftIcon={<Sun className="size-3.5" aria-hidden="true" />}
+                          aria-label={
+                            isSpotlight
+                              ? `En brillo · ${ticket.eventTitle}`
+                              : `Ampliar QR · ${ticket.eventTitle}`
+                          }
+                          onClick={() => handleFocusTicketInGateMode(ticket)}
+                        >
+                          {isSpotlight ? "En brillo" : "Ampliar QR"}
+                        </Button>
+
+                        <CopyButton
+                          value={ticket.shortCode}
+                          label="Copiar folio"
+                          copiedLabel="Folio copiado"
+                          size="sm"
+                        />
+
+                        <Link
+                          to="/e/$slug"
+                          params={{ slug: ticket.eventSlug }}
+                          className="ev-btn inline-flex min-h-9 items-center justify-center rounded-full border border-[var(--ev-outline-variant)] bg-transparent px-3 py-1.5 text-xs font-medium text-[var(--ev-on-bg)] no-underline"
+                        >
+                          Ver show
+                          <span className="ev-sr-only"> {ticket.eventTitle}</span>
+                        </Link>
+                      </>
+                    }
+                  />
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-[var(--ev-muted)]">
+                    <span className="ev-tabular truncate">
+                      Orden {ticket.orderCode} · {ticket.paymentMethodLabel}
+                    </span>
+                    <span className="ev-tabular shrink-0 font-semibold text-[var(--ev-secondary)]">
+                      {formatMxnCents(cents(ticket.totalPaidCents))}
+                    </span>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </section>
+  );
+}

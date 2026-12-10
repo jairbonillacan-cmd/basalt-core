@@ -11,12 +11,13 @@ import {
 } from "cloudflare:workers";
 import { isValidUuid } from "@eventos/ticketing-domain";
 import { handleSearchIndexBatch } from "./consumers/search";
+import { handleWebhooksQueueBatch } from "./consumers/webhooks";
+import {
+  OrderFulfillmentWorkflow,
+  type OrderFulfillmentParams,
+} from "./workflows/order-fulfillment";
 
-export interface OrderFulfillmentParams {
-  readonly orderId: string;
-  readonly provider: string;
-  readonly externalTxId: string;
-}
+export { OrderFulfillmentWorkflow, type OrderFulfillmentParams };
 
 export interface RefundRevokeParams {
   readonly orderId: string;
@@ -27,31 +28,6 @@ export interface RefundRevokeParams {
 export interface CashlessCloseoutParams {
   readonly eventId: string;
   readonly initiatedBy: string;
-}
-
-export class OrderFulfillmentWorkflow extends WorkflowEntrypoint<Env, OrderFulfillmentParams> {
-  override async run(
-    event: WorkflowEvent<OrderFulfillmentParams>,
-    step: WorkflowStep,
-  ): Promise<{ readonly orderId: string; readonly status: "fulfilled_skeleton" }> {
-    const validated = await step.do("validate-order-payload", async () => {
-      if (!isValidUuid(event.payload.orderId)) {
-        throw new Error(`orderId UUID inválido: ${event.payload.orderId}`);
-      }
-      return {
-        orderId: event.payload.orderId,
-        provider: event.payload.provider,
-        externalTxId: event.payload.externalTxId,
-      };
-    });
-
-    await step.do("record-fulfillment-checkpoint", async () => ({
-      orderId: validated.orderId,
-      completedAtIso: new Date().toISOString(),
-    }));
-
-    return { orderId: validated.orderId, status: "fulfilled_skeleton" };
-  }
 }
 
 export class RefundAndRevokeWorkflow extends WorkflowEntrypoint<Env, RefundRevokeParams> {
@@ -114,6 +90,8 @@ export default class WorkflowsWorkerEntrypoint extends WorkerEntrypoint<Env> {
   override async queue(batch: MessageBatch): Promise<void> {
     if (batch.queue === "search-index-queue") {
       await handleSearchIndexBatch(batch, this.env);
+    } else if (batch.queue === "webhooks-queue") {
+      await handleWebhooksQueueBatch(batch, this.env);
     }
   }
 

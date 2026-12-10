@@ -16,6 +16,7 @@ import { Route as LoginRouteImport } from './routes/login'
 import { Route as ESlugRouteImport } from './routes/e/$slug'
 import { Route as OSlugRouteImport } from './routes/o/$slug'
 import { Route as RCodeRouteImport } from './routes/r/$code'
+import { Route as TicketsIndexRouteImport } from './routes/tickets/index'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -52,6 +53,11 @@ const RCodeRoute = RCodeRouteImport.update({
   path: '/r/$code',
   getParentRoute: () => rootRouteImport,
 } as any)
+const TicketsIndexRoute = TicketsIndexRouteImport.update({
+  id: '/tickets/',
+  path: '/tickets/',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -61,6 +67,7 @@ export interface FileRoutesByFullPath {
   '/e/$slug': typeof ESlugRoute
   '/o/$slug': typeof OSlugRoute
   '/r/$code': typeof RCodeRoute
+  '/tickets/': typeof TicketsIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -70,6 +77,7 @@ export interface FileRoutesByTo {
   '/e/$slug': typeof ESlugRoute
   '/o/$slug': typeof OSlugRoute
   '/r/$code': typeof RCodeRoute
+  '/tickets': typeof TicketsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -80,13 +88,29 @@ export interface FileRoutesById {
   '/e/$slug': typeof ESlugRoute
   '/o/$slug': typeof OSlugRoute
   '/r/$code': typeof RCodeRoute
+  '/tickets/': typeof TicketsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
-    '/' | '/$' | '/fees' | '/login' | '/e/$slug' | '/o/$slug' | '/r/$code'
+    | '/'
+    | '/$'
+    | '/fees'
+    | '/login'
+    | '/e/$slug'
+    | '/o/$slug'
+    | '/r/$code'
+    | '/tickets/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/$' | '/fees' | '/login' | '/e/$slug' | '/o/$slug' | '/r/$code'
+  to:
+    | '/'
+    | '/$'
+    | '/fees'
+    | '/login'
+    | '/e/$slug'
+    | '/o/$slug'
+    | '/r/$code'
+    | '/tickets'
   id:
     | '__root__'
     | '/'
@@ -96,6 +120,7 @@ export interface FileRouteTypes {
     | '/e/$slug'
     | '/o/$slug'
     | '/r/$code'
+    | '/tickets/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -106,6 +131,7 @@ export interface RootRouteChildren {
   ESlugRoute: typeof ESlugRoute
   OSlugRoute: typeof OSlugRoute
   RCodeRoute: typeof RCodeRoute
+  TicketsIndexRoute: typeof TicketsIndexRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -159,6 +185,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof RCodeRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/tickets/': {
+      id: '/tickets/'
+      path: '/tickets'
+      fullPath: '/tickets/'
+      preLoaderRoute: typeof TicketsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -170,6 +203,7 @@ const rootRouteChildren: RootRouteChildren = {
   ESlugRoute: ESlugRoute,
   OSlugRoute: OSlugRoute,
   RCodeRoute: RCodeRoute,
+  TicketsIndexRoute: TicketsIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

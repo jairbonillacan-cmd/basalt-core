@@ -1,0 +1,38 @@
+import { createFileRoute } from "@tanstack/react-router";
+import { Suspense, lazy } from "react";
+
+const TicketsWalletView = lazy(() => import("../../features/tickets/TicketsWalletView"));
+
+export const Route = createFileRoute("/tickets/")({
+  head: () => ({
+    meta: [
+      { title: "Mis boletos · Billetera Ed25519 | eventos.now" },
+      { name: "description", content: "Tus boletos con firma criptográfica Ed25519 offline en eventos.now." },
+      { name: "robots", content: "noindex, nofollow" },
+    ],
+  }),
+  component: TicketsWalletRoute,
+});
+
+function TicketsWalletRoute() {
+  return (
+    <Suspense
+      fallback={
+        <section
+          aria-busy="true"
+          aria-label="Cargando billetera de boletos"
+          className="mx-auto min-h-[34rem] max-w-5xl space-y-6 py-2 sm:py-6"
+        >
+          <div className="h-20 rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)]" />
+          <div className="h-28 rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)]" />
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+            <div className="h-64 rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)]" />
+            <div className="h-64 rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)]" />
+          </div>
+        </section>
+      }
+    >
+      <TicketsWalletView />
+    </Suspense>
+  );
+}
