@@ -1,0 +1,222 @@
+import { Link, createFileRoute } from "@tanstack/react-router";
+import {
+  Breadcrumb,
+  Chip,
+  DataTable,
+  Input,
+  Select,
+  Surface,
+  type DataTableColumn,
+  type SelectOption,
+} from "@eventos/ui";
+import { useMemo, useState } from "react";
+import {
+  formatIntegerCount,
+  formatMxnCents,
+  formatStudioDateTime,
+  useStudioWorkspace,
+  type StudioEventItem,
+} from "../../features/studio/studio-data";
+
+export const Route = createFileRoute("/events/")({
+  head: () => ({
+    meta: [
+      { title: "Eventos | eventos.now Studio" },
+      { name: "robots", content: "noindex, nofollow" },
+    ],
+  }),
+  component: StudioEventsListPage,
+});
+
+const STATUS_FILTER_OPTIONS: readonly SelectOption[] = [
+  { value: "all", label: "Todos los estados" },
+  { value: "published", label: "Publicados" },
+  { value: "draft", label: "Borradores" },
+  { value: "paused", label: "Pausados" },
+  { value: "ended", label: "Finalizados" },
+];
+
+function StudioEventsListPage() {
+  const { workspace } = useStudioWorkspace();
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+
+  const filteredEvents = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return workspace.events.filter((ev) => {
+      if (statusFilter !== "all" && ev.status !== statusFilter) return false;
+      if (q.length === 0) return true;
+      return (
+        ev.title.toLowerCase().includes(q) ||
+        ev.slug.toLowerCase().includes(q) ||
+        ev.venueName.toLowerCase().includes(q) ||
+        ev.cityLabel.toLowerCase().includes(q)
+      );
+    });
+  }, [searchQuery, statusFilter, workspace.events]);
+
+  const columns: readonly DataTableColumn<StudioEventItem>[] = [
+    {
+      id: "title",
+      header: "Evento y Slug",
+      sortable: true,
+      sortValue: (row) => row.title,
+      render: (row) => (
+        <div className="min-w-0 space-y-0.5">
+          <Link
+            to="/events/$eventId"
+            params={{ eventId: row.id }}
+            className="block font-semibold text-[var(--ev-on-bg)] underline-offset-4 hover:underline [overflow-wrap:anywhere]"
+          >
+            {row.title}
+          </Link>
+          <p className="m-0 font-mono text-xs text-[var(--ev-muted)] [overflow-wrap:anywhere]">
+            /e/{row.slug} · {row.venueName}
+          </p>
+        </div>
+      ),
+    },
+    {
+      id: "status",
+      header: "Estado",
+      render: (row) => (
+        <Chip tone={row.status === "published" ? "success" : row.status === "paused" ? "warning" : "neutral"}>
+          {row.status === "published"
+            ? "Publicado"
+            : row.status === "paused"
+              ? "Pausado"
+              : row.status === "ended"
+                ? "Finalizado"
+                : "Borrador"}
+        </Chip>
+      ),
+    },
+    {
+      id: "startsAt",
+      header: "Inicio",
+      sortable: true,
+      sortValue: (row) => row.startsAt,
+      render: (row) => (
+        <span className="ev-tabular whitespace-nowrap text-xs text-[var(--ev-secondary)]">
+          {formatStudioDateTime(row.startsAt)}
+        </span>
+      ),
+    },
+    {
+      id: "price",
+      header: "Precio base",
+      align: "right",
+      sortable: true,
+      sortValue: (row) =>
+        row.tiers.length > 0 ? Math.min(...row.tiers.map((t) => t.priceCents)) : 0,
+      render: (row) => {
+        const minCents =
+          row.tiers.length > 0 ? Math.min(...row.tiers.map((t) => t.priceCents)) : 0;
+        return (
+          <span className="ev-tabular whitespace-nowrap font-medium">
+            {minCents === 0 ? "Gratis" : formatMxnCents(minCents)}
+          </span>
+        );
+      },
+    },
+    {
+      id: "capacity",
+      header: "Emitidos / Aforo",
+      align: "right",
+      sortable: true,
+      sortValue: (row) => row.tiers.reduce((acc, t) => acc + t.soldCount + t.courtesiesCount, 0),
+      render: (row) => {
+        const issued = row.tiers.reduce((acc, t) => acc + t.soldCount + t.courtesiesCount, 0);
+        const cap = row.tiers.reduce((acc, t) => acc + t.capacity, 0);
+        return (
+          <span className="ev-tabular whitespace-nowrap">
+            {formatIntegerCount(issued)} / {formatIntegerCount(cap)}
+          </span>
+        );
+      },
+    },
+    {
+      id: "manage",
+      header: "Acción",
+      align: "right",
+      render: (row) => (
+        <Link
+          to="/events/$eventId"
+          params={{ eventId: row.id }}
+          className="inline-flex min-h-9 items-center justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-3 text-xs font-medium whitespace-nowrap text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)]"
+        >
+          Abrir panel
+        </Link>
+      ),
+    },
+  ];
+
+  return (
+    <div className="space-y-6 pb-8">
+      <Breadcrumb
+        items={[
+          { label: "Studio", href: "/" },
+          { label: "Eventos" },
+        ]}
+      />
+
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0 flex-1 space-y-1">
+          <h1
+            className="m-0 text-2xl font-bold tracking-tight text-[var(--ev-on-bg)]"
+            style={{ fontFamily: "var(--ev-font-display)", textWrap: "balance" }}
+          >
+            Eventos y Fases
+          </h1>
+          <p className="m-0 text-sm text-[var(--ev-secondary)]">
+            Administra tus eventos de {workspace.organization.displayName}, fases con auto-advance,
+            cortesías CSV y atribución RP.
+          </p>
+        </div>
+
+        <Link
+          to="/events/new"
+          className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-[var(--ev-radius-sm)] bg-[var(--ev-primary)] px-5 text-sm font-semibold whitespace-nowrap text-[var(--ev-on-primary)] no-underline hover:bg-[var(--ev-primary-hover)]"
+        >
+          Nuevo evento
+        </Link>
+      </div>
+
+      <Surface elevation="low" className="grid gap-4 p-4 sm:grid-cols-3">
+        <div className="min-w-0 sm:col-span-2">
+          <Input
+            id="studio-events-search"
+            type="search"
+            name="searchEvents"
+            label="Buscar evento por título, slug o venue"
+            placeholder="Ej. Solaris, Roma Norte, solaris-sessions…"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            clearable
+            onClear={() => setSearchQuery("")}
+            autoComplete="off"
+          />
+        </div>
+        <div className="min-w-0">
+          <Select
+            id="studio-events-status-filter"
+            name="statusFilter"
+            label="Filtrar por estado"
+            options={STATUS_FILTER_OPTIONS}
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+          />
+        </div>
+      </Surface>
+
+      <DataTable
+        caption="Listado de eventos de Promoter Studio"
+        rows={filteredEvents}
+        columns={columns}
+        getRowId={(row) => row.id}
+        emptyTitle="Sin eventos que coincidan"
+        emptyDescription="Ajusta tus filtros o crea un evento nuevo para comenzar."
+      />
+    </div>
+  );
+}

@@ -56,7 +56,7 @@
 
   /* Semánticos WCAG 2.2 AA (>= 4.5:1 incluso sobre tintes semánticos) */
   --ev-success: light-dark(#006d2c, #00c853);
-  --ev-warning: light-dark(#b45309, #fbbf24);
+  --ev-warning: light-dark(#92400e, #fbbf24);
   --ev-danger: light-dark(#ba1a1a, #ff7b72);
 
   /* Tintes semánticos calibrados */

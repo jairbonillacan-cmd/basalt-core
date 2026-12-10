@@ -40,6 +40,7 @@ import { createOnboardingStore, createOrgsOnboardingRoutes } from "./routes/v1/o
 import { createHoldsRoutes } from "./routes/v1/holds";
 import { createRpsRoutes } from "./routes/v1/rps";
 import { createCheckoutRoutes, createCheckoutStore } from "./routes/v1/checkout";
+import { createStudioEventsRoutes } from "./routes/v1/studio-events";
 import { createWebhookRoutes } from "./routes/webhooks";
 
 type AppEnv = {
@@ -228,6 +229,7 @@ app.route("/api/v1", createRpsRoutes({ authService }));
 app.route("/api/v1/orgs", createOrgsOnboardingRoutes({ authService, store: onboardingStore }));
 app.route("/api/v1", createHoldsRoutes());
 app.route("/api/v1", createCheckoutRoutes({ store: checkoutStore, onboardingStore }));
+app.route("/api/v1/studio", createStudioEventsRoutes({ authService, onboardingStore }));
 app.route("/api/webhooks", createWebhookRoutes({ store: checkoutStore }));
 
 app.route("/api/v1/catalog", createCatalogRoutes());

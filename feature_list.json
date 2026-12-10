@@ -202,7 +202,7 @@
       "depends_on": ["F1-004", "F1-009"],
       "verification_command": "pnpm test:e2e -- --grep @rf10-studio",
       "artifacts_required": ["Studio 0ms motion-scale check", "audit_logs written on price/courtesy mutations", "Playwright Studio E2E + axe-core pass"],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F1-011",
