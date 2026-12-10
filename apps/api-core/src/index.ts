@@ -31,6 +31,7 @@ import {
 import type { AuthService } from "./auth/service";
 import type { TrustTier } from "./auth/types";
 import { InMemoryTurnstileReplayStore } from "./middleware/turnstile";
+import { createAiCopilotRoutes } from "./features/ai-copilot";
 import {
   buildTaxonomyManifest,
   createCatalogRoutes,
@@ -1056,6 +1057,12 @@ export function createApiCoreApp(): ApiCoreAppBundle {
     createCrmRoutes({
       authService,
       store: crmStore,
+    }),
+  );
+  apiApp.route(
+    "/api/v1/studio",
+    createAiCopilotRoutes({
+      authService,
     }),
   );
   apiApp.route(

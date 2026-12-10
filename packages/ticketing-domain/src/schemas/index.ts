@@ -6,6 +6,8 @@
 import { z } from "zod";
 import { RESERVED_SLUGS, SLUG_REGEX } from "../slugs";
 
+export { z };
+
 export const uuidSchema = z.string().uuid();
 export const nonNegativeIntCentsSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 export const bpsSchema = z.number().int().min(0).max(10_000);

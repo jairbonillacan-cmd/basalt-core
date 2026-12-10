@@ -346,7 +346,7 @@
       "depends_on": ["F1-010"],
       "verification_command": "pnpm --filter @eventos/api-core test -- ai-copilot",
       "artifacts_required": ["Flyer-to-Event structured Zod extraction test", "anomaly detector card-testing alert test"],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F3-004",
