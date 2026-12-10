@@ -50,6 +50,7 @@ import {
   type OrderPaidEvent,
   type OrderRefundedEvent,
 } from "./routes/v1/checkout";
+import { createCrmRoutes, createCrmStore, type CrmStore } from "./routes/v1/crm";
 import {
   createHoldsRoutes,
   type EventCatalogDefinition,
@@ -443,6 +444,7 @@ export interface ApiCoreAppBundle {
   readonly authService: AuthService;
   readonly onboardingStore: OnboardingStore;
   readonly checkoutStore: CheckoutStore;
+  readonly crmStore: CrmStore;
   readonly rpsStore: RpsStore;
   readonly seatLocksStore: SeatLocksStore;
   readonly studioEventsStore: StudioEventsStore;
@@ -459,6 +461,7 @@ export function createApiCoreApp(): ApiCoreAppBundle {
   const authService = createAuthService({ turnstileReplayStore });
   const onboardingStore = createOnboardingStore();
   const checkoutStore = createCheckoutStore();
+  const crmStore = createCrmStore({ seedDemoData: true });
   const rpsStore = createRpsStore();
   const seatLocksStore = createSeatLocksStore({ seedDemoData: true });
   const studioEventsStore = createStudioEventsStore({ seedDemoData: true });
@@ -1042,6 +1045,13 @@ export function createApiCoreApp(): ApiCoreAppBundle {
     }),
   );
   apiApp.route(
+    "/api/v1/studio",
+    createCrmRoutes({
+      authService,
+      store: crmStore,
+    }),
+  );
+  apiApp.route(
     "/api/v1",
     createWaitlistResaleRoutes({
       authService,
@@ -1128,6 +1138,7 @@ export function createApiCoreApp(): ApiCoreAppBundle {
     authService,
     onboardingStore,
     checkoutStore,
+    crmStore,
     rpsStore,
     seatLocksStore,
     studioEventsStore,

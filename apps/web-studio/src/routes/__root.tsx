@@ -76,6 +76,19 @@ function StudioRootLayout() {
                 Eventos
               </Link>
               <Link
+                to="/crm"
+                activeProps={{
+                  className:
+                    "inline-flex min-h-10 items-center rounded-full border border-transparent bg-[var(--ev-primary)] px-3.5 text-xs font-semibold text-[var(--ev-on-primary)] no-underline",
+                }}
+                inactiveProps={{
+                  className:
+                    "inline-flex min-h-10 items-center rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-3.5 text-xs font-medium text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)]",
+                }}
+              >
+                CRM
+              </Link>
+              <Link
                 to="/onboarding"
                 activeProps={{
                   className:

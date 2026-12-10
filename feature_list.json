@@ -298,7 +298,7 @@
       "depends_on": ["F1-010"],
       "verification_command": "pnpm --filter @eventos/api-core test -- crm",
       "artifacts_required": ["opt-out suppression guarantee test", "RLS tenant isolation on CRM audiences"],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F2-007",
