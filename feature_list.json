@@ -322,7 +322,7 @@
       "depends_on": ["F1-012", "F1-006"],
       "verification_command": "pnpm test:invariants -- --grep @rf13-cashless",
       "artifacts_required": ["invariant M4 cached_balance === SUM(ledger) >= 0", "5x duplicate debit idempotency pass", "offline cap $300 / max 2 tx enforcement proof", "48h auto-refund closeout test"],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F3-002",

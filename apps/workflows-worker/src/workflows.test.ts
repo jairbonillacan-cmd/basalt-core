@@ -21,7 +21,11 @@ describe("apps/workflows-worker - Golden Path GP-4 (Workflows + Crons)", () => {
       const eventId = generateUuidV7();
       const closeoutInstance = await env.CASHLESS_CLOSEOUT_WF.create({
         id: `closeout-${eventId}`,
-        params: { eventId, initiatedBy: generateUuidV7() },
+        params: {
+          eventId,
+          initiatedBy: generateUuidV7(),
+          skipGraceSleepForTest: true,
+        },
       });
       let closeoutStatus = await closeoutInstance.status();
       for (
@@ -33,7 +37,11 @@ describe("apps/workflows-worker - Golden Path GP-4 (Workflows + Crons)", () => {
         closeoutStatus = await closeoutInstance.status();
       }
       expect(closeoutStatus.status).toBe("complete");
-      expect(closeoutStatus.output).toEqual({ eventId, status: "closed_skeleton" });
+      expect(closeoutStatus.output).toMatchObject({
+        eventId,
+        status: "completed",
+        totalRefundedCents: 0,
+      });
 
       const orderId = generateUuidV7();
       const invalidOrderInstance = await env.ORDER_FULFILLMENT_WF.create({
@@ -99,6 +107,14 @@ describe("apps/workflows-worker - Golden Path GP-4 (Workflows + Crons)", () => {
         amountCents: 1000,
         originalAmountCents: 1000,
         tickets: [],
+      }),
+    ).rejects.toThrow(/INVALID_EVENT_ID/);
+
+    // Llamada inválida a triggerCashlessCloseout DEBE fallar sin envenenar `closeout-${eventId}`
+    await expect(
+      worker.triggerCashlessCloseout({
+        eventId: "not-a-uuid",
+        initiatedBy: actorUserId,
       }),
     ).rejects.toThrow(/INVALID_EVENT_ID/);
 

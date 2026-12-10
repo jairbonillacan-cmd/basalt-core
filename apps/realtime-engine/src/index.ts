@@ -5,7 +5,18 @@
 
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { isValidUuid } from "@eventos/ticketing-domain";
-import { CashlessEventDO, type CashlessDebitInput, type CashlessDebitResult } from "./cashless-event-do";
+import {
+  CashlessEventDO,
+  type CashlessCloseoutRefundResult,
+  type CashlessCloseoutSnapshot,
+  type CashlessDebitInput,
+  type CashlessDebitResult,
+  type CashlessEventFreezeResult,
+  type CashlessInvariantM4Report,
+  type CashlessOfflineDebitInput,
+  type CashlessOfflineReconcileResult,
+  type CashlessWalletLedger,
+} from "./cashless-event-do";
 import { FanOutShardDO, type RealtimeServerFrame } from "./fanout-shard-do";
 import {
   InventoryCoordinatorDO,
@@ -208,6 +219,50 @@ export default class RealtimeEngineEntrypoint extends WorkerEntrypoint<Env> {
     assertValidEventId(eventId);
     const stub = this.env.CASHLESS_EVENT.getByName(`cashless:${eventId}`);
     return stub.getBalance(ticketId);
+  }
+
+  async cashlessReconcileOfflineDebits(
+    eventId: string,
+    debits: readonly CashlessOfflineDebitInput[],
+  ): Promise<CashlessOfflineReconcileResult> {
+    assertValidEventId(eventId);
+    const stub = this.env.CASHLESS_EVENT.getByName(`cashless:${eventId}`);
+    return stub.reconcileOfflineDebits(debits);
+  }
+
+  async cashlessVerifyInvariantM4(eventId: string): Promise<CashlessInvariantM4Report> {
+    assertValidEventId(eventId);
+    const stub = this.env.CASHLESS_EVENT.getByName(`cashless:${eventId}`);
+    return stub.verifyInvariantM4();
+  }
+
+  async cashlessFreezeEventForCloseout(eventId: string): Promise<CashlessEventFreezeResult> {
+    assertValidEventId(eventId);
+    const stub = this.env.CASHLESS_EVENT.getByName(`cashless:${eventId}`);
+    return stub.freezeEventForCloseout();
+  }
+
+  async cashlessExportCloseoutSnapshot(eventId: string): Promise<CashlessCloseoutSnapshot> {
+    assertValidEventId(eventId);
+    const stub = this.env.CASHLESS_EVENT.getByName(`cashless:${eventId}`);
+    return stub.exportCloseoutSnapshot();
+  }
+
+  async cashlessSettleCloseoutRefund(
+    eventId: string,
+    ticketId: string,
+    refundCents: number,
+    idempotencyKey: string,
+  ): Promise<CashlessCloseoutRefundResult> {
+    assertValidEventId(eventId);
+    const stub = this.env.CASHLESS_EVENT.getByName(`cashless:${eventId}`);
+    return stub.settleCloseoutRefund(ticketId, refundCents, idempotencyKey);
+  }
+
+  async cashlessGetWalletLedger(eventId: string, ticketId: string): Promise<CashlessWalletLedger> {
+    assertValidEventId(eventId);
+    const stub = this.env.CASHLESS_EVENT.getByName(`cashless:${eventId}`);
+    return stub.getWalletLedger(ticketId);
   }
 
   async joinWaitingRoom(input: JoinWaitingRoomRpcInput): Promise<WaitingRoomJoinOutcome> {

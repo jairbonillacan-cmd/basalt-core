@@ -72,3 +72,5 @@ export {
   type VisionCameraScannerOptions,
   type VisionCameraScannerSnapshot,
 } from "./scanner/vision-camera-scanner";
+
+export * from "./cashless-pos/index";

@@ -3,13 +3,7 @@
  * Cumple ADR-009 y Rules of Workflows (pasos idempotentes con salidas JSON serializables).
  */
 
-import {
-  WorkerEntrypoint,
-  WorkflowEntrypoint,
-  type WorkflowEvent,
-  type WorkflowStep,
-} from "cloudflare:workers";
-import { isValidUuid } from "@eventos/ticketing-domain";
+import { WorkerEntrypoint } from "cloudflare:workers";
 import { handleCapiAttributionBatch } from "./capi/capi-consumer";
 import { handleSearchIndexBatch } from "./consumers/search";
 import { handleWaitlistQueueBatch } from "./consumers/waitlist";
@@ -23,6 +17,11 @@ import {
   type RevokedWalletTicketUpdateResult,
 } from "./wallets/apns-push";
 import {
+  CashlessCloseoutWorkflow,
+  validateCashlessCloseoutParams,
+  type CashlessCloseoutParams,
+} from "./workflows/cashless-closeout";
+import {
   OrderFulfillmentWorkflow,
   validateAndNormalizeParams,
   type OrderFulfillmentParams,
@@ -35,33 +34,14 @@ import {
 import { ExportContainerDO } from "../containers/export/export-container.do";
 
 export {
+  CashlessCloseoutWorkflow,
   ExportContainerDO,
   OrderFulfillmentWorkflow,
   RefundAndRevokeWorkflow,
+  type CashlessCloseoutParams,
   type OrderFulfillmentParams,
   type RefundRevokeParams,
 };
-
-export interface CashlessCloseoutParams {
-  readonly eventId: string;
-  readonly initiatedBy: string;
-}
-
-export class CashlessCloseoutWorkflow extends WorkflowEntrypoint<Env, CashlessCloseoutParams> {
-  override async run(
-    event: WorkflowEvent<CashlessCloseoutParams>,
-    step: WorkflowStep,
-  ): Promise<{ readonly eventId: string; readonly status: "closed_skeleton" }> {
-    const validated = await step.do("validate-closeout-payload", async () => {
-      if (!isValidUuid(event.payload.eventId)) {
-        throw new Error("eventId UUID inválido en CashlessCloseoutWorkflow.");
-      }
-      return { eventId: event.payload.eventId };
-    });
-
-    return { eventId: validated.eventId, status: "closed_skeleton" };
-  }
-}
 
 export default class WorkflowsWorkerEntrypoint extends WorkerEntrypoint<Env> {
   override async fetch(request: Request): Promise<Response> {
@@ -173,6 +153,23 @@ export default class WorkflowsWorkerEntrypoint extends WorkerEntrypoint<Env> {
     const id = `refund-${input.orderId}`;
     try {
       const instance = await this.env.REFUND_REVOKE_WF.create({ id, params: input });
+      return { workflowId: instance.id };
+    } catch (err) {
+      if (isWorkflowAlreadyExistsError(err)) {
+        return { workflowId: id };
+      }
+      throw err;
+    }
+  }
+
+  async triggerCashlessCloseout(
+    input: CashlessCloseoutParams,
+  ): Promise<{ readonly workflowId: string }> {
+    // Pre-validación estricta ANTES de reservar el ID determinista `closeout-${eventId}` (evita poisoning permanente)
+    validateCashlessCloseoutParams(input, { environment: this.env.ENVIRONMENT });
+    const id = `closeout-${input.eventId}`;
+    try {
+      const instance = await this.env.CASHLESS_CLOSEOUT_WF.create({ id, params: input });
       return { workflowId: instance.id };
     } catch (err) {
       if (isWorkflowAlreadyExistsError(err)) {
