@@ -36,9 +36,11 @@ import {
   type SearchQueryInput,
   type SearchResponseDto,
 } from "./routes/v1/search";
-import { createOrgsOnboardingRoutes } from "./routes/v1/orgs-onboarding";
+import { createOnboardingStore, createOrgsOnboardingRoutes } from "./routes/v1/orgs-onboarding";
 import { createHoldsRoutes } from "./routes/v1/holds";
 import { createRpsRoutes } from "./routes/v1/rps";
+import { createCheckoutRoutes, createCheckoutStore } from "./routes/v1/checkout";
+import { createWebhookRoutes } from "./routes/webhooks";
 
 type AppEnv = {
   Bindings: Env;
@@ -171,6 +173,8 @@ export function simulateFeesFromPayload(rawInput: unknown):
 
 export const app = new Hono<AppEnv>();
 const authService = createAuthService();
+const onboardingStore = createOnboardingStore();
+const checkoutStore = createCheckoutStore();
 
 app.use("*", async (c, next) => {
   const incomingId = c.req.header("X-Request-Id");
@@ -188,7 +192,7 @@ app.use("*", async (c, next) => {
       res.headers.set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
       res.headers.set(
         "Access-Control-Allow-Headers",
-        "Content-Type, Idempotency-Key, X-Turnstile-Token, X-Queue-Pass, X-Request-Id, X-Staff-Device-Id, X-Hold-Token, X-Session-Id",
+        "Content-Type, Idempotency-Key, X-Turnstile-Token, X-Queue-Pass, X-Request-Id, X-Staff-Device-Id, X-Hold-Token, X-Session-Id, X-Order-Token",
       );
       res.headers.set("Access-Control-Allow-Credentials", "true");
       res.headers.set("Vary", "Origin");
@@ -221,8 +225,10 @@ app.get("/api/v1/me/summary", createMeSummaryHandler(authService));
 app.get("/.well-known/webauthn", createWellKnownWebAuthnHandler(authService));
 app.route("/api/v1/auth", createAuthRoutes(authService));
 app.route("/api/v1", createRpsRoutes({ authService }));
-app.route("/api/v1/orgs", createOrgsOnboardingRoutes({ authService }));
+app.route("/api/v1/orgs", createOrgsOnboardingRoutes({ authService, store: onboardingStore }));
 app.route("/api/v1", createHoldsRoutes());
+app.route("/api/v1", createCheckoutRoutes({ store: checkoutStore, onboardingStore }));
+app.route("/api/webhooks", createWebhookRoutes({ store: checkoutStore }));
 
 app.route("/api/v1/catalog", createCatalogRoutes());
 app.route("/api/v1/search", createSearchRoutes());

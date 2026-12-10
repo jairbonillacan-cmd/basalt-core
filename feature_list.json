@@ -154,7 +154,7 @@
       "depends_on": ["F1-004", "F1-005"],
       "verification_command": "pnpm test:invariants -- --grep @rf05-checkout",
       "artifacts_required": ["Stripe + MP HMAC timingSafeEqual tests", "duplicate webhook replay idempotency pass", "SPEI + card cent-exact breakdown proof"],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F1-007",
