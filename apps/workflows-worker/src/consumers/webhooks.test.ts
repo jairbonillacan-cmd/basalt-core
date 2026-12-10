@@ -1,10 +1,12 @@
-import { generateUuidV7 } from "@eventos/ticketing-domain";
+import { encodeBase64Url, generateQrNonce, generateUuidV7 } from "@eventos/ticketing-domain";
 import { describe, expect, it, vi } from "vitest";
 import type { OrderFulfillmentParams } from "../workflows/order-fulfillment";
+import type { RefundRevokeParams } from "../workflows/refund-revoke";
 import {
   createInMemoryWebhookDeduplicationStore,
   handleWebhooksQueueBatch,
   type FulfillmentWorkflowTrigger,
+  type RefundWorkflowTrigger,
   type WebhookQueueMessage,
 } from "./webhooks";
 
@@ -360,5 +362,186 @@ describe("@rf06-fulfillment — webhooks-queue Consumer (Stripe & Mercado Pago D
       warnSpy.mockRestore();
       infoSpy.mockRestore();
     }
+  });
+
+  it("routes dispute webhooks (charge.dispute.created / payment.charged_back) to REFUND_REVOKE_WF, accepts stripe_connect, and releases eventKey on missing context", async () => {
+    const orderId = generateUuidV7();
+    const eventId = generateUuidV7();
+    const orgId = generateUuidV7();
+    const actorUserId = generateUuidV7();
+    const ticketId = generateUuidV7();
+    const validQrNonceB64Url = encodeBase64Url(generateQrNonce());
+    const dedupStore = createInMemoryWebhookDeduplicationStore();
+
+    const fulfillCalls: Array<{ readonly id: string; readonly params: OrderFulfillmentParams }> = [];
+    const refundCalls: Array<{ readonly id: string; readonly params: RefundRevokeParams }> = [];
+    const fulfillWf: FulfillmentWorkflowTrigger = {
+      async create(opts) {
+        fulfillCalls.push(opts);
+        return { id: opts.id };
+      },
+    };
+    const refundWf: RefundWorkflowTrigger = {
+      async create(opts) {
+        refundCalls.push(opts);
+        return { id: opts.id };
+      },
+    };
+
+    // 1. stripe_connect payment_intent.succeeded seguida de charge.dispute.created sobre la MISMA orderId
+    const paidMsg = buildValidWebhookMessage({
+      provider: "stripe_connect",
+      externalEventId: "evt_sc_paid_1",
+      orderId,
+      eventId,
+      eventType: "payment_intent.succeeded",
+    });
+    const disputeMsg: WebhookQueueMessage = {
+      provider: "stripe_connect",
+      externalEventId: "evt_sc_dispute_1",
+      orderId,
+      eventId,
+      organizationId: orgId,
+      actorUserId,
+      externalTxId: "pi_3QxDispute01",
+      eventType: "charge.dispute.created",
+      amountCents: 109_256,
+      currency: "MXN",
+      tickets: [{ ticketId, qrNonceB64Url: validQrNonceB64Url }],
+    };
+
+    const { batch, messages } = createMockBatch([paidMsg, disputeMsg]);
+    const res = await handleWebhooksQueueBatch(
+      batch,
+      { ENVIRONMENT: "production", ORDER_FULFILLMENT_WF: fulfillWf, REFUND_REVOKE_WF: refundWf },
+      { deduplicationStore: dedupStore },
+    );
+
+    expect(res.triggeredOrderIds).toEqual([orderId]);
+    expect(res.triggeredDisputeOrderIds).toEqual([orderId]);
+    expect(fulfillCalls).toHaveLength(1);
+    expect(refundCalls).toHaveLength(1);
+    expect(refundCalls[0]?.id).toBe(`refund-${orderId}`);
+    expect(refundCalls[0]?.params.reason).toBe("chargeback_dispute");
+    expect(refundCalls[0]?.params.provider).toBe("stripe_connect");
+    expect(messages.every((m) => m.acked && !m.retried)).toBe(true);
+
+    // 2. Si faltó contexto en primera entrega, liberar eventKey permite reentrega enriquecida del mismo externalEventId
+    const orderMissing = generateUuidV7();
+    const { batch: missingBatch } = createMockBatch([
+      {
+        provider: "stripe",
+        externalEventId: "evt_retry_after_missing",
+        orderId: orderMissing,
+        eventType: "payment_intent.succeeded",
+        amountCents: 50_000,
+        currency: "MXN",
+      },
+    ]);
+    const missRes = await handleWebhooksQueueBatch(
+      missingBatch,
+      { ENVIRONMENT: "production", ORDER_FULFILLMENT_WF: fulfillWf },
+      { deduplicationStore: dedupStore },
+    );
+    expect(missRes.invalidCount).toBe(1);
+
+    const { batch: fixedBatch } = createMockBatch([
+      buildValidWebhookMessage({
+        provider: "stripe",
+        externalEventId: "evt_retry_after_missing",
+        orderId: orderMissing,
+      }),
+    ]);
+    const fixedRes = await handleWebhooksQueueBatch(
+      fixedBatch,
+      { ENVIRONMENT: "production", ORDER_FULFILLMENT_WF: fulfillWf },
+      { deduplicationStore: dedupStore },
+    );
+    expect(fixedRes.triggeredOrderIds).toEqual([orderMissing]);
+
+    // 3. Pre-validación anti-poisoning: disputa sin externalTxId válido (cae en evt_...) NO reserva `refund-${orderId}`
+    const poisonedDisputeOrderId = generateUuidV7();
+    const refundCallsBeforePoison = refundCalls.length;
+    const { batch: badDisputeBatch, messages: badDisputeMsgs } = createMockBatch([
+      {
+        provider: "stripe_connect",
+        externalEventId: "evt_dispute_no_pi",
+        orderId: poisonedDisputeOrderId,
+        eventId,
+        organizationId: orgId,
+        actorUserId,
+        // Sin externalTxId `pi_/ch_/py_` -> debe fallar pre-validación antes de create()
+        eventType: "charge.dispute.created",
+        amountCents: 50_000,
+        currency: "MXN",
+        tickets: [{ ticketId, qrNonceB64Url: validQrNonceB64Url }],
+      },
+    ]);
+    const badDisputeRes = await handleWebhooksQueueBatch(
+      badDisputeBatch,
+      { ENVIRONMENT: "production", ORDER_FULFILLMENT_WF: fulfillWf, REFUND_REVOKE_WF: refundWf },
+      { deduplicationStore: dedupStore },
+    );
+    expect(badDisputeRes.invalidCount).toBe(1);
+    expect(badDisputeRes.triggeredDisputeOrderIds).toEqual([]);
+    expect(refundCalls).toHaveLength(refundCallsBeforePoison);
+    expect(badDisputeMsgs[0]?.acked).toBe(true);
+
+    // Reentrega corregida con `externalTxId: "pi_..."` SÍ logra disparar `refund-${poisonedDisputeOrderId}`
+    const { batch: healedDisputeBatch } = createMockBatch([
+      {
+        provider: "stripe_connect",
+        externalEventId: "evt_dispute_no_pi",
+        orderId: poisonedDisputeOrderId,
+        eventId,
+        organizationId: orgId,
+        actorUserId,
+        externalTxId: "pi_healed_dispute_01",
+        eventType: "charge.dispute.created",
+        amountCents: 50_000,
+        currency: "MXN",
+        tickets: [{ ticketId, qrNonceB64Url: validQrNonceB64Url }],
+      },
+    ]);
+    const healedDisputeRes = await handleWebhooksQueueBatch(
+      healedDisputeBatch,
+      { ENVIRONMENT: "production", ORDER_FULFILLMENT_WF: fulfillWf, REFUND_REVOKE_WF: refundWf },
+      { deduplicationStore: dedupStore },
+    );
+    expect(healedDisputeRes.triggeredDisputeOrderIds).toEqual([poisonedDisputeOrderId]);
+
+    // 4. Pre-validación anti-poisoning en fulfillment: resolver con payload inválido NO reserva `fulfill-${orderId}`
+    const badFulfillOrderId = generateUuidV7();
+    const fulfillCallsBeforeBad = fulfillCalls.length;
+    const { batch: badFulfillBatch, messages: badFulfillMsgs } = createMockBatch([
+      {
+        provider: "stripe",
+        externalEventId: "evt_bad_resolver_1",
+        orderId: badFulfillOrderId,
+        eventType: "payment_intent.succeeded",
+        amountCents: 50_000,
+        currency: "MXN",
+      },
+    ]);
+    const badFulfillRes = await handleWebhooksQueueBatch(
+      badFulfillBatch,
+      { ENVIRONMENT: "production", ORDER_FULFILLMENT_WF: fulfillWf },
+      {
+        deduplicationStore: dedupStore,
+        resolveFulfillmentParams: async (m) => ({
+          orderId: m.orderId,
+          eventId: "not-a-valid-uuid",
+          provider: "free",
+          externalTxId: "free_bad",
+          buyerEmail: "user@eventos.now",
+          totalCents: 50_000,
+          items: [],
+        }),
+      },
+    );
+    expect(badFulfillRes.invalidCount).toBe(1);
+    expect(badFulfillRes.triggeredOrderIds).toEqual([]);
+    expect(fulfillCalls).toHaveLength(fulfillCallsBeforeBad);
+    expect(badFulfillMsgs[0]?.acked).toBe(true);
   });
 });

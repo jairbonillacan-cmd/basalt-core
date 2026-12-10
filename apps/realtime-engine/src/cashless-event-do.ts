@@ -54,7 +54,11 @@ export class CashlessEventDO extends DurableObject<Env> {
   ): Promise<{ readonly balanceCents: number; readonly seq: number; readonly replayed: boolean }> {
     if (
       !ticketId ||
+      ticketId.trim().length === 0 ||
+      ticketId.length > 128 ||
       !idempotencyKey ||
+      idempotencyKey.trim().length === 0 ||
+      idempotencyKey.length > 128 ||
       !Number.isSafeInteger(amountCents) ||
       amountCents <= 0 ||
       amountCents > 50_000_000
@@ -64,15 +68,17 @@ export class CashlessEventDO extends DurableObject<Env> {
     const nowMs = Date.now();
     return this.ctx.storage.transactionSync(() => {
       const existing = this.ctx.storage.sql
-        .exec<{ seq: number; ticket_id: string; new_balance: number }>(
-          "SELECT seq, ticket_id, new_balance FROM tx_idempotency WHERE idempotency_key = ?",
+        .exec<{ seq: number; ticket_id: string; amount_cents: number; new_balance: number }>(
+          "SELECT seq, ticket_id, amount_cents, new_balance FROM tx_idempotency WHERE idempotency_key = ?",
           idempotencyKey,
         )
         .toArray();
       if (existing.length > 0) {
         const hit = existing[0]!;
-        if (hit.ticket_id !== ticketId) {
-          throw new RangeError("idempotency_key ya utilizado para otro ticket_id.");
+        if (hit.ticket_id !== ticketId || Number(hit.amount_cents) !== amountCents) {
+          throw new RangeError(
+            "idempotency_key ya utilizado con otro ticket_id, monto u operación distinta.",
+          );
         }
         return {
           balanceCents: Number(hit.new_balance),
@@ -127,7 +133,14 @@ export class CashlessEventDO extends DurableObject<Env> {
   async debit(input: CashlessDebitInput): Promise<CashlessDebitResult> {
     if (
       !input.ticketId ||
+      input.ticketId.trim().length === 0 ||
+      input.ticketId.length > 128 ||
       !input.idempotencyKey ||
+      input.idempotencyKey.trim().length === 0 ||
+      input.idempotencyKey.length > 128 ||
+      !input.deviceId ||
+      input.deviceId.trim().length === 0 ||
+      input.deviceId.length > 128 ||
       !Number.isSafeInteger(input.amountCents) ||
       input.amountCents <= 0
     ) {
@@ -143,7 +156,11 @@ export class CashlessEventDO extends DurableObject<Env> {
         .toArray();
       if (existing.length > 0) {
         const hit = existing[0]!;
-        if (hit.ticket_id !== input.ticketId || Number(hit.amount_cents) !== -input.amountCents) {
+        if (hit.ticket_id !== input.ticketId) {
+          // Jamás filtrar saldo de otro boleto ante colisión cross-ticket de idempotency_key
+          return { ok: false, code: "INVALID_AMOUNT", balanceCents: 0 };
+        }
+        if (Number(hit.amount_cents) !== -input.amountCents) {
           return { ok: false, code: "INVALID_AMOUNT", balanceCents: Number(hit.new_balance) };
         }
         return {
@@ -211,6 +228,9 @@ export class CashlessEventDO extends DurableObject<Env> {
   }
 
   async freezeWallet(ticketId: string): Promise<void> {
+    if (!ticketId || ticketId.trim().length === 0 || ticketId.length > 128) {
+      throw new RangeError("ticketId inválido en cashless freezeWallet.");
+    }
     const nowMs = Date.now();
     this.ctx.storage.sql.exec(
       `INSERT INTO wallets (ticket_id, balance_cents, revoked, updated_at)

@@ -273,6 +273,23 @@ describe("apps/workflows-worker/src/consumers/search - F1-002 Meilisearch Queue 
     expect(skippedRes.retriedCount).toBe(0);
     expect(unconfiguredMessages[0]?.acked).toBe(true);
 
+    // En producción sin MEILISEARCH_URL NO se descartan mensajes: se reintentan con delaySeconds=60
+    const { batch: prodUnconfBatch, messages: prodUnconfMsgs } = createMockBatch([
+      {
+        action: "upsert",
+        eventId,
+        revision: 2,
+        updatedAt: "2026-12-10T03:00:30Z",
+        document: buildSampleDoc(eventId),
+      },
+    ]);
+    const prodSkippedRes = await handleSearchIndexBatch(prodUnconfBatch, { ENVIRONMENT: "production" });
+    expect(prodSkippedRes.skippedUnconfigured).toBe(true);
+    expect(prodSkippedRes.retriedCount).toBe(1);
+    expect(prodUnconfMsgs[0]?.acked).toBe(false);
+    expect(prodUnconfMsgs[0]?.retried).toBe(true);
+    expect(prodUnconfMsgs[0]?.retryDelaySeconds).toBe(60);
+
     // A igual revision (rev=3), un delete explícito prevalece sobre upsert
     const deletedIdsCaptured: string[] = [];
     const { batch: tieBatch, messages: tieMessages } = createMockBatch([

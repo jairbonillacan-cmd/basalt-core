@@ -1,4 +1,4 @@
-import { generateUuidV7 } from "@eventos/ticketing-domain";
+import { MoneyDomainError, generateUuidV7, type Cents } from "@eventos/ticketing-domain";
 import { describe, expect, it } from "vitest";
 import {
   ExportContainerDO,
@@ -299,5 +299,83 @@ describe("@rf05-refund — ExportContainerDO & Streaming RFC-4180 CSV (>10,000 r
     expect(mismatchRes.status).toBe(403);
     const mismatchBody = (await mismatchRes.json()) as { error: { code: string } };
     expect(mismatchBody.error.code).toBe("TENANT_FORBIDDEN");
+  });
+
+  it("rejects negative BigInt cents, closes iterator on stream cancel, and rejects invalid kind/eventId on POST /internal/exports", async () => {
+    expect(() => formatCentsAsDecimal((-500n) as Cents)).toThrow(MoneyDomainError);
+
+    let iteratorClosed = false;
+    const asyncSource: AsyncIterable<ExportOrderCsvRow> = {
+      [Symbol.asyncIterator]() {
+        let count = 0;
+        return {
+          async next() {
+            count += 1;
+            return {
+              done: false,
+              value: {
+                orderId: generateUuidV7(),
+                orderCode: `EV-${count}`,
+                eventId: generateUuidV7(),
+                eventTitle: "Stream Cancel Test",
+                buyerName: "Ana",
+                buyerEmailMasked: "a***@eventos.now",
+                status: "paid",
+                paymentMethod: "spei",
+                ticketsCount: 1,
+                grossCents: 10_000,
+                organizerNetCents: 9_000,
+                platformFeeCents: 1_000,
+                rpCode: null,
+                createdAtIso: "2026-12-10T00:00:00.000Z",
+              },
+            };
+          },
+          async return() {
+            iteratorClosed = true;
+            return { done: true, value: undefined };
+          },
+        };
+      },
+    };
+
+    const stream = createOrdersExportCsvStream(asyncSource, { chunkSizeRows: 1 });
+    const reader = stream.getReader();
+    await reader.read(); // Header
+    await reader.cancel("client_aborted");
+    expect(iteratorClosed).toBe(true);
+
+    const engine = new ExportContainerEngine({
+      env: { ENVIRONMENT: "test" },
+      signingSecretOverride: "unit_test_secret_32_bytes_minimum_key!!",
+    });
+    const orgId = generateUuidV7();
+    const actorUserId = generateUuidV7();
+
+    const badKindRes = await engine.handleFetch(
+      new Request("https://exports.eventos.now/internal/exports", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Org-Id": orgId,
+          "X-Actor-User-Id": actorUserId,
+        },
+        body: JSON.stringify({ kind: "invalid_export_kind", rows: [] }),
+      }),
+    );
+    expect(badKindRes.status).toBe(400);
+
+    const badEventIdRes = await engine.handleFetch(
+      new Request("https://exports.eventos.now/internal/exports", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Org-Id": orgId,
+          "X-Actor-User-Id": actorUserId,
+        },
+        body: JSON.stringify({ eventId: 12345, rows: [] }),
+      }),
+    );
+    expect(badEventIdRes.status).toBe(400);
   });
 });

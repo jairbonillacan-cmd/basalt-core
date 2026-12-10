@@ -1,6 +1,7 @@
-import { env, SELF } from "cloudflare:test";
+import { createExecutionContext, env, SELF } from "cloudflare:test";
 import { generateUuidV7 } from "@eventos/ticketing-domain";
 import { describe, expect, it } from "vitest";
+import WorkflowsWorkerEntrypoint from "./index";
 
 describe("apps/workflows-worker - Golden Path GP-4 (Workflows + Crons)", () => {
   it(
@@ -58,7 +59,73 @@ describe("apps/workflows-worker - Golden Path GP-4 (Workflows + Crons)", () => {
         orderStatus = await invalidOrderInstance.status();
       }
       expect(orderStatus.status).toBe("errored");
+
+      // Verifica binding EXPORT_CONTAINER DO en workerd real
+      const exportDoId = env.EXPORT_CONTAINER.idFromName("org-health-check");
+      const exportDoStub = env.EXPORT_CONTAINER.get(exportDoId);
+      const exportHealth = await exportDoStub.fetch("https://exports.eventos.now/health");
+      expect(exportHealth.status).toBe(200);
     },
     15_000,
   );
+
+  it("pre-validates triggerOrderFulfillment / triggerRefundAndRevoke before reserving workflow IDs, retries unknown queues, and handles scheduled crons", async () => {
+    const worker = new WorkflowsWorkerEntrypoint(createExecutionContext(), env);
+    const orderId = generateUuidV7();
+    const actorUserId = generateUuidV7();
+
+    // Llamada inválida a triggerOrderFulfillment DEBE fallar sin envenenar `fulfill-${orderId}`
+    await expect(
+      worker.triggerOrderFulfillment({
+        orderId,
+        eventId: "not-a-uuid",
+        provider: "stripe_connect",
+        externalTxId: "pi_bad",
+        buyerEmail: "bad@eventos.now",
+        items: [],
+      }),
+    ).rejects.toThrow(/INVALID_EVENT_ID/);
+
+    // Llamada inválida a triggerRefundAndRevoke DEBE fallar sin envenenar `refund-${orderId}`
+    await expect(
+      worker.triggerRefundAndRevoke({
+        orderId,
+        eventId: "not-a-uuid",
+        organizationId: generateUuidV7(),
+        actorUserId,
+        reason: "refund",
+        provider: "stripe_connect",
+        externalPaymentId: "pi_bad",
+        amountCents: 1000,
+        originalAmountCents: 1000,
+        tickets: [],
+      }),
+    ).rejects.toThrow(/INVALID_EVENT_ID/);
+
+    // Cola desconocida DEBE hacer retryAll() (jamás descartar silenciosamente)
+    let retriedAll = false;
+    const unknownBatch: MessageBatch<unknown> = {
+      queue: "unknown-queue-name",
+      messages: [],
+      metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } },
+      ackAll() {},
+      retryAll() {
+        retriedAll = true;
+      },
+    };
+    await worker.queue(unknownBatch);
+    expect(retriedAll).toBe(true);
+
+    // Crons oficiales ejecutan sin error
+    await worker.scheduled({
+      cron: "*/5 * * * *",
+      scheduledTime: Date.now(),
+      noRetry() {},
+    });
+    await worker.scheduled({
+      cron: "0 10 * * *",
+      scheduledTime: Date.now(),
+      noRetry() {},
+    });
+  });
 });

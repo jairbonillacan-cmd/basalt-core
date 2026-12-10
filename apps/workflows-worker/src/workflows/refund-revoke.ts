@@ -81,7 +81,7 @@ const VALID_PROVIDERS = new Set<RefundGatewayProvider>([
 
 const VALID_STRIPE_CHARGE_MODES = new Set<RefundStripeChargeMode>(["destination", "direct"]);
 
-interface RefundTicketTarget {
+export interface RefundTicketTarget {
   readonly ticketId: string;
   readonly qrNonceB64Url: string;
 }
@@ -281,6 +281,19 @@ const AUDIT_AND_NOTIFY_STEP_CONFIG: WorkflowStepConfig = {
   timeout: "20 seconds",
 };
 
+const MAX_IN_MEMORY_REFUND_ENTRIES = 2_000;
+const MAX_IN_MEMORY_REVOKED_NONCES = 20_000;
+
+function setBoundedMapEntry<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
+  if (!map.has(key) && map.size >= maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) {
+      map.delete(oldest);
+    }
+  }
+  map.set(key, value);
+}
+
 export function createInMemoryRefundRevokeStore(): RefundRevokeStateStore {
   const revokedByKey = new Map<string, RevokedQrNonceRecord>();
   const gatewayRefunds = new Map<string, GatewayRefundExecutionResult>();
@@ -302,7 +315,7 @@ export function createInMemoryRefundRevokeStore(): RefundRevokeStateStore {
           // Jamás des-revocar ni sobrescribir el timestamp original de revocación
           persisted.push(existing);
         } else {
-          revokedByKey.set(key, record);
+          setBoundedMapEntry(revokedByKey, key, record, MAX_IN_MEMORY_REVOKED_NONCES);
           persisted.push(record);
           newlyRevokedCount += 1;
         }
@@ -332,7 +345,7 @@ export function createInMemoryRefundRevokeStore(): RefundRevokeStateStore {
     saveGatewayRefund(idempotencyKey, result) {
       const existing = gatewayRefunds.get(idempotencyKey);
       if (existing) return existing;
-      gatewayRefunds.set(idempotencyKey, result);
+      setBoundedMapEntry(gatewayRefunds, idempotencyKey, result, MAX_IN_MEMORY_REFUND_ENTRIES);
       return result;
     },
     getAuditLogByIdempotencyKey(idempotencyKey) {
@@ -341,6 +354,12 @@ export function createInMemoryRefundRevokeStore(): RefundRevokeStateStore {
     appendAuditLog(entry) {
       const existing = auditLogsByKey.get(entry.idempotencyKey);
       if (existing) return existing;
+      if (auditLogsOrdered.length >= MAX_IN_MEMORY_REFUND_ENTRIES) {
+        const dropped = auditLogsOrdered.shift();
+        if (dropped) {
+          auditLogsByKey.delete(dropped.idempotencyKey);
+        }
+      }
       auditLogsByKey.set(entry.idempotencyKey, entry);
       auditLogsOrdered.push(entry);
       return entry;
@@ -354,7 +373,7 @@ export function createInMemoryRefundRevokeStore(): RefundRevokeStateStore {
     saveNotificationResult(idempotencyKey, result) {
       const existing = notificationsByKey.get(idempotencyKey);
       if (existing) return existing;
-      notificationsByKey.set(idempotencyKey, result);
+      setBoundedMapEntry(notificationsByKey, idempotencyKey, result, MAX_IN_MEMORY_REFUND_ENTRIES);
       return result;
     },
   };
@@ -416,8 +435,8 @@ function emitRefundLog(
   }
 }
 
-function formatShortOrderCode(orderId: string, provided?: string): string {
-  const trimmed = provided?.trim();
+function formatShortOrderCode(orderId: string, provided?: unknown): string {
+  const trimmed = typeof provided === "string" ? provided.trim() : "";
   if (trimmed && trimmed.length <= 32 && !CONTROL_CHAR_RE.test(trimmed)) {
     return trimmed;
   }
@@ -435,7 +454,7 @@ function resolveAuditAction(reason: RefundRevokeReason): RefundAuditAction {
   }
 }
 
-function validateRefundParams(params: RefundRevokeParams): {
+export function validateRefundParams(params: RefundRevokeParams): {
   readonly idempotencyKey: string;
   readonly orderId: string;
   readonly eventId: string;
@@ -521,12 +540,18 @@ function validateRefundParams(params: RefundRevokeParams): {
   }
 
   let stripeAccountId: string | null = null;
-  if (params.stripeAccountId !== undefined && params.stripeAccountId.trim().length > 0) {
-    const trimmedAcct = params.stripeAccountId.trim();
-    if (!STRIPE_ACCOUNT_ID_RE.test(trimmedAcct)) {
+  const rawStripeAccountId: unknown = params.stripeAccountId;
+  if (rawStripeAccountId !== undefined && rawStripeAccountId !== null) {
+    if (typeof rawStripeAccountId !== "string") {
       throw new NonRetryableError("INVALID_STRIPE_ACCOUNT_ID: stripeAccountId inválido.");
     }
-    stripeAccountId = trimmedAcct;
+    const trimmedAcct = rawStripeAccountId.trim();
+    if (trimmedAcct.length > 0) {
+      if (!STRIPE_ACCOUNT_ID_RE.test(trimmedAcct)) {
+        throw new NonRetryableError("INVALID_STRIPE_ACCOUNT_ID: stripeAccountId inválido.");
+      }
+      stripeAccountId = trimmedAcct;
+    }
   }
 
   const chargeMode: RefundStripeChargeMode = params.chargeMode ?? "destination";
@@ -541,28 +566,42 @@ function validateRefundParams(params: RefundRevokeParams): {
     );
   }
 
-  const idempotencyKey = (params.idempotencyKey ?? `refund-${params.orderId}`).trim();
+  const rawIdempotencyKey: unknown = params.idempotencyKey;
+  if (rawIdempotencyKey !== undefined && rawIdempotencyKey !== null && typeof rawIdempotencyKey !== "string") {
+    throw new NonRetryableError("INVALID_IDEMPOTENCY_KEY: Idempotency-Key inválida.");
+  }
+  const idempotencyKey = (
+    typeof rawIdempotencyKey === "string" ? rawIdempotencyKey : `refund-${params.orderId}`
+  ).trim();
   if (!IDEMPOTENCY_KEY_RE.test(idempotencyKey)) {
     throw new NonRetryableError("INVALID_IDEMPOTENCY_KEY: Idempotency-Key inválida.");
   }
 
-  if (params.note !== undefined) {
-    if (typeof params.note !== "string" || params.note.length > MAX_NOTE_LENGTH || CONTROL_CHAR_RE.test(params.note)) {
+  const rawNote: unknown = params.note;
+  if (rawNote !== undefined && rawNote !== null) {
+    if (typeof rawNote !== "string" || rawNote.length > MAX_NOTE_LENGTH || CONTROL_CHAR_RE.test(rawNote)) {
       throw new NonRetryableError("INVALID_REFUND_NOTE: Nota de reembolso inválida.");
     }
   }
 
   let buyerEmail: string | null = null;
-  if (params.buyerEmail !== undefined && params.buyerEmail.trim().length > 0) {
-    const normalizedEmail = params.buyerEmail.trim().toLowerCase();
-    if (
-      normalizedEmail.length > 254 ||
-      CONTROL_CHAR_RE.test(normalizedEmail) ||
-      !STRICT_EMAIL_RE.test(normalizedEmail)
-    ) {
+  const rawBuyerEmail: unknown = params.buyerEmail;
+  if (rawBuyerEmail !== undefined && rawBuyerEmail !== null) {
+    if (typeof rawBuyerEmail !== "string") {
       throw new NonRetryableError("INVALID_BUYER_EMAIL: Correo electrónico del comprador inválido.");
     }
-    buyerEmail = normalizedEmail;
+    const trimmedEmail = rawBuyerEmail.trim();
+    if (trimmedEmail.length > 0) {
+      const normalizedEmail = trimmedEmail.toLowerCase();
+      if (
+        normalizedEmail.length > 254 ||
+        CONTROL_CHAR_RE.test(normalizedEmail) ||
+        !STRICT_EMAIL_RE.test(normalizedEmail)
+      ) {
+        throw new NonRetryableError("INVALID_BUYER_EMAIL: Correo electrónico del comprador inválido.");
+      }
+      buyerEmail = normalizedEmail;
+    }
   }
 
   if (
@@ -600,13 +639,13 @@ function validateRefundParams(params: RefundRevokeParams): {
     }
   }
 
-  const rawBuyerName = params.buyerName?.trim() ?? "";
+  const rawBuyerName = typeof params.buyerName === "string" ? params.buyerName.trim() : "";
   const buyerName =
     rawBuyerName.length > 0 && rawBuyerName.length <= 120 && !CONTROL_CHAR_RE.test(rawBuyerName)
       ? rawBuyerName
       : "Asistente eventos.now";
 
-  const rawEventTitle = params.eventTitle?.trim() ?? "";
+  const rawEventTitle = typeof params.eventTitle === "string" ? params.eventTitle.trim() : "";
   const eventTitle =
     rawEventTitle.length > 0 && rawEventTitle.length <= 160 && !CONTROL_CHAR_RE.test(rawEventTitle)
       ? rawEventTitle
@@ -711,20 +750,32 @@ async function executeStripeRefundCall(input: {
 
   let refundId = `re_${input.orderId.replace(/-/g, "").slice(0, 20)}`;
   let gatewayStatus: "succeeded" | "pending" = "succeeded";
+  let parsed: unknown = null;
   try {
-    const parsed: unknown = await response.json();
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      const idVal: unknown = Reflect.get(parsed, "id");
-      if (typeof idVal === "string" && idVal.trim().length > 0) {
-        refundId = idVal.trim();
-      }
-      const statusVal: unknown = Reflect.get(parsed, "status");
-      if (statusVal === "pending") {
-        gatewayStatus = "pending";
-      }
-    }
+    parsed = await response.json();
   } catch {
     // Respuesta 2xx sin JSON detallado: mantener ID determinista
+  }
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    const idVal: unknown = Reflect.get(parsed, "id");
+    if (typeof idVal === "string" && idVal.trim().length > 0) {
+      refundId = idVal.trim();
+    }
+    const statusVal: unknown = Reflect.get(parsed, "status");
+    if (
+      statusVal === "failed" ||
+      statusVal === "canceled" ||
+      statusVal === "cancelled" ||
+      statusVal === "rejected" ||
+      statusVal === "requires_action"
+    ) {
+      throw new NonRetryableError(
+        `STRIPE_REFUND_FAILED_STATUS: Stripe devolvió estado no exitoso '${statusVal}'.`,
+      );
+    }
+    if (statusVal === "pending") {
+      gatewayStatus = "pending";
+    }
   }
 
   return {
@@ -793,22 +844,34 @@ async function executeMercadoPagoRefundCall(input: {
 
   let refundId = `mp_ref_${input.orderId.replace(/-/g, "").slice(0, 16)}`;
   let gatewayStatus: "succeeded" | "pending" = "succeeded";
+  let parsed: unknown = null;
   try {
-    const parsed: unknown = await response.json();
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      const idVal: unknown = Reflect.get(parsed, "id");
-      if (typeof idVal === "string" && idVal.trim().length > 0) {
-        refundId = idVal.trim();
-      } else if (typeof idVal === "number" && Number.isSafeInteger(idVal)) {
-        refundId = String(idVal);
-      }
-      const statusVal: unknown = Reflect.get(parsed, "status");
-      if (statusVal === "in_process" || statusVal === "pending") {
-        gatewayStatus = "pending";
-      }
-    }
+    parsed = await response.json();
   } catch {
     // Respuesta 2xx sin cuerpo JSON: conservar identificador determinista
+  }
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    const idVal: unknown = Reflect.get(parsed, "id");
+    if (typeof idVal === "string" && idVal.trim().length > 0) {
+      refundId = idVal.trim();
+    } else if (typeof idVal === "number" && Number.isSafeInteger(idVal)) {
+      refundId = String(idVal);
+    }
+    const statusVal: unknown = Reflect.get(parsed, "status");
+    if (
+      statusVal === "failed" ||
+      statusVal === "canceled" ||
+      statusVal === "cancelled" ||
+      statusVal === "rejected" ||
+      statusVal === "requires_action"
+    ) {
+      throw new NonRetryableError(
+        `MP_REFUND_FAILED_STATUS: Mercado Pago devolvió estado no exitoso '${statusVal}'.`,
+      );
+    }
+    if (statusVal === "in_process" || statusVal === "pending") {
+      gatewayStatus = "pending";
+    }
   }
 
   return {

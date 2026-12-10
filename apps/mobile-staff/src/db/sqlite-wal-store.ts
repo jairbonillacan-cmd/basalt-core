@@ -296,6 +296,26 @@ interface EventWalPartition {
   checkpoint: SyncCheckpoint | null;
 }
 
+const MAX_VALID_TIMESTAMP_MS = 8_640_000_000_000_000;
+const NUMERIC_CURSOR_RE = /^[0-9]+$/;
+
+function assertValidTimestampMs(ms: number, label: string): void {
+  if (!Number.isSafeInteger(ms) || ms < 0 || ms > MAX_VALID_TIMESTAMP_MS) {
+    throw new RangeError(`${label} inválido (debe ser entero ms válido): ${ms}`);
+  }
+}
+
+function resolveMonotonicCursor(previous: string | undefined, next: string): string {
+  if (
+    previous !== undefined &&
+    NUMERIC_CURSOR_RE.test(previous) &&
+    NUMERIC_CURSOR_RE.test(next)
+  ) {
+    return BigInt(next) >= BigInt(previous) ? next : previous;
+  }
+  return next;
+}
+
 function compareCheckInPrecedence(
   a: { readonly scannedAtMs: number; readonly deviceId: string; readonly scanId: string },
   b: { readonly scannedAtMs: number; readonly deviceId: string; readonly scanId: string },
@@ -413,17 +433,18 @@ export class InMemoryWalStaffStore implements SqliteWalDriver {
     }
 
     const updatedAtMs = input.updatedAtMs ?? Date.now();
+    assertValidTimestampMs(updatedAtMs, "updatedAtMs");
     const partition = this.getOrCreatePartition(input.eventId);
 
-    const existingKeys = partition.manifest?.publicKeysByVersion ?? {};
-    const mergedKeys: Record<number, string> = { ...existingKeys, ...sanitizedKeys };
+    // Reemplaza (no fusiona) el mapa de llaves públicas para purgar versiones retiradas/comprometidas
+    const replacedKeys: Record<number, string> = { ...sanitizedKeys };
 
     partition.manifest = {
       eventId: input.eventId,
       eventTitle: input.eventTitle,
       activeKeyVersion: input.activeKeyVersion,
-      publicKeysByVersion: mergedKeys,
-      manifestCursor: input.cursor,
+      publicKeysByVersion: replacedKeys,
+      manifestCursor: resolveMonotonicCursor(partition.checkpoint?.cursor, input.cursor),
       updatedAtMs,
     };
 
@@ -448,7 +469,9 @@ export class InMemoryWalStaffStore implements SqliteWalDriver {
         });
       }
 
-      let finalStatus: LocalTicketStatus = item.status;
+      let finalStatus: LocalTicketStatus = revokedNonces.has(item.qrNonce)
+        ? "revoked"
+        : item.status;
       let checkedInAtMs = item.checkedInAtMs ?? null;
       let checkedInDeviceId = item.checkedInDeviceId ?? null;
       let checkedInGateName = item.checkedInGateName ?? null;
@@ -532,7 +555,7 @@ export class InMemoryWalStaffStore implements SqliteWalDriver {
 
     partition.checkpoint = {
       eventId: input.eventId,
-      cursor: input.cursor,
+      cursor: resolveMonotonicCursor(partition.checkpoint?.cursor, input.cursor),
       lastSyncAtMs: updatedAtMs,
       lastServerTimeMs: partition.checkpoint?.lastServerTimeMs ?? null,
     };
@@ -596,13 +619,35 @@ export class InMemoryWalStaffStore implements SqliteWalDriver {
     if (!isValidUuid(input.scanId)) {
       throw new RangeError(`scanId debe ser un UUIDv7 válido: ${input.scanId}`);
     }
+    assertValidTimestampMs(input.scannedAtMs, "scannedAtMs");
     const partition = this.getOrCreatePartition(input.eventId);
 
-    // 1. Idempotencia estricta por scanId
+    // 1. Idempotencia estricta por scanId (respetando revocaciones y conflictos posteriores)
     const existingScan = partition.scanJournalById.get(input.scanId);
     if (existingScan) {
       if (existingScan.qrNonce !== input.qrNonce || existingScan.ticketId !== input.ticketId) {
         throw new RangeError("Colisión de scanId con payload de boleto distinto.");
+      }
+      const revokedReplay = partition.revokedNonces.get(input.qrNonce);
+      if (revokedReplay || existingScan.syncState === "synced_revoked") {
+        return {
+          status: "REVOKED_TICKET",
+          ticketId: existingScan.ticketId,
+          qrNonce: existingScan.qrNonce,
+          revokedAtMs: revokedReplay?.revokedAtMs ?? existingScan.scannedAtMs,
+          reason: revokedReplay?.reason ?? "server_revoked",
+        };
+      }
+      if (existingScan.syncState === "synced_conflict") {
+        return {
+          status: "DUPLICATE_LOCAL_SCAN",
+          ticketId: existingScan.ticketId,
+          qrNonce: existingScan.qrNonce,
+          firstScannedAtMs: existingScan.conflictWinnerScannedAtMs ?? existingScan.scannedAtMs,
+          firstGateName: existingScan.conflictWinnerGateName ?? "Puerta ganadora",
+          firstDeviceId: existingScan.conflictWinnerDeviceId ?? "unknown-device",
+          firstScanId: existingScan.conflictWinnerScanId ?? "",
+        };
       }
       if (existingScan.localOutcome === "CHECKIN_VALID") {
         const ticket = partition.ticketsByNonce.get(input.qrNonce);
@@ -812,8 +857,73 @@ export class InMemoryWalStaffStore implements SqliteWalDriver {
 
     for (let i = 0; i < updates.length; i += 1) {
       const upd = updates[i]!;
-      const existing =
-        partition.ticketsByNonce.get(upd.qrNonce) ?? partition.ticketsById.get(upd.ticketId) ?? null;
+      const existingById = partition.ticketsById.get(upd.ticketId) ?? null;
+      const existing = partition.ticketsByNonce.get(upd.qrNonce) ?? existingById;
+
+      // Limpiar y revocar nonce previo si el servidor rotó el qrNonce del ticket
+      if (existingById && existingById.qrNonce !== upd.qrNonce) {
+        partition.ticketsByNonce.delete(existingById.qrNonce);
+        partition.revokedNonces.set(existingById.qrNonce, {
+          eventId,
+          qrNonce: existingById.qrNonce,
+          reason: "nonce_rotated",
+          revokedAtMs: nowMs,
+        });
+      }
+
+      let finalStatus: LocalTicketStatus = partition.revokedNonces.has(upd.qrNonce)
+        ? "revoked"
+        : upd.status;
+      let checkedInAtMs = upd.checkedInAtMs;
+      let checkedInDeviceId = upd.checkedInDeviceId;
+      let checkedInGateName = upd.checkedInGateName;
+      let checkedInScanId = upd.checkedInScanId;
+
+      // Conservar check-in local más temprano o pendiente si la actualización del servidor es obsoleta
+      if (
+        finalStatus !== "revoked" &&
+        existing &&
+        existing.qrNonce === upd.qrNonce &&
+        existing.status === "checked_in" &&
+        existing.checkedInAtMs !== null &&
+        existing.checkedInDeviceId !== null &&
+        existing.checkedInScanId !== null
+      ) {
+        const hasUnsyncedLocalCheckIn = partition.pendingScanIds.has(existing.checkedInScanId);
+        if (
+          finalStatus !== "checked_in" ||
+          checkedInAtMs === null ||
+          checkedInDeviceId === null ||
+          checkedInScanId === null
+        ) {
+          if (hasUnsyncedLocalCheckIn || finalStatus === "valid") {
+            finalStatus = "checked_in";
+            checkedInAtMs = existing.checkedInAtMs;
+            checkedInDeviceId = existing.checkedInDeviceId;
+            checkedInGateName = existing.checkedInGateName;
+            checkedInScanId = existing.checkedInScanId;
+          }
+        } else {
+          const cmp = compareCheckInPrecedence(
+            {
+              scannedAtMs: existing.checkedInAtMs,
+              deviceId: existing.checkedInDeviceId,
+              scanId: existing.checkedInScanId,
+            },
+            {
+              scannedAtMs: checkedInAtMs,
+              deviceId: checkedInDeviceId,
+              scanId: checkedInScanId,
+            },
+          );
+          if (cmp < 0) {
+            checkedInAtMs = existing.checkedInAtMs;
+            checkedInDeviceId = existing.checkedInDeviceId;
+            checkedInGateName = existing.checkedInGateName;
+            checkedInScanId = existing.checkedInScanId;
+          }
+        }
+      }
 
       const updatedTicket: LocalTicketRecord = {
         ticketId: upd.ticketId,
@@ -822,17 +932,26 @@ export class InMemoryWalStaffStore implements SqliteWalDriver {
         ticketTypeKind: existing?.ticketTypeKind ?? "general",
         holderName: existing?.holderName ?? "Asistente",
         seatLabel: existing?.seatLabel ?? null,
-        status: upd.status,
+        status: finalStatus,
         keyVersion: existing?.keyVersion ?? partition.manifest?.activeKeyVersion ?? 1,
-        checkedInAtMs: upd.checkedInAtMs,
-        checkedInDeviceId: upd.checkedInDeviceId,
-        checkedInGateName: upd.checkedInGateName,
-        checkedInScanId: upd.checkedInScanId,
+        checkedInAtMs,
+        checkedInDeviceId,
+        checkedInGateName,
+        checkedInScanId,
         updatedAtMs: nowMs,
       };
 
       partition.ticketsById.set(updatedTicket.ticketId, updatedTicket);
       partition.ticketsByNonce.set(updatedTicket.qrNonce, updatedTicket);
+
+      if (finalStatus === "revoked") {
+        partition.revokedNonces.set(updatedTicket.qrNonce, {
+          eventId,
+          qrNonce: updatedTicket.qrNonce,
+          reason: "server_revoked",
+          revokedAtMs: nowMs,
+        });
+      }
 
       // Si una puerta distinta ganó retroactivamente, actualizar cualquier scan local de este nonce
       if (
@@ -884,7 +1003,7 @@ export class InMemoryWalStaffStore implements SqliteWalDriver {
 
     partition.checkpoint = {
       eventId,
-      cursor,
+      cursor: resolveMonotonicCursor(partition.checkpoint?.cursor, cursor),
       lastSyncAtMs: nowMs,
       lastServerTimeMs: serverTimeMs ?? partition.checkpoint?.lastServerTimeMs ?? null,
     };

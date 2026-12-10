@@ -512,17 +512,45 @@ export async function handleSearchIndexBatch(
 
   const baseUrl = env.MEILISEARCH_URL?.trim().replace(/\/+$/, "");
   if (!baseUrl) {
-    for (const msg of settingsMessages) msg.ack();
-    for (const entry of mutationsByEvent.values()) {
-      for (const msg of entry.messages) msg.ack();
+    const environment = env.ENVIRONMENT?.trim() || "production";
+    const isLocalOrTest = environment === "development" || environment === "test";
+    let unconfiguredRetried = 0;
+
+    if (isLocalOrTest) {
+      for (const msg of settingsMessages) msg.ack();
+      for (const entry of mutationsByEvent.values()) {
+        for (const msg of entry.messages) msg.ack();
+      }
+    } else {
+      console.warn(
+        JSON.stringify({
+          service: "eventos-workflows-worker",
+          domain: "consumers.search",
+          event: "search.meilisearch.unconfigured_retry",
+          environment,
+          settingsMessages: settingsMessages.length,
+          eventMutations: mutationsByEvent.size,
+        }),
+      );
+      for (const msg of settingsMessages) {
+        msg.retry({ delaySeconds: 60 });
+        unconfiguredRetried += 1;
+      }
+      for (const entry of mutationsByEvent.values()) {
+        for (const msg of entry.messages) {
+          msg.retry({ delaySeconds: 60 });
+          unconfiguredRetried += 1;
+        }
+      }
     }
+
     return {
       upsertedIds: [],
       deletedIds: [],
       settingsSynced: false,
       deduplicatedCount,
       invalidCount,
-      retriedCount: 0,
+      retriedCount: unconfiguredRetried,
       skippedUnconfigured: true,
     };
   }

@@ -26,6 +26,20 @@
       "class_name": "CashlessCloseoutWorkflow"
     }
   ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "EXPORT_CONTAINER",
+        "class_name": "ExportContainerDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ExportContainerDO"]
+    }
+  ],
   "triggers": {
     "crons": ["*/5 * * * *", "0 10 * * *"]
   },

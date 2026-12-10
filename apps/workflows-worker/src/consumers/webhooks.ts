@@ -11,12 +11,19 @@
  */
 
 import { cents, isValidUuid, type LineItemKind } from "@eventos/ticketing-domain";
-import type {
-  OrderFulfillmentItem,
-  OrderFulfillmentParams,
+import {
+  validateAndNormalizeParams,
+  type OrderFulfillmentItem,
+  type OrderFulfillmentParams,
 } from "../workflows/order-fulfillment";
+import {
+  validateRefundParams,
+  type RefundRevokeParams,
+  type RefundTicketTarget,
+} from "../workflows/refund-revoke";
 
 const DEFAULT_RETRY_DELAY_SECONDS = 15;
+const MAX_DEDUP_ENTRIES = 10_000;
 const MAX_ID_LEN = 128;
 const MAX_ITEMS_PER_ORDER = 50;
 const MAX_QTY_PER_ITEM = 50;
@@ -24,6 +31,7 @@ const MAX_TICKETS_PER_ORDER = 100;
 const CONTROL_CHAR_RE = /[\r\n\0]/;
 const STRICT_EMAIL_RE = /^[^\s@<>",;\\]+@[^\s@<>",;\\]+\.[^\s@<>",;\\]{2,}$/;
 const E164_PHONE_RE = /^\+[1-9][0-9]{7,14}$/;
+const B64URL_NONCE_RE = /^[A-Za-z0-9_-]{11}$/;
 
 const VALID_ITEM_KINDS = new Set<LineItemKind>([
   "general",
@@ -40,7 +48,13 @@ const FULFILLMENT_TRIGGER_EVENTS: ReadonlySet<string> = new Set([
   "order.paid",
 ]);
 
-type WebhookQueueProvider = "stripe" | "mercadopago";
+const DISPUTE_TRIGGER_EVENTS: ReadonlySet<string> = new Set([
+  "charge.dispute.created",
+  "payment.charged_back",
+  "chargebacks",
+]);
+
+type WebhookQueueProvider = "stripe" | "stripe_connect" | "mercadopago";
 
 export interface WebhookQueueMessage {
   readonly provider: WebhookQueueProvider;
@@ -51,6 +65,9 @@ export interface WebhookQueueMessage {
   readonly currency: "MXN";
   readonly externalTxId?: string | undefined;
   readonly eventId?: string | undefined;
+  readonly organizationId?: string | undefined;
+  readonly actorUserId?: string | undefined;
+  readonly originalAmountCents?: number | undefined;
   readonly eventTitle?: string | undefined;
   readonly venueName?: string | undefined;
   readonly eventDateLabel?: string | undefined;
@@ -60,6 +77,7 @@ export interface WebhookQueueMessage {
   readonly buyerPhoneE164?: string | undefined;
   readonly keyVersion?: number | undefined;
   readonly items?: readonly OrderFulfillmentItem[] | undefined;
+  readonly tickets?: readonly RefundTicketTarget[] | undefined;
 }
 
 export interface FulfillmentWorkflowTrigger {
@@ -69,10 +87,18 @@ export interface FulfillmentWorkflowTrigger {
   }): Promise<{ readonly id: string }>;
 }
 
+export interface RefundWorkflowTrigger {
+  create(options: {
+    readonly id: string;
+    readonly params: RefundRevokeParams;
+  }): Promise<{ readonly id: string }>;
+}
+
 /** Subconjunto tipado de bindings (evita declarar `interface Env` manual, ADR-010). */
 export interface WebhooksConsumerEnv {
   readonly ENVIRONMENT?: string | undefined;
   readonly ORDER_FULFILLMENT_WF?: FulfillmentWorkflowTrigger | undefined;
+  readonly REFUND_REVOKE_WF?: RefundWorkflowTrigger | undefined;
 }
 
 export interface WebhookDeduplicationStore {
@@ -87,16 +113,30 @@ export interface WebhooksConsumerOptions {
   readonly resolveFulfillmentParams?:
     | ((message: WebhookQueueMessage) => Promise<OrderFulfillmentParams | null>)
     | undefined;
+  readonly resolveDisputeParams?:
+    | ((message: WebhookQueueMessage) => Promise<RefundRevokeParams | null>)
+    | undefined;
   readonly retryDelaySeconds?: number | undefined;
 }
 
 export interface WebhooksBatchResult {
   readonly triggeredOrderIds: readonly string[];
+  readonly triggeredDisputeOrderIds: readonly string[];
   readonly alreadyExistsOrderIds: readonly string[];
   readonly deduplicatedCount: number;
   readonly ignoredCount: number;
   readonly invalidCount: number;
   readonly retriedCount: number;
+}
+
+function addBoundedSetEntry(set: Set<string>, key: string, maxEntries: number): void {
+  if (!set.has(key) && set.size >= maxEntries) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) {
+      set.delete(oldest);
+    }
+  }
+  set.add(key);
 }
 
 export function createInMemoryWebhookDeduplicationStore(): WebhookDeduplicationStore {
@@ -106,7 +146,7 @@ export function createInMemoryWebhookDeduplicationStore(): WebhookDeduplicationS
   return {
     tryAcquireEvent(eventKey: string): boolean {
       if (seenEvents.has(eventKey)) return false;
-      seenEvents.add(eventKey);
+      addBoundedSetEntry(seenEvents, eventKey, MAX_DEDUP_ENTRIES);
       return true;
     },
     releaseEvent(eventKey: string): void {
@@ -114,7 +154,7 @@ export function createInMemoryWebhookDeduplicationStore(): WebhookDeduplicationS
     },
     tryAcquireOrder(orderId: string): boolean {
       if (seenOrders.has(orderId)) return false;
-      seenOrders.add(orderId);
+      addBoundedSetEntry(seenOrders, orderId, MAX_DEDUP_ENTRIES);
       return true;
     },
     releaseOrder(orderId: string): void {
@@ -215,6 +255,30 @@ function parseOptionalItems(
   return { ok: true, items: parsed };
 }
 
+function parseOptionalTickets(
+  rawTickets: unknown,
+):
+  | { readonly ok: true; readonly tickets: readonly RefundTicketTarget[] | undefined }
+  | { readonly ok: false; readonly reason: string } {
+  if (rawTickets === undefined) {
+    return { ok: true, tickets: undefined };
+  }
+  if (!Array.isArray(rawTickets) || rawTickets.length === 0 || rawTickets.length > MAX_TICKETS_PER_ORDER) {
+    return { ok: false, reason: "invalid_tickets_array" };
+  }
+  const parsed: RefundTicketTarget[] = [];
+  for (const entry of rawTickets) {
+    if (!isRecord(entry)) return { ok: false, reason: "invalid_ticket_entry" };
+    const ticketId = readCleanString(entry, "ticketId", 64);
+    const qrNonceB64Url = readCleanString(entry, "qrNonceB64Url", 32);
+    if (!ticketId || !isValidUuid(ticketId) || !qrNonceB64Url || !B64URL_NONCE_RE.test(qrNonceB64Url)) {
+      return { ok: false, reason: "invalid_ticket_target" };
+    }
+    parsed.push({ ticketId, qrNonceB64Url });
+  }
+  return { ok: true, tickets: parsed };
+}
+
 type ParseMessageResult =
   | { readonly ok: true; readonly message: WebhookQueueMessage }
   | { readonly ok: false; readonly reason: string };
@@ -225,7 +289,7 @@ function parseWebhookQueueMessage(raw: unknown): ParseMessageResult {
   }
 
   const provider: unknown = Reflect.get(raw, "provider");
-  if (provider !== "stripe" && provider !== "mercadopago") {
+  if (provider !== "stripe" && provider !== "stripe_connect" && provider !== "mercadopago") {
     return { ok: false, reason: "invalid_provider" };
   }
 
@@ -299,9 +363,46 @@ function parseWebhookQueueMessage(raw: unknown): ParseMessageResult {
     keyVersion = rawKeyVersion;
   }
 
+  const rawOrgId: unknown = Reflect.get(raw, "organizationId");
+  let organizationId: string | undefined;
+  if (rawOrgId !== undefined) {
+    organizationId = readCleanString(raw, "organizationId", 64);
+    if (!organizationId || !isValidUuid(organizationId)) {
+      return { ok: false, reason: "invalid_organization_id" };
+    }
+  }
+
+  const rawActorUserId: unknown = Reflect.get(raw, "actorUserId");
+  let actorUserId: string | undefined;
+  if (rawActorUserId !== undefined) {
+    actorUserId = readCleanString(raw, "actorUserId", 64);
+    if (!actorUserId || !isValidUuid(actorUserId)) {
+      return { ok: false, reason: "invalid_actor_user_id" };
+    }
+  }
+
+  const rawOriginalAmount: unknown = Reflect.get(raw, "originalAmountCents");
+  let originalAmountCents: number | undefined;
+  if (rawOriginalAmount !== undefined) {
+    if (
+      typeof rawOriginalAmount !== "number" ||
+      !Number.isSafeInteger(rawOriginalAmount) ||
+      rawOriginalAmount < 0
+    ) {
+      return { ok: false, reason: "invalid_original_amount_cents" };
+    }
+    cents(rawOriginalAmount);
+    originalAmountCents = rawOriginalAmount;
+  }
+
   const itemsResult = parseOptionalItems(Reflect.get(raw, "items"));
   if (!itemsResult.ok) {
     return itemsResult;
+  }
+
+  const ticketsResult = parseOptionalTickets(Reflect.get(raw, "tickets"));
+  if (!ticketsResult.ok) {
+    return ticketsResult;
   }
 
   const externalTxId = readCleanString(raw, "externalTxId", MAX_ID_LEN);
@@ -322,6 +423,9 @@ function parseWebhookQueueMessage(raw: unknown): ParseMessageResult {
       currency: "MXN",
       ...(externalTxId !== undefined ? { externalTxId } : {}),
       ...(eventId !== undefined ? { eventId } : {}),
+      ...(organizationId !== undefined ? { organizationId } : {}),
+      ...(actorUserId !== undefined ? { actorUserId } : {}),
+      ...(originalAmountCents !== undefined ? { originalAmountCents } : {}),
       ...(eventTitle !== undefined ? { eventTitle } : {}),
       ...(venueName !== undefined ? { venueName } : {}),
       ...(eventDateLabel !== undefined ? { eventDateLabel } : {}),
@@ -331,11 +435,12 @@ function parseWebhookQueueMessage(raw: unknown): ParseMessageResult {
       ...(buyerPhoneE164 !== undefined ? { buyerPhoneE164 } : {}),
       ...(keyVersion !== undefined ? { keyVersion } : {}),
       ...(itemsResult.items !== undefined ? { items: itemsResult.items } : {}),
+      ...(ticketsResult.tickets !== undefined ? { tickets: ticketsResult.tickets } : {}),
     },
   };
 }
 
-function isWorkflowAlreadyExistsError(err: unknown): boolean {
+export function isWorkflowAlreadyExistsError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const code: unknown = Reflect.get(err, "code");
   if (typeof code === "string" && /already[_\s-]?exists/i.test(code)) {
@@ -410,6 +515,43 @@ async function resolveParamsForFulfillment(
   };
 }
 
+async function resolveParamsForDispute(
+  msg: WebhookQueueMessage,
+  options: WebhooksConsumerOptions,
+): Promise<RefundRevokeParams | null> {
+  if (options.resolveDisputeParams) {
+    return options.resolveDisputeParams(msg);
+  }
+
+  if (
+    !msg.eventId ||
+    !msg.organizationId ||
+    !msg.actorUserId ||
+    !msg.tickets ||
+    msg.tickets.length === 0
+  ) {
+    return null;
+  }
+
+  return {
+    orderId: msg.orderId,
+    eventId: msg.eventId,
+    organizationId: msg.organizationId,
+    actorUserId: msg.actorUserId,
+    reason: "chargeback_dispute",
+    provider: msg.provider === "mercadopago" ? "mercadopago" : "stripe_connect",
+    externalPaymentId: msg.externalTxId ?? msg.externalEventId,
+    amountCents: msg.amountCents,
+    originalAmountCents: msg.originalAmountCents ?? msg.amountCents,
+    currency: "MXN",
+    tickets: msg.tickets,
+    ...(msg.orderCode !== undefined ? { orderCode: msg.orderCode } : {}),
+    ...(msg.eventTitle !== undefined ? { eventTitle: msg.eventTitle } : {}),
+    ...(msg.buyerEmail !== undefined ? { buyerEmail: msg.buyerEmail } : {}),
+    ...(msg.buyerName !== undefined ? { buyerName: msg.buyerName } : {}),
+  };
+}
+
 /**
  * Consumidor idempotente de Cloudflare Queues (`webhooks-queue`).
  * Puede invocarse directamente desde `WorkflowsWorkerEntrypoint.queue(batch)`.
@@ -428,6 +570,7 @@ export async function handleWebhooksQueueBatch(
       : DEFAULT_RETRY_DELAY_SECONDS;
 
   const triggeredOrderIds: string[] = [];
+  const triggeredDisputeOrderIds: string[] = [];
   const alreadyExistsOrderIds: string[] = [];
   let deduplicatedCount = 0;
   let ignoredCount = 0;
@@ -465,7 +608,153 @@ export async function handleWebhooksQueueBatch(
       continue;
     }
 
-    // 2. Eventos válidos no orientados a emisión (ej. payment_failed / refunded) -> ack limpio
+    // 2. Disputas / contracargos -> disparar RefundAndRevokeWorkflow para revocación inmediata de QR
+    if (DISPUTE_TRIGGER_EVENTS.has(parsed.eventType)) {
+      const disputeOrderKey = `dispute:${parsed.orderId}`;
+      if (!dedup.tryAcquireOrder(disputeOrderKey)) {
+        deduplicatedCount += 1;
+        emitWebhooksConsumerLog("info", {
+          event: "webhook.message.deduplicated_dispute_order",
+          messageId: msg.id,
+          provider: parsed.provider,
+          externalEventId: parsed.externalEventId,
+          orderId: parsed.orderId,
+          eventType: parsed.eventType,
+        });
+        msg.ack();
+        continue;
+      }
+
+      let disputeParams: RefundRevokeParams | null;
+      try {
+        disputeParams = await resolveParamsForDispute(parsed, options);
+      } catch {
+        dedup.releaseOrder(disputeOrderKey);
+        dedup.releaseEvent(eventKey);
+        retriedCount += 1;
+        emitWebhooksConsumerLog("warn", {
+          event: "webhook.dispute_resolver.retry_scheduled",
+          messageId: msg.id,
+          provider: parsed.provider,
+          externalEventId: parsed.externalEventId,
+          orderId: parsed.orderId,
+          eventType: parsed.eventType,
+          reason: "dispute_resolver_transient_error",
+        });
+        msg.retry({ delaySeconds: retryDelaySeconds });
+        continue;
+      }
+
+      if (!disputeParams) {
+        dedup.releaseOrder(disputeOrderKey);
+        dedup.releaseEvent(eventKey);
+        invalidCount += 1;
+        emitWebhooksConsumerLog("warn", {
+          event: "webhook.message.malformed_dlq",
+          messageId: msg.id,
+          provider: parsed.provider,
+          externalEventId: parsed.externalEventId,
+          orderId: parsed.orderId,
+          eventType: parsed.eventType,
+          reason: "missing_dispute_context",
+        });
+        msg.ack();
+        continue;
+      }
+
+      // Pre-validar estrictamente ANTES de reservar `refund-${orderId}` en Workflows (evita ID poisoning)
+      try {
+        validateRefundParams(disputeParams);
+        if (disputeParams.orderId !== parsed.orderId) {
+          throw new RangeError("dispute_order_id_mismatch");
+        }
+      } catch {
+        dedup.releaseOrder(disputeOrderKey);
+        dedup.releaseEvent(eventKey);
+        invalidCount += 1;
+        emitWebhooksConsumerLog("warn", {
+          event: "webhook.message.malformed_dlq",
+          messageId: msg.id,
+          provider: parsed.provider,
+          externalEventId: parsed.externalEventId,
+          orderId: parsed.orderId,
+          eventType: parsed.eventType,
+          reason: "invalid_dispute_params",
+        });
+        msg.ack();
+        continue;
+      }
+
+      const refundWorkflowBinding = env.REFUND_REVOKE_WF;
+      if (!refundWorkflowBinding) {
+        dedup.releaseOrder(disputeOrderKey);
+        dedup.releaseEvent(eventKey);
+        retriedCount += 1;
+        emitWebhooksConsumerLog("warn", {
+          event: "webhook.dispute_workflow.retry_scheduled",
+          messageId: msg.id,
+          provider: parsed.provider,
+          externalEventId: parsed.externalEventId,
+          orderId: parsed.orderId,
+          eventType: parsed.eventType,
+          reason: "refund_workflow_binding_unavailable",
+        });
+        msg.retry({ delaySeconds: retryDelaySeconds });
+        continue;
+      }
+
+      const refundWorkflowId = `refund-${parsed.orderId}`;
+      try {
+        await refundWorkflowBinding.create({
+          id: refundWorkflowId,
+          params: disputeParams,
+        });
+        triggeredDisputeOrderIds.push(parsed.orderId);
+        emitWebhooksConsumerLog("info", {
+          event: "webhook.dispute_workflow.triggered",
+          messageId: msg.id,
+          provider: parsed.provider,
+          externalEventId: parsed.externalEventId,
+          orderId: parsed.orderId,
+          workflowId: refundWorkflowId,
+          eventType: parsed.eventType,
+        });
+        msg.ack();
+      } catch (err) {
+        if (isWorkflowAlreadyExistsError(err)) {
+          alreadyExistsOrderIds.push(parsed.orderId);
+          emitWebhooksConsumerLog("info", {
+            event: "webhook.dispute_workflow.already_exists",
+            messageId: msg.id,
+            provider: parsed.provider,
+            externalEventId: parsed.externalEventId,
+            orderId: parsed.orderId,
+            workflowId: refundWorkflowId,
+            eventType: parsed.eventType,
+          });
+          msg.ack();
+          continue;
+        }
+
+        dedup.releaseOrder(disputeOrderKey);
+        dedup.releaseEvent(eventKey);
+        retriedCount += 1;
+        emitWebhooksConsumerLog("warn", {
+          event: "webhook.dispute_workflow.retry_scheduled",
+          messageId: msg.id,
+          provider: parsed.provider,
+          externalEventId: parsed.externalEventId,
+          orderId: parsed.orderId,
+          workflowId: refundWorkflowId,
+          eventType: parsed.eventType,
+          reason: "refund_workflow_create_transient_error",
+        });
+        msg.retry({ delaySeconds: retryDelaySeconds });
+      }
+      continue;
+    }
+
+    // 3. Eventos válidos no orientados a emisión ni disputa (ej. payment_failed / charge.refunded) -> ack limpio
     if (!FULFILLMENT_TRIGGER_EVENTS.has(parsed.eventType)) {
       ignoredCount += 1;
       emitWebhooksConsumerLog("info", {
@@ -517,6 +806,7 @@ export async function handleWebhooksQueueBatch(
 
     if (!fulfillmentParams) {
       dedup.releaseOrder(parsed.orderId);
+      dedup.releaseEvent(eventKey);
       invalidCount += 1;
       emitWebhooksConsumerLog("warn", {
         event: "webhook.message.malformed_dlq",
@@ -525,6 +815,28 @@ export async function handleWebhooksQueueBatch(
         externalEventId: parsed.externalEventId,
         orderId: parsed.orderId,
         reason: "missing_fulfillment_context",
+      });
+      msg.ack();
+      continue;
+    }
+
+    // Pre-validar estrictamente ANTES de reservar `fulfill-${orderId}` en Workflows (evita ID poisoning)
+    try {
+      validateAndNormalizeParams(fulfillmentParams);
+      if (fulfillmentParams.orderId !== parsed.orderId) {
+        throw new RangeError("fulfillment_order_id_mismatch");
+      }
+    } catch {
+      dedup.releaseOrder(parsed.orderId);
+      dedup.releaseEvent(eventKey);
+      invalidCount += 1;
+      emitWebhooksConsumerLog("warn", {
+        event: "webhook.message.malformed_dlq",
+        messageId: msg.id,
+        provider: parsed.provider,
+        externalEventId: parsed.externalEventId,
+        orderId: parsed.orderId,
+        reason: "invalid_fulfillment_params",
       });
       msg.ack();
       continue;
@@ -599,6 +911,7 @@ export async function handleWebhooksQueueBatch(
 
   return {
     triggeredOrderIds,
+    triggeredDisputeOrderIds,
     alreadyExistsOrderIds,
     deduplicatedCount,
     ignoredCount,

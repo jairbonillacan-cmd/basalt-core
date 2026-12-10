@@ -1194,4 +1194,234 @@ describe("F1-012 mobile-staff: Offline-First Ed25519, Multi-Door Conflict Resolu
       expect(syncErr.message).toContain("SYNC_EVENT_MISMATCH");
     }
   });
+
+  it("hardening regression: purges retired keyVersion, enforces revoked/conflict scanId replay, monotonic cursor, scanner clock/haptics/dispose & abortable sync", async () => {
+    const kp1 = await generateEventSigningKeyPair();
+    const kp2 = await generateEventSigningKeyPair();
+    const ticket1 = generateUuidV7();
+    const ticket2 = generateUuidV7();
+    const signedV1 = await signTicketQr({
+      ticketId: ticket1,
+      eventId: EVENT_A_ID,
+      keyVersion: 1,
+      privateKey: kp1.privateKey,
+    });
+    const signedV2 = await signTicketQr({
+      ticketId: ticket2,
+      eventId: EVENT_A_ID,
+      keyVersion: 2,
+      privateKey: kp2.privateKey,
+    });
+
+    const store = new InMemoryWalStaffStore();
+    const verifier = new OfflineTicketVerifier(store);
+    const t0 = Date.parse("2026-12-20T01:00:00.000Z");
+
+    // 1. Carga inicial con v1 y v2, luego rotación que retira v1
+    store.loadManifestBatch({
+      eventId: EVENT_A_ID,
+      eventTitle: "Solaris Hardening",
+      activeKeyVersion: 2,
+      publicKeysByVersion: { 1: kp1.publicKeySpkiB64Url, 2: kp2.publicKeySpkiB64Url },
+      cursor: "10",
+      tickets: [
+        {
+          ticketId: ticket1,
+          qrNonce: signedV1.nonceB64Url,
+          ticketTypeKind: "general",
+          holderName: "Titular V1",
+          status: "valid",
+          keyVersion: 1,
+        },
+        {
+          ticketId: ticket2,
+          qrNonce: signedV2.nonceB64Url,
+          ticketTypeKind: "general",
+          holderName: "Titular V2",
+          status: "valid",
+          keyVersion: 2,
+        },
+      ],
+      updatedAtMs: t0,
+    });
+
+    // Rotación retira v1 y envía cursor antiguo ("5") -> v1 se purga, cursor NO retrocede de "10"
+    store.loadManifestBatch({
+      eventId: EVENT_A_ID,
+      eventTitle: "Solaris Hardening",
+      activeKeyVersion: 2,
+      publicKeysByVersion: { 2: kp2.publicKeySpkiB64Url },
+      cursor: "5",
+      tickets: [],
+      updatedAtMs: t0 + 1_000,
+    });
+    expect(store.getSyncCheckpoint(EVENT_A_ID)?.cursor).toBe("10");
+
+    const retiredKeyRes = await verifier.verifyAndCheckInOffline({
+      qrPayload: signedV1.payload,
+      eventId: EVENT_A_ID,
+      deviceId: "dev-1",
+      gateName: "Puerta 1",
+      scannedAtMs: t0 + 2_000,
+    });
+    expect(retiredKeyRes.ok).toBe(false);
+    expect(retiredKeyRes.status).toBe("UNKNOWN_KEY_VERSION");
+
+    // 2. scannedAtMs inválido lanza RangeError antes de mutar WAL
+    await expect(
+      verifier.verifyAndCheckInOffline({
+        qrPayload: signedV2.payload,
+        eventId: EVENT_A_ID,
+        deviceId: "dev-1",
+        gateName: "Puerta 1",
+        scannedAtMs: Number.NaN,
+      }),
+    ).rejects.toThrow(RangeError);
+
+    // 3. Check-in válido + servidor envía update obsoleto 'valid' -> se preserva check-in local pending_sync
+    const scanId2 = generateUuidV7(t0 + 3_000);
+    const validRes = await verifier.verifyAndCheckInOffline({
+      qrPayload: signedV2.payload,
+      eventId: EVENT_A_ID,
+      deviceId: "dev-1",
+      gateName: "Puerta 1",
+      scannedAtMs: t0 + 3_000,
+      scanId: scanId2,
+    });
+    expect(validRes.ok).toBe(true);
+
+    store.applyServerTicketUpdates(
+      EVENT_A_ID,
+      [
+        {
+          ticketId: ticket2,
+          qrNonce: signedV2.nonceB64Url,
+          status: "valid",
+          checkedInAtMs: null,
+          checkedInDeviceId: null,
+          checkedInGateName: null,
+          checkedInScanId: null,
+        },
+      ],
+      [],
+      "8", // cursor menor que "10" -> ignorado
+      t0 + 4_000,
+    );
+    expect(store.getTicketById(EVENT_A_ID, ticket2)?.status).toBe("checked_in");
+    expect(store.getSyncCheckpoint(EVENT_A_ID)?.cursor).toBe("10");
+
+    // 4. Al marcar scan como synced_revoked, reintentar con el mismo scanId devuelve REVOKED_TICKET (jamás CHECKIN_VALID)
+    store.applyServerSyncOutcome(EVENT_A_ID, { scanId: scanId2, syncState: "synced_revoked" });
+    const replayedAfterRevoke = await verifier.verifyAndCheckInOffline({
+      qrPayload: signedV2.payload,
+      eventId: EVENT_A_ID,
+      deviceId: "dev-1",
+      gateName: "Puerta 1",
+      scannedAtMs: t0 + 5_000,
+      scanId: scanId2,
+    });
+    expect(replayedAfterRevoke.ok).toBe(false);
+    expect(replayedAfterRevoke.status).toBe("REVOKED_TICKET");
+
+    // 5. Scanner: haptics roto NO bloquea commit visual, retroceso NTP no traba cooldown, setReduceMotion notifica y dispose() bloquea
+    const ticket3 = generateUuidV7();
+    const signedV3 = await signTicketQr({
+      ticketId: ticket3,
+      eventId: EVENT_A_ID,
+      keyVersion: 2,
+      privateKey: kp2.privateKey,
+    });
+    const snapshots: string[] = [];
+    const scanner = new VisionCameraScannerController({
+      verifier,
+      eventId: EVENT_A_ID,
+      deviceId: "dev-scanner",
+      gateName: "Puerta VIP",
+      samePayloadCooldownMs: 1_500,
+      haptics: {
+        async notificationAsync() {
+          throw new Error("Native haptics engine unavailable");
+        },
+      },
+      onStateChange: (snap) => {
+        snapshots.push(`${snap.state}:${snap.reduceMotion}`);
+      },
+    });
+
+    const firstFrame = await scanner.onFrameBarcodeDetected({
+      rawQrValue: signedV3.payload,
+      frameTimestampMs: t0 + 10_000,
+    });
+    expect(firstFrame.handled).toBe(true);
+    expect(snapshots).toContain("valid_green:false");
+
+    // Retroceso de reloj NTP (-5s) sobre mismo QR NO queda atrapado en cooldown negativo
+    const ntpBackwardFrame = await scanner.onFrameBarcodeDetected({
+      rawQrValue: signedV3.payload,
+      frameTimestampMs: t0 + 5_000,
+    });
+    expect(ntpBackwardFrame.handled).toBe(true);
+    if (ntpBackwardFrame.handled) {
+      expect(ntpBackwardFrame.state).toBe("duplicate_amber");
+    }
+
+    scanner.setReduceMotion(true);
+    expect(snapshots[snapshots.length - 1]).toBe("duplicate_amber:true");
+
+    scanner.dispose();
+    const afterDispose = await scanner.onFrameBarcodeDetected({
+      rawQrValue: signedV3.payload,
+      frameTimestampMs: t0 + 20_000,
+    });
+    expect(afterDispose.handled).toBe(false);
+    if (!afterDispose.handled) {
+      expect(afterDispose.reason).toBe("disposed");
+    }
+
+    // 6. syncPendingScans abortable cancela backoff inmediatamente y no reintenta SyntaxError
+    const controller = new AbortController();
+    let syncAttempts = 0;
+    const abortableTransport: StaffSyncTransport = {
+      async pushScanBatch() {
+        syncAttempts += 1;
+        controller.abort(new Error("user_unmounted"));
+        throw new StaffSyncHttpError(503, "Service Unavailable", true);
+      },
+      async fetchManifestDelta() {
+        throw new SyntaxError("Malformed JSON");
+      },
+    };
+
+    await expect(
+      syncPendingScans({
+        store,
+        transport: abortableTransport,
+        eventId: EVENT_A_ID,
+        deviceId: "dev-1",
+        token: "tok",
+        maxRetries: 5,
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow(/Service Unavailable|user_unmounted/);
+    expect(syncAttempts).toBe(1);
+
+    let manifestAttempts = 0;
+    await expect(
+      pullManifestDelta({
+        store,
+        transport: {
+          ...abortableTransport,
+          async fetchManifestDelta() {
+            manifestAttempts += 1;
+            throw new SyntaxError("Unexpected token < in JSON");
+          },
+        },
+        eventId: EVENT_A_ID,
+        deviceId: "dev-1",
+        token: "tok",
+        maxRetries: 4,
+      }),
+    ).rejects.toThrow(SyntaxError);
+    expect(manifestAttempts).toBe(1);
+  });
 });

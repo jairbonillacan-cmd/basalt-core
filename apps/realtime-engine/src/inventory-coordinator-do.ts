@@ -78,6 +78,11 @@ const UNIT_STATUS_SHORT: Readonly<Record<string, "a" | "h" | "s" | "b">> = {
   blocked: "b",
 };
 
+const MAX_DELTA_LOG_ROWS = 2_000;
+const MAX_HOLD_ITEMS = 20;
+const MAX_HOLD_TOTAL_QTY = 50;
+const MAX_HOLD_ID_LEN = 128;
+
 export class InventoryCoordinatorDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -113,6 +118,13 @@ export class InventoryCoordinatorDO extends DurableObject<Env> {
           delta_json   TEXT NOT NULL,
           created_at   INTEGER NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS finalized_holds (
+          hold_id       TEXT PRIMARY KEY,
+          order_id      TEXT NOT NULL,
+          finalized_seq INTEGER NOT NULL,
+          finalized_at  INTEGER NOT NULL
+        );
       `);
     });
   }
@@ -133,7 +145,11 @@ export class InventoryCoordinatorDO extends DurableObject<Env> {
         nowMs,
       )
       .one();
-    return Number(row.seq);
+    const seq = Number(row.seq);
+    if (seq > MAX_DELTA_LOG_ROWS) {
+      this.ctx.storage.sql.exec("DELETE FROM delta_log WHERE seq <= ?", seq - MAX_DELTA_LOG_ROWS);
+    }
+    return seq;
   }
 
   private getCurrentSeqSync(): number {
@@ -168,7 +184,13 @@ export class InventoryCoordinatorDO extends DurableObject<Env> {
         }
         const sold = rel.soldCount ?? 0;
         const held = rel.heldCount ?? 0;
-        if (sold < 0 || held < 0 || sold + held > rel.capacity) {
+        if (
+          !Number.isSafeInteger(sold) ||
+          !Number.isSafeInteger(held) ||
+          sold < 0 ||
+          held < 0 ||
+          sold + held > rel.capacity
+        ) {
           throw new RangeError(`Contadores inválidos para release ${rel.releaseId}`);
         }
         this.ctx.storage.sql.exec(
@@ -193,7 +215,8 @@ export class InventoryCoordinatorDO extends DurableObject<Env> {
              VALUES (?, ?, ?, NULL, 0)
              ON CONFLICT(unit_id) DO UPDATE SET
                section_code = excluded.section_code,
-               status = excluded.status`,
+               status = excluded.status,
+               hold_id = CASE WHEN excluded.status = 'held' THEN units.hold_id ELSE NULL END`,
             unit.unitId,
             unit.sectionCode,
             status,
@@ -246,8 +269,11 @@ export class InventoryCoordinatorDO extends DurableObject<Env> {
   async createHold(input: CreateHoldInput): Promise<CreateHoldResult> {
     if (
       !input.holdToken ||
+      input.holdToken.length > MAX_HOLD_ID_LEN ||
       !input.sessionId ||
+      input.sessionId.length > MAX_HOLD_ID_LEN ||
       input.items.length === 0 ||
+      input.items.length > MAX_HOLD_ITEMS ||
       !Number.isSafeInteger(input.ttlSeconds) ||
       input.ttlSeconds < 1 ||
       input.ttlSeconds > 3600
@@ -255,11 +281,16 @@ export class InventoryCoordinatorDO extends DurableObject<Env> {
       return { ok: false, code: "INVALID_HOLD_REQUEST" };
     }
 
-    // Validar unicidad de unitIds y correspondencia qty antes de tocar SQLite
+    // Validar unicidad de unitIds, correspondencia qty y tope total antes de tocar SQLite
     const uniqueUnits = new Set<string>();
     const releaseQtyTotals = new Map<string, number>();
+    let totalHoldQty = 0;
     for (const item of input.items) {
-      if (!Number.isSafeInteger(item.qty) || item.qty < 1 || item.qty > 50) {
+      if (!Number.isSafeInteger(item.qty) || item.qty < 1 || item.qty > MAX_HOLD_TOTAL_QTY) {
+        return { ok: false, code: "INVALID_HOLD_REQUEST" };
+      }
+      totalHoldQty += item.qty;
+      if (totalHoldQty > MAX_HOLD_TOTAL_QTY) {
         return { ok: false, code: "INVALID_HOLD_REQUEST" };
       }
       if (item.unitIds && item.unitIds.length > 0) {
@@ -278,18 +309,36 @@ export class InventoryCoordinatorDO extends DurableObject<Env> {
 
     const nowMs = Date.now();
     const expiresAtMs = nowMs + input.ttlSeconds * 1000;
+    const serializedItems = JSON.stringify(input.items);
+    let alarmNeedsSync = false;
 
     const result = this.ctx.storage.transactionSync<CreateHoldResult>(() => {
-      // Idempotencia por holdToken
+      // Prohibir reutilización de un holdToken ya finalizado/vendido (evita doble descuento de stock)
+      const finalizedHold = this.ctx.storage.sql
+        .exec<{ order_id: string }>(
+          "SELECT order_id FROM finalized_holds WHERE hold_id = ?",
+          input.holdToken,
+        )
+        .toArray();
+      if (finalizedHold.length > 0) {
+        return { ok: false, code: "INVALID_HOLD_REQUEST" };
+      }
+
+      // Idempotencia estricta por holdToken + sessionId + payload_json + vigencia
       const existingHold = this.ctx.storage.sql
-        .exec<{ session_id: string; expires_at: number }>(
-          "SELECT session_id, expires_at FROM active_holds WHERE hold_id = ?",
+        .exec<{ session_id: string; payload_json: string; expires_at: number }>(
+          "SELECT session_id, payload_json, expires_at FROM active_holds WHERE hold_id = ?",
           input.holdToken,
         )
         .toArray();
       if (existingHold.length > 0) {
         const held = existingHold[0]!;
-        if (held.session_id !== input.sessionId) {
+        if (Number(held.expires_at) <= nowMs) {
+          this.releaseHoldSync(input.holdToken, nowMs);
+          alarmNeedsSync = true;
+          return { ok: false, code: "INVALID_HOLD_REQUEST" };
+        }
+        if (held.session_id !== input.sessionId || held.payload_json !== serializedItems) {
           return { ok: false, code: "INVALID_HOLD_REQUEST" };
         }
         return {
@@ -365,9 +414,10 @@ export class InventoryCoordinatorDO extends DurableObject<Env> {
         "INSERT INTO active_holds (hold_id, session_id, payload_json, expires_at) VALUES (?, ?, ?, ?)",
         input.holdToken,
         input.sessionId,
-        JSON.stringify(input.items),
+        serializedItems,
         expiresAtMs,
       );
+      alarmNeedsSync = true;
 
       return {
         ok: true,
@@ -376,7 +426,7 @@ export class InventoryCoordinatorDO extends DurableObject<Env> {
       };
     });
 
-    if (result.ok) {
+    if (alarmNeedsSync) {
       await this.syncNextAlarm();
     }
     return result;
@@ -442,13 +492,32 @@ export class InventoryCoordinatorDO extends DurableObject<Env> {
 
   /**
    * Promueve un hold activo a vendido (`held_count -> sold_count`, `units -> 'sold'`).
+   * 100 % idempotente ante reintentos para el mismo `(holdToken, orderId)`.
    */
   async markHoldSold(
     holdToken: string,
-    _orderId: string,
+    orderId: string,
   ): Promise<{ readonly finalized: boolean; readonly seq: number }> {
+    if (!holdToken || !orderId) {
+      return { finalized: false, seq: this.getCurrentSeqSync() };
+    }
     const nowMs = Date.now();
+    let shouldSyncAlarm = false;
     const out = this.ctx.storage.transactionSync(() => {
+      const alreadyFinalized = this.ctx.storage.sql
+        .exec<{ order_id: string; finalized_seq: number }>(
+          "SELECT order_id, finalized_seq FROM finalized_holds WHERE hold_id = ?",
+          holdToken,
+        )
+        .toArray();
+      if (alreadyFinalized.length > 0) {
+        const hit = alreadyFinalized[0]!;
+        if (hit.order_id === orderId) {
+          return { finalized: true, seq: Number(hit.finalized_seq) };
+        }
+        return { finalized: false, seq: this.getCurrentSeqSync() };
+      }
+
       const rows = this.ctx.storage.sql
         .exec<{ payload_json: string }>(
           "SELECT payload_json FROM active_holds WHERE hold_id = ?",
@@ -491,10 +560,18 @@ export class InventoryCoordinatorDO extends DurableObject<Env> {
         holdToken,
       );
       this.ctx.storage.sql.exec("DELETE FROM active_holds WHERE hold_id = ?", holdToken);
+      this.ctx.storage.sql.exec(
+        "INSERT INTO finalized_holds (hold_id, order_id, finalized_seq, finalized_at) VALUES (?, ?, ?, ?)",
+        holdToken,
+        orderId,
+        seq,
+        nowMs,
+      );
+      shouldSyncAlarm = true;
       return { finalized: true, seq };
     });
 
-    if (out.finalized) {
+    if (shouldSyncAlarm) {
       await this.syncNextAlarm();
     }
     return out;
@@ -569,31 +646,51 @@ export class InventoryCoordinatorDO extends DurableObject<Env> {
     readonly units: ReadonlyArray<{ readonly id: string; readonly status: "a" | "h" | "s" | "b" }>;
   }> {
     return this.ctx.storage.transactionSync(() => {
-      const currentSeq = this.getCurrentSeqSync();
-      const rows = this.ctx.storage.sql
-        .exec<{ seq: number; delta_json: string; created_at: number }>(
-          "SELECT seq, delta_json, created_at FROM delta_log WHERE seq > ? ORDER BY seq ASC LIMIT 500",
-          sinceSeq,
+      const bounds = this.ctx.storage.sql
+        .exec<{ min_seq: number | null; max_seq: number | null }>(
+          "SELECT MIN(seq) AS min_seq, MAX(seq) AS max_seq FROM delta_log",
         )
-        .toArray();
+        .one();
+      const currentSeq = bounds.max_seq === null ? 0 : Number(bounds.max_seq);
+      const minSeq = bounds.min_seq === null ? null : Number(bounds.min_seq);
 
-      const fullSnapshotRequired = sinceSeq < 0 || rows.length >= 500;
-      const units = this.ctx.storage.sql
-        .exec<{ unit_id: string; status: string }>("SELECT unit_id, status FROM units")
-        .toArray()
-        .map((u) => ({
-          id: String(u.unit_id),
-          status: UNIT_STATUS_SHORT[String(u.status)] ?? "a",
-        }));
+      const validSince = Number.isSafeInteger(sinceSeq) && sinceSeq >= 0;
+      const hasPrunedGap =
+        validSince &&
+        minSeq !== null &&
+        ((sinceSeq > 0 && sinceSeq < minSeq - 1) || (sinceSeq === 0 && minSeq > 1));
+
+      const rows =
+        validSince && !hasPrunedGap
+          ? this.ctx.storage.sql
+              .exec<{ seq: number; delta_json: string; created_at: number }>(
+                "SELECT seq, delta_json, created_at FROM delta_log WHERE seq > ? ORDER BY seq ASC LIMIT 500",
+                sinceSeq,
+              )
+              .toArray()
+          : [];
+
+      const fullSnapshotRequired = !validSince || hasPrunedGap || rows.length >= 500;
+      const units = fullSnapshotRequired
+        ? this.ctx.storage.sql
+            .exec<{ unit_id: string; status: string }>("SELECT unit_id, status FROM units")
+            .toArray()
+            .map((u) => ({
+              id: String(u.unit_id),
+              status: UNIT_STATUS_SHORT[String(u.status)] ?? "a",
+            }))
+        : [];
 
       return {
         seq: currentSeq,
         fullSnapshotRequired,
-        deltas: rows.map((r) => ({
-          seq: Number(r.seq),
-          delta: JSON.parse(String(r.delta_json)) as DeltaLogEntry["delta"],
-          createdAt: Number(r.created_at),
-        })),
+        deltas: fullSnapshotRequired
+          ? []
+          : rows.map((r) => ({
+              seq: Number(r.seq),
+              delta: JSON.parse(String(r.delta_json)) as DeltaLogEntry["delta"],
+              createdAt: Number(r.created_at),
+            })),
         units,
       };
     });

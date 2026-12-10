@@ -1,6 +1,7 @@
-import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
+import { createExecutionContext, env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
 import { generateUuidV7 } from "@eventos/ticketing-domain";
 import { describe, expect, it } from "vitest";
+import RealtimeEngineEntrypoint from "./index";
 
 function waitForMessage(ws: WebSocket): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
@@ -294,5 +295,172 @@ describe("apps/realtime-engine - Golden Path GP-3 (Two-Tier Sharded DOs + Cashle
       code: "WALLET_FROZEN",
       balanceCents: 32_000,
     });
+  });
+
+  it("5. enforces hardening invariants: markHoldSold idempotency, hold payload mismatch, channel/unicast isolation, cashless zero-leak & RPC validation", async () => {
+    const eventId = generateUuidV7();
+    const relId = generateUuidV7();
+    const seat1 = generateUuidV7();
+    const holdToken = generateUuidV7();
+    const orderId = generateUuidV7();
+
+    const inv = env.INVENTORY_COORDINATOR.getByName(`event:${eventId}`);
+    await inv.seedInventory({
+      releases: [{ releaseId: relId, capacity: 100 }],
+      units: [{ unitId: seat1, sectionCode: "VIP", status: "available" }],
+    });
+
+    // Rechaza totalQty > 50 entre varias líneas
+    const hugeHold = await inv.createHold({
+      holdToken: generateUuidV7(),
+      sessionId: "sess-huge",
+      items: [
+        { releaseId: relId, qty: 30 },
+        { releaseId: relId, qty: 21 },
+      ],
+      ttlSeconds: 300,
+    });
+    expect(hugeHold).toEqual({ ok: false, code: "INVALID_HOLD_REQUEST" });
+
+    // Hold válido + reintento con payload diferente DEBE ser rechazado
+    const created = await inv.createHold({
+      holdToken,
+      sessionId: "sess-1",
+      items: [{ releaseId: relId, qty: 1, unitIds: [seat1] }],
+      ttlSeconds: 300,
+    });
+    expect(created.ok).toBe(true);
+
+    const mismatchReplay = await inv.createHold({
+      holdToken,
+      sessionId: "sess-1",
+      items: [{ releaseId: relId, qty: 2 }],
+      ttlSeconds: 300,
+    });
+    expect(mismatchReplay).toEqual({ ok: false, code: "INVALID_HOLD_REQUEST" });
+
+    // getDeltasSince incremental NO serializa `units` completos
+    const incDeltas = await inv.getDeltasSince(0);
+    expect(incDeltas.fullSnapshotRequired).toBe(false);
+    expect(incDeltas.units).toHaveLength(0);
+    expect(incDeltas.deltas.length).toBeGreaterThanOrEqual(1);
+
+    // getDeltasSince inválido exige fullSnapshotRequired con units
+    const badSince = await inv.getDeltasSince(-1);
+    expect(badSince.fullSnapshotRequired).toBe(true);
+    expect(badSince.units).toHaveLength(1);
+
+    // markHoldSold es 100% idempotente para (holdToken, orderId) y rechaza otro orderId
+    const sold1 = await inv.markHoldSold(holdToken, orderId);
+    const sold2 = await inv.markHoldSold(holdToken, orderId);
+    const soldOtherOrder = await inv.markHoldSold(holdToken, generateUuidV7());
+    expect(sold1.finalized).toBe(true);
+    expect(sold2).toEqual(sold1);
+    expect(soldOtherOrder.finalized).toBe(false);
+
+    // Reutilizar un holdToken ya vendido en createHold DEBE ser rechazado sin descontar inventario
+    const reuseFinalizedHold = await inv.createHold({
+      holdToken,
+      sessionId: "sess-1",
+      items: [{ releaseId: relId, qty: 1 }],
+      ttlSeconds: 300,
+    });
+    expect(reuseFinalizedHold).toEqual({ ok: false, code: "INVALID_HOLD_REQUEST" });
+    const postReuseSnap = await inv.getSnapshot();
+    expect(postReuseSnap.activeHoldsCount).toBe(0);
+    expect(postReuseSnap.releases[0]?.heldCount).toBe(0);
+    expect(postReuseSnap.releases[0]?.soldCount).toBe(1);
+
+    // FanOutShardDO: rechazo de clientId malformado en /ws, aislamiento de canal y unicast queue_pass
+    const badClientRes = await SELF.fetch(
+      `https://rt.eventos.now/ws?channel=seat_map&eventId=${eventId}&clientId=bad%20id!`,
+      { headers: { Upgrade: "websocket" } },
+    );
+    expect(badClientRes.status).toBe(400);
+
+    const seatWsRes = await SELF.fetch(
+      `https://rt.eventos.now/ws?channel=seat_map&eventId=${eventId}&shard=0&clientId=seat-fan-1`,
+      { headers: { Upgrade: "websocket" } },
+    );
+    const waitWsRes = await SELF.fetch(
+      `https://rt.eventos.now/ws?channel=waiting_room&eventId=${eventId}&shard=0&clientId=wait-fan-1`,
+      { headers: { Upgrade: "websocket" } },
+    );
+    expect(seatWsRes.status).toBe(101);
+    expect(waitWsRes.status).toBe(101);
+    const seatWs = seatWsRes.webSocket!;
+    const waitWs = waitWsRes.webSocket!;
+    seatWs.accept();
+    waitWs.accept();
+    await waitForMessage(seatWs);
+    await waitForMessage(waitWs);
+
+    const shardStub = env.FANOUT_SHARD.getByName(`shard:${eventId}:0`);
+    // broadcastFrame(seat_delta) solo entrega al canal seat_map (1 cliente, NO al de waiting_room)
+    const seatDeltaPromise = waitForMessage(seatWs);
+    const seatBroadcast = await shardStub.broadcastFrame({
+      t: "seat_delta",
+      seq: 10,
+      changes: [[seat1, "s"]],
+    });
+    expect(seatBroadcast.delivered).toBe(1);
+    await seatDeltaPromise;
+
+    // broadcastFrame(queue_pass) DEBE estar prohibido globalmente
+    await runInDurableObject(shardStub, async (instance) => {
+      await expect(
+        instance.broadcastFrame({
+          t: "queue_pass",
+          token: "secret-admission-token",
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        }),
+      ).rejects.toThrow(/queue_pass/);
+    });
+
+    // sendToClient entrega queue_pass únicamente al clientId destino
+    const passPromise = waitForMessage(waitWs);
+    const passRes = await shardStub.sendToClient("wait-fan-1", {
+      t: "queue_pass",
+      token: "secret-admission-token",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    expect(passRes.delivered).toBe(1);
+    expect((await passPromise).t).toBe("queue_pass");
+
+    seatWs.close(1000, "done");
+    waitWs.close(1000, "done");
+
+    // CashlessEventDO: sin fuga de saldo cross-ticket, rechazo de topUp con distinto monto, y freezeWallet("")
+    const cashless = env.CASHLESS_EVENT.getByName(`cashless:${eventId}`);
+    const victimTicket = generateUuidV7();
+    const attackerTicket = generateUuidV7();
+    const sharedKey = generateUuidV7();
+
+    await cashless.topUp(victimTicket, 50_000, sharedKey);
+    await runInDurableObject(cashless, async (instance) => {
+      await expect(instance.topUp(victimTicket, 10_000, sharedKey)).rejects.toThrow(RangeError);
+      await expect(instance.freezeWallet("")).rejects.toThrow(RangeError);
+    });
+    const crossTicketLeakCheck = await cashless.debit({
+      ticketId: attackerTicket,
+      amountCents: 1_000,
+      idempotencyKey: sharedKey,
+      deviceId: "bar-1",
+    });
+    expect(crossTicketLeakCheck).toEqual({ ok: false, code: "INVALID_AMOUNT", balanceCents: 0 });
+    const blankDeviceDebit = await cashless.debit({
+      ticketId: victimTicket,
+      amountCents: 1_000,
+      idempotencyKey: generateUuidV7(),
+      deviceId: "   ",
+    });
+    expect(blankDeviceDebit).toEqual({ ok: false, code: "INVALID_AMOUNT", balanceCents: 0 });
+
+    // RPC entrypoint: rechaza eventId no UUID y shardIndex fuera de rango
+    const rpcWorker = new RealtimeEngineEntrypoint(createExecutionContext(), env);
+    await expect(rpcWorker.getEventSnapshot("not-a-uuid")).rejects.toThrow(RangeError);
+    await expect(
+      rpcWorker.broadcastToShard(eventId, 999, { t: "seat_delta", seq: 1, changes: [] }),
+    ).rejects.toThrow(RangeError);
   });
 });

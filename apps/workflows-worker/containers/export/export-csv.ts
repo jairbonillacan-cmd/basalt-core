@@ -100,7 +100,7 @@ export function formatCsvField(raw: string): string {
  * (`"1900.00"`) usando exclusivamente `BigInt` (cero división/multiplicación `float`).
  */
 export function formatCentsAsDecimal(amountCents: number | Cents): string {
-  const safeCents = typeof amountCents === "bigint" ? amountCents : cents(amountCents);
+  const safeCents = cents(amountCents);
   const whole = safeCents / 100n;
   const frac = (safeCents % 100n).toString().padStart(2, "0");
   return `${whole.toString()}.${frac}`;
@@ -199,6 +199,12 @@ export function createOrdersExportCsvStream(
       if (chunkText.length > 0) {
         controller.enqueue(TEXT_ENCODER.encode(chunkText));
       }
+    },
+    async cancel() {
+      if (iterator && typeof iterator.return === "function") {
+        await iterator.return();
+      }
+      iterator = null;
     },
   });
 }

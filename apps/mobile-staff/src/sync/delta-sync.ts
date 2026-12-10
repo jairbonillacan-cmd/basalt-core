@@ -228,6 +228,7 @@ export interface StaffSyncTransport {
     readonly token: string;
     readonly cursor: string;
     readonly scans: readonly RemoteScanSyncItemPayload[];
+    readonly signal?: AbortSignal | undefined;
   }): Promise<RemoteScanSyncResponse>;
 
   fetchManifestDelta(input: {
@@ -236,6 +237,7 @@ export interface StaffSyncTransport {
     readonly token: string;
     readonly cursor: string;
     readonly limit?: number | undefined;
+    readonly signal?: AbortSignal | undefined;
   }): Promise<RemoteManifestDeltaResponse>;
 }
 
@@ -275,7 +277,9 @@ export function createHttpStaffSyncTransport(options: {
             cursor: input.cursor,
             scans: input.scans,
           }),
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: input.signal
+            ? AbortSignal.any([AbortSignal.timeout(timeoutMs), input.signal])
+            : AbortSignal.timeout(timeoutMs),
         },
       );
       if (!response.ok) {
@@ -302,7 +306,9 @@ export function createHttpStaffSyncTransport(options: {
             Authorization: `Bearer ${input.token}`,
             "X-Staff-Device-Id": input.deviceId,
           },
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: input.signal
+            ? AbortSignal.any([AbortSignal.timeout(timeoutMs), input.signal])
+            : AbortSignal.timeout(timeoutMs),
         },
       );
       if (!response.ok) {
@@ -318,11 +324,44 @@ export function createHttpStaffSyncTransport(options: {
   };
 }
 
-function isRetryableTransportError(err: unknown): boolean {
+function createAbortError(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason;
+  const err = new Error("Sync operation aborted");
+  err.name = "AbortError";
+  return err;
+}
+
+function isRetryableTransportError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) {
+    return false;
+  }
   if (err instanceof StaffSyncHttpError) {
     return err.retryable;
   }
+  if (err instanceof SyntaxError || err instanceof RangeError) {
+    return false;
+  }
+  if (err instanceof Error && err.name === "AbortError") {
+    return false;
+  }
   return true;
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError(signal));
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timerId);
+      reject(createAbortError(signal!));
+    };
+    const timerId = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 async function runWithBoundedRetry<T>(
@@ -332,23 +371,22 @@ async function runWithBoundedRetry<T>(
     readonly baseDelayMs?: number | undefined;
     readonly maxDelayMs?: number | undefined;
     readonly sleep?: ((ms: number) => Promise<void>) | undefined;
+    readonly signal?: AbortSignal | undefined;
   },
 ): Promise<{ readonly value: T; readonly attempts: number }> {
-  const sleepFn =
-    options.sleep ??
-    ((ms: number) =>
-      new Promise<void>((resolve) => {
-        setTimeout(resolve, ms);
-      }));
+  const sleepFn = options.sleep ?? ((ms: number) => sleepAbortable(ms, options.signal));
 
   let attempt = 0;
   for (;;) {
+    if (options.signal?.aborted) {
+      throw createAbortError(options.signal);
+    }
     attempt += 1;
     try {
       const value = await operation();
       return { value, attempts: attempt };
     } catch (err) {
-      if (attempt > options.maxRetries || !isRetryableTransportError(err)) {
+      if (attempt > options.maxRetries || !isRetryableTransportError(err, options.signal)) {
         throw err;
       }
       const delayMs = computeBoundedBackoffMs(attempt - 1, {
@@ -371,6 +409,7 @@ export interface SyncPendingScansInput {
   readonly baseDelayMs?: number | undefined;
   readonly maxDelayMs?: number | undefined;
   readonly sleep?: ((ms: number) => Promise<void>) | undefined;
+  readonly signal?: AbortSignal | undefined;
 }
 
 export interface SyncPendingScansReport {
@@ -423,12 +462,14 @@ export async function syncPendingScans(
         token: input.token,
         cursor: currentCursor,
         scans: dedupedScans,
+        signal: input.signal,
       }),
     {
       maxRetries: input.maxRetries ?? 3,
       baseDelayMs: input.baseDelayMs,
       maxDelayMs: input.maxDelayMs,
       sleep: input.sleep,
+      signal: input.signal,
     },
   );
 
@@ -568,6 +609,7 @@ export interface PullManifestDeltaInput {
   readonly baseDelayMs?: number | undefined;
   readonly maxDelayMs?: number | undefined;
   readonly sleep?: ((ms: number) => Promise<void>) | undefined;
+  readonly signal?: AbortSignal | undefined;
 }
 
 export interface PullManifestDeltaReport {
@@ -594,6 +636,9 @@ export async function pullManifestDelta(
   let hasMore = false;
 
   while (pagesFetched < maxPages) {
+    if (input.signal?.aborted) {
+      throw createAbortError(input.signal);
+    }
     const requestCursor = cursor;
     const { value: page } = await runWithBoundedRetry(
       () =>
@@ -603,12 +648,14 @@ export async function pullManifestDelta(
           token: input.token,
           cursor: requestCursor,
           limit: input.pageSize,
+          signal: input.signal,
         }),
       {
         maxRetries: input.maxRetries ?? 3,
         baseDelayMs: input.baseDelayMs,
         maxDelayMs: input.maxDelayMs,
         sleep: input.sleep,
+        signal: input.signal,
       },
     );
 

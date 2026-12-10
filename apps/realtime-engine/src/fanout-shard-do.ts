@@ -6,9 +6,39 @@
  */
 
 import { DurableObject } from "cloudflare:workers";
-import { realtimeClientFrameSchema, type RealtimeServerFrame } from "@eventos/ticketing-domain";
+import {
+  isValidUuid,
+  realtimeClientFrameSchema,
+  type RealtimeServerFrame,
+} from "@eventos/ticketing-domain";
 
 export type { RealtimeServerFrame };
+
+const CLIENT_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+const MAX_WS_CLOSE_REASON_BYTES = 123;
+const TEXT_ENCODER = new TextEncoder();
+
+function truncateUtf8Bytes(input: string, maxBytes: number): string {
+  if (TEXT_ENCODER.encode(input).byteLength <= maxBytes) {
+    return input;
+  }
+  let out = "";
+  let used = 0;
+  for (const ch of input) {
+    const len = TEXT_ENCODER.encode(ch).byteLength;
+    if (used + len > maxBytes) break;
+    out += ch;
+    used += len;
+  }
+  return out;
+}
+
+function sanitizeWsCloseCode(code: number): number {
+  if (code === 1000 || (code >= 3000 && code <= 4999)) {
+    return code;
+  }
+  return 1000;
+}
 
 export interface WsClientAttachment {
   readonly channel: "seat_map" | "waiting_room";
@@ -59,8 +89,21 @@ export class FanOutShardDO extends DurableObject<Env> {
     const channelRaw = url.searchParams.get("channel") ?? "seat_map";
     const channel: "seat_map" | "waiting_room" =
       channelRaw === "waiting_room" ? "waiting_room" : "seat_map";
-    const eventId = url.searchParams.get("eventId") ?? "unknown";
-    const clientId = url.searchParams.get("clientId") ?? crypto.randomUUID();
+    const eventId = url.searchParams.get("eventId") ?? "";
+    if (!isValidUuid(eventId)) {
+      return Response.json(
+        { error: { code: "VALIDATION_ERROR", message: "Parámetro eventId UUID inválido o ausente." } },
+        { status: 400 },
+      );
+    }
+    const rawClientId = url.searchParams.get("clientId");
+    const clientId = rawClientId !== null ? rawClientId : crypto.randomUUID();
+    if (!CLIENT_ID_RE.test(clientId)) {
+      return Response.json(
+        { error: { code: "VALIDATION_ERROR", message: "Parámetro clientId inválido." } },
+        { status: 400 },
+      );
+    }
     const shard = Math.max(0, Number.parseInt(url.searchParams.get("shard") ?? "0", 10) || 0);
     const since = Math.max(0, Number.parseInt(url.searchParams.get("since") ?? "0", 10) || 0);
 
@@ -76,7 +119,11 @@ export class FanOutShardDO extends DurableObject<Env> {
       lastSeq: since,
     };
 
-    this.ctx.acceptWebSocket(server, [`channel:${channel}`, `event:${eventId}`]);
+    this.ctx.acceptWebSocket(server, [
+      `channel:${channel}`,
+      `event:${eventId}`,
+      `client:${clientId}`,
+    ]);
     server.serializeAttachment(attachment);
 
     const currentSeq = this.getLastSeqSync();
@@ -130,7 +177,13 @@ export class FanOutShardDO extends DurableObject<Env> {
     reason: string,
     _wasClean: boolean,
   ): Promise<void> {
-    ws.close(code, reason);
+    const safeCode = sanitizeWsCloseCode(code);
+    const safeReason = truncateUtf8Bytes(typeof reason === "string" ? reason : "", MAX_WS_CLOSE_REASON_BYTES);
+    try {
+      ws.close(safeCode, safeReason);
+    } catch {
+      // Socket ya cerrado o en estado terminal
+    }
   }
 
   override async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
@@ -142,14 +195,27 @@ export class FanOutShardDO extends DurableObject<Env> {
   }
 
   /**
-   * Emite un frame compacto a todos los clientes conectados a este shard (post-hibernación).
+   * Emite un frame compacto a los clientes del canal correspondiente en este shard (post-hibernación).
+   * Prohibido emitir `queue_pass` en broadcast global: usar `sendToClient(clientId, frame)`.
    */
   async broadcastFrame(frame: RealtimeServerFrame): Promise<{ readonly delivered: number }> {
+    if (frame.t === "queue_pass") {
+      throw new RangeError(
+        "queue_pass contiene token de admisión privado y no puede emitirse por broadcastFrame; usa sendToClient.",
+      );
+    }
     if ("seq" in frame && typeof frame.seq === "number") {
       this.setLastSeqSync(frame.seq);
     }
     const serialized = JSON.stringify(frame);
-    const sockets = this.ctx.getWebSockets();
+    let sockets: WebSocket[];
+    if (frame.t === "seat_delta" || frame.t === "release_delta" || frame.t === "resync_required") {
+      sockets = this.ctx.getWebSockets("channel:seat_map");
+    } else if (frame.t === "queue_state") {
+      sockets = this.ctx.getWebSockets("channel:waiting_room");
+    } else {
+      sockets = this.ctx.getWebSockets();
+    }
     let delivered = 0;
     for (const ws of sockets) {
       try {
@@ -157,6 +223,30 @@ export class FanOutShardDO extends DurableObject<Env> {
         delivered += 1;
       } catch {
         // Ignorar socket cerrado durante fan-out
+      }
+    }
+    return { delivered };
+  }
+
+  /**
+   * Envía un frame dirigido exclusivamente a un `clientId` específico (ej. `queue_pass` con token privado).
+   */
+  async sendToClient(
+    clientId: string,
+    frame: RealtimeServerFrame,
+  ): Promise<{ readonly delivered: number }> {
+    if (!CLIENT_ID_RE.test(clientId)) {
+      throw new RangeError("clientId inválido en sendToClient.");
+    }
+    const serialized = JSON.stringify(frame);
+    const sockets = this.ctx.getWebSockets(`client:${clientId}`);
+    let delivered = 0;
+    for (const ws of sockets) {
+      try {
+        ws.send(serialized);
+        delivered += 1;
+      } catch {
+        // Ignorar socket cerrado durante entrega unicast
       }
     }
     return { delivered };

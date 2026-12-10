@@ -120,7 +120,17 @@ describe("packages/db — Real PostgreSQL 17 Migrations, Anti-Oversell & Multi-T
     ]);
 
     await db.insert(schema.organizations).values([
-      { id: orgA, slug: "productora-alfa", displayName: "Productora Alfa", trustTier: "tier_2", kycStatus: "verified" },
+      {
+        id: orgA,
+        slug: "productora-alfa",
+        displayName: "Productora Alfa",
+        rfc: "PAL240101AB1",
+        kycProviderRef: "kyc_secret_ref_a",
+        metaCapiTokenEnc: new Uint8Array([1, 2, 3, 4]),
+        tiktokCapiTokenEnc: new Uint8Array([5, 6, 7, 8]),
+        trustTier: "tier_2",
+        kycStatus: "verified",
+      },
       { id: orgB, slug: "productora-beta", displayName: "Productora Beta", trustTier: "tier_2", kycStatus: "verified" },
     ]);
 
@@ -758,15 +768,15 @@ describe("packages/db — Real PostgreSQL 17 Migrations, Anti-Oversell & Multi-T
 
   it("5. proves strict orgA vs orgB 0-row RLS isolation across every multi-tenant table + blocks cross-org mutations", async () => {
     await withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
-      // orgA ve su draft y nunca ve el draft de orgB (0 filas)
+      // orgA ve su draft y nunca ve el draft de orgB (0 filas) — proyectando columnas seguras (sin qr_private_key_enc)
       const orgBDrafts = await tx
-        .select()
+        .select({ id: schema.events.id, status: schema.events.status })
         .from(schema.events)
         .where(eq(schema.events.id, eventBDraft));
       expect(orgBDrafts).toHaveLength(0);
 
       const orgADrafts = await tx
-        .select()
+        .select({ id: schema.events.id, status: schema.events.status })
         .from(schema.events)
         .where(eq(schema.events.id, eventADraft));
       expect(orgADrafts).toHaveLength(1);
@@ -921,5 +931,211 @@ describe("packages/db — Real PostgreSQL 17 Migrations, Anti-Oversell & Multi-T
       "SELECT current_setting('app.current_user_id', true) AS u",
     );
     expect(leakedRes.rows[0]?.u ?? "").toBe("");
+  });
+
+  it("7. blocks privilege escalation, column-level secret exfiltration, resale/order_items tampering & gate seat_lock deletion", async () => {
+    // P0 #1: adminA NO puede escalar a owner, borrar ownerA ni insertar miembros en orgA
+    await withRlsContext(db, { userId: adminA, orgId: orgA }, async (tx) => {
+      const escalated = await tx
+        .update(schema.organizationMembers)
+        .set({ role: "owner" })
+        .where(eq(schema.organizationMembers.userId, adminA))
+        .returning({ id: schema.organizationMembers.id });
+      expect(escalated).toHaveLength(0);
+
+      const deletedOwner = await tx
+        .delete(schema.organizationMembers)
+        .where(eq(schema.organizationMembers.userId, ownerA))
+        .returning({ id: schema.organizationMembers.id });
+      expect(deletedOwner).toHaveLength(0);
+    });
+
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: adminA, orgId: orgA }, async (tx) => {
+        await tx.insert(schema.organizationMembers).values({
+          id: generateUuidV7(),
+          organizationId: orgA,
+          userId: ownerB,
+          role: "owner",
+        });
+      }),
+      "42501",
+    );
+
+    // Bootstrap seguro de nueva organización bajo app_runtime_role vía SECURITY DEFINER
+    const newOrgId = generateUuidV7();
+    const newMemberId = generateUuidV7();
+    await withRlsContext(db, { userId: buyerUser }, async (tx) => {
+      await tx.execute(
+        sql`SELECT app_private.create_organization_with_owner(${newOrgId}::uuid, 'nueva-org-rls', 'Nueva Org RLS', ${newMemberId}::uuid)`,
+      );
+      const createdOrg = await tx
+        .select({ id: schema.organizations.id, slug: schema.organizations.slug })
+        .from(schema.organizations)
+        .where(eq(schema.organizations.id, newOrgId));
+      expect(createdOrg).toHaveLength(1);
+    });
+
+    // Anónimo NO puede invocar bootstrap de organización (42501)
+    await expectPgErrorCode(
+      withRlsContext(db, {}, async (tx) => {
+        await tx.execute(
+          sql`SELECT app_private.create_organization_with_owner(${generateUuidV7()}::uuid, 'anon-org-rls', 'Anon Org', ${generateUuidV7()}::uuid)`,
+        );
+      }),
+      "42501",
+    );
+
+    // P0 #2: column-level SELECT bloquea qr_private_key_enc y secretos CAPI/KYC/RFC incluso para anónimo y ownerA
+    await expectPgErrorCode(
+      withRlsContext(db, {}, async (tx) => {
+        await tx.select({ k: schema.events.qrPrivateKeyEnc }).from(schema.events);
+      }),
+      "42501",
+    );
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+        await tx.select({ k: schema.events.qrPrivateKeyEnc }).from(schema.events);
+      }),
+      "42501",
+    );
+    for (const secretCol of [
+      schema.organizations.rfc,
+      schema.organizations.kycProviderRef,
+      schema.organizations.metaCapiTokenEnc,
+      schema.organizations.tiktokCapiTokenEnc,
+    ]) {
+      await expectPgErrorCode(
+        withRlsContext(db, {}, async (tx) => {
+          await tx.select({ s: secretCol }).from(schema.organizations);
+        }),
+        "42501",
+      );
+    }
+    // Columnas públicas seguras SÍ funcionan para storefront anónimo
+    await withRlsContext(db, {}, async (tx) => {
+      const publicOrgs = await tx
+        .select({ id: schema.organizations.id, slug: schema.organizations.slug })
+        .from(schema.organizations)
+        .where(eq(schema.organizations.id, orgA));
+      expect(publicOrgs).toHaveLength(1);
+    });
+
+    // P0 #3a: atacante NO puede publicar resale_listing sobre boleto ajeno (ticketA de buyerUser)
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: ownerB }, async (tx) => {
+        await tx.insert(schema.resaleListings).values({
+          id: generateUuidV7(),
+          ticketId: ticketA,
+          eventId: eventAPublished,
+          sellerUserId: ownerB,
+          faceValueCents: 100_000n,
+          askingPriceCents: 100_000n,
+          maxAllowedCents: 110_000n,
+        });
+      }),
+      "42501",
+    );
+
+    // Propietario legítimo (buyerUser) SÍ puede listar su boleto válido, pero NO puede reasignarlo a ticketB
+    const legitListingId = generateUuidV7();
+    await withRlsContext(db, { userId: buyerUser }, async (tx) => {
+      await tx.insert(schema.resaleListings).values({
+        id: legitListingId,
+        ticketId: ticketA,
+        eventId: eventAPublished,
+        sellerUserId: buyerUser,
+        faceValueCents: 100_000n,
+        askingPriceCents: 105_000n,
+        maxAllowedCents: 110_000n,
+      });
+    });
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: buyerUser }, async (tx) => {
+        await tx
+          .update(schema.resaleListings)
+          .set({ ticketId: ticketB })
+          .where(eq(schema.resaleListings.id, legitListingId));
+      }),
+      "42501",
+    );
+
+    // P0 #3b: buyerUser y gateSupA NO pueden inyectar order_items en orden pagada (orderA.status = 'paid')
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: buyerUser }, async (tx) => {
+        await tx.insert(schema.orderItems).values({
+          id: generateUuidV7(),
+          orderId: orderA,
+          ticketTypeId: typeAGeneral,
+          ticketReleaseId: releaseA,
+          quantity: 1,
+          unitPriceCents: 0n,
+          lineSubtotalCents: 0n,
+          lineFeeCents: 0n,
+        });
+      }),
+      "42501",
+    );
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: gateSupA, orgId: orgA }, async (tx) => {
+        await tx.insert(schema.orderItems).values({
+          id: generateUuidV7(),
+          orderId: orderA,
+          ticketTypeId: typeAGeneral,
+          ticketReleaseId: releaseA,
+          quantity: 1,
+          unitPriceCents: 0n,
+          lineSubtotalCents: 0n,
+          lineFeeCents: 0n,
+        });
+      }),
+      "42501",
+    );
+
+    // Comprador SÍ puede insertar order_items en SU propia orden en estado 'pending'
+    const pendingOrderId = generateUuidV7();
+    await withRlsContext(db, { userId: buyerUser }, async (tx) => {
+      await tx.insert(schema.orders).values({
+        id: pendingOrderId,
+        orderCode: "EVN-PEND-0001",
+        eventId: eventAPublished,
+        organizationId: orgA,
+        buyerUserId: buyerUser,
+        buyerName: "Sofía Mendoza",
+        buyerEmail: "sofia@eventos.now",
+        status: "pending",
+        gateway: "stripe_connect",
+        paymentMethod: "spei",
+        ticketSubtotalCents: 100_000n,
+        discountCents: 0n,
+        platformFeeCents: 5_500n,
+        platformVatCents: 880n,
+        gatewayFeeCents: 0n,
+        gatewayVatCents: 0n,
+        buyerTotalCents: 106_380n,
+        organizerNetCents: 100_000n,
+        analyticsEventId: generateUuidV7(),
+      });
+      await tx.insert(schema.orderItems).values({
+        id: generateUuidV7(),
+        orderId: pendingOrderId,
+        ticketTypeId: typeAGeneral,
+        ticketReleaseId: releaseA,
+        quantity: 1,
+        unitPriceCents: 100_000n,
+        lineSubtotalCents: 100_000n,
+        lineFeeCents: 5_500n,
+      });
+    });
+
+    // P2: gateSupA puede LEER seat_locks de orgA, pero NO borrarlos ni modificarlos
+    await withRlsContext(db, { userId: gateSupA, orgId: orgA }, async (tx) => {
+      const locks = await tx.select({ id: schema.seatLocks.id }).from(schema.seatLocks);
+      expect(locks.length).toBeGreaterThanOrEqual(1);
+      const deleted = await tx
+        .delete(schema.seatLocks)
+        .returning({ id: schema.seatLocks.id });
+      expect(deleted).toHaveLength(0);
+    });
   });
 });

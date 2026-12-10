@@ -43,6 +43,49 @@ describe("ids.ts — UUIDv7 RFC 9562 monotonic ordering", () => {
     expect(() => bytesToUuid(new Uint8Array(8))).toThrow(RangeError);
     expect(() => uuidToBytes("not-a-uuid")).toThrow(RangeError);
   });
+
+  it("isolates explicit timestamps from wall-clock state and throws RangeError on 48-bit overflow", () => {
+    const extractTimestampMs = (uuid: string): number => {
+      const b = uuidToBytes(uuid);
+      return (
+        b[0]! * 0x10000000000 +
+        b[1]! * 0x100000000 +
+        ((b[2]! << 24) >>> 0) +
+        (b[3]! << 16) +
+        (b[4]! << 8) +
+        b[5]!
+      );
+    };
+
+    // Un timestamp futuro explícito NO envenena llamadas de reloj real (`generateUuidV7()`)
+    const farFutureMs = Date.now() + 365 * 24 * 60 * 60 * 1000;
+    const futureId = generateUuidV7(farFutureMs);
+    expect(extractTimestampMs(futureId)).toBe(farFutureMs);
+
+    const beforeWall = Date.now();
+    let prevWall = "";
+    for (let i = 0; i < 64; i += 1) {
+      const wallId = generateUuidV7();
+      const wallTs = extractTimestampMs(wallId);
+      expect(wallTs).toBeGreaterThanOrEqual(beforeWall);
+      expect(wallTs).toBeLessThan(farFutureMs);
+      if (prevWall) {
+        expect(wallId > prevWall).toBe(true);
+      }
+      prevWall = wallId;
+    }
+
+    // Cambiar a un timestamp explícito previo conserva su valor exacto sin quedar clavado al futuro
+    const historicalMs = 1_700_000_000_000;
+    expect(extractTimestampMs(generateUuidV7(historicalMs))).toBe(historicalMs);
+
+    // Desbordamiento sobre MAX_48BIT_MS durante ráfaga lanza RangeError (nunca envuelve a 1970)
+    expect(() => {
+      for (let i = 0; i < 4_100; i += 1) {
+        generateUuidV7(0xffff_ffff_ffff);
+      }
+    }).toThrow(RangeError);
+  });
 });
 
 describe("slugs.ts — Strict URL slug validation & reserved route protection", () => {

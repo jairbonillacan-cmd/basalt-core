@@ -71,7 +71,11 @@ export interface VisionCameraFrameDetection {
 export type ScannerFrameHandlingResult =
   | {
       readonly handled: false;
-      readonly reason: "empty_payload" | "verification_in_flight" | "cooldown_same_payload";
+      readonly reason:
+        | "empty_payload"
+        | "verification_in_flight"
+        | "cooldown_same_payload"
+        | "disposed";
       readonly state: ScannerVisualState;
       readonly frameProcessingMs: number;
     }
@@ -205,6 +209,7 @@ export class VisionCameraScannerController {
   private lastHandledPayload: string | null = null;
   private lastHandledAtMs = -Infinity;
   private verificationInFlight = false;
+  private disposed = false;
   private totalFramesEvaluated = 0;
   private totalScansCommitted = 0;
 
@@ -247,6 +252,13 @@ export class VisionCameraScannerController {
       this.visual.headline,
       this.visual.detail,
     );
+    if (!this.disposed) {
+      this.onStateChange?.(this.getSnapshot());
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
   }
 
   resetToIdle(): VisionCameraScannerSnapshot {
@@ -258,7 +270,9 @@ export class VisionCameraScannerController {
       this.gateName,
     );
     const snap = this.getSnapshot();
-    this.onStateChange?.(snap);
+    if (!this.disposed) {
+      this.onStateChange?.(snap);
+    }
     return snap;
   }
 
@@ -282,6 +296,14 @@ export class VisionCameraScannerController {
     frame: VisionCameraFrameDetection,
   ): Promise<ScannerFrameHandlingResult> {
     const startPerfMs = performance.now();
+    if (this.disposed) {
+      return {
+        handled: false,
+        reason: "disposed",
+        state: this.state,
+        frameProcessingMs: performance.now() - startPerfMs,
+      };
+    }
     this.totalFramesEvaluated += 1;
 
     const payload = frame.rawQrValue.trim();
@@ -303,10 +325,19 @@ export class VisionCameraScannerController {
       };
     }
 
-    const nowMs = frame.frameTimestampMs ?? this.nowFn();
+    const rawFrameTs = frame.frameTimestampMs;
+    const nowMs =
+      typeof rawFrameTs === "number" &&
+      Number.isSafeInteger(rawFrameTs) &&
+      rawFrameTs >= 0 &&
+      rawFrameTs <= 8_640_000_000_000_000
+        ? rawFrameTs
+        : this.nowFn();
+    const elapsedSinceLastMs = nowMs - this.lastHandledAtMs;
     if (
       this.lastHandledPayload === payload &&
-      nowMs - this.lastHandledAtMs < this.samePayloadCooldownMs
+      elapsedSinceLastMs >= 0 &&
+      elapsedSinceLastMs < this.samePayloadCooldownMs
     ) {
       return {
         handled: false,
@@ -328,6 +359,15 @@ export class VisionCameraScannerController {
         offlineMode: frame.offlineMode ?? true,
       });
 
+      if (this.disposed) {
+        return {
+          handled: false,
+          reason: "disposed",
+          state: this.state,
+          frameProcessingMs: performance.now() - startPerfMs,
+        };
+      }
+
       const feedback = mapVerificationToFeedback(verification);
       this.state = feedback.state;
       this.visual = buildVisualSpec(
@@ -342,11 +382,15 @@ export class VisionCameraScannerController {
       this.lastHandledAtMs = nowMs;
       this.totalScansCommitted += 1;
 
-      // Mismo frame que el commit visual (regla absoluta de animate-expo §8)
-      if (this.haptics) {
-        await this.haptics.notificationAsync(feedback.haptic);
-      }
+      // Commit visual primero (garantiza respuesta en pantalla incluso si el motor háptico falla)
       this.onStateChange?.(this.getSnapshot());
+      if (this.haptics) {
+        try {
+          await this.haptics.notificationAsync(feedback.haptic);
+        } catch {
+          // Degradación segura: un fallo de hardware háptico jamás bloquea la puerta
+        }
+      }
 
       return {
         handled: true,

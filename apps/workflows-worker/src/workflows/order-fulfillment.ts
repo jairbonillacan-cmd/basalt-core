@@ -309,6 +309,18 @@ const DELIVER_WHATSAPP_STEP_CONFIG: WorkflowStepConfig = {
   timeout: "15 seconds",
 };
 
+const MAX_IN_MEMORY_FULFILLMENT_ENTRIES = 1_000;
+
+function setBoundedEntry<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
+  if (!map.has(key) && map.size >= maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) {
+      map.delete(oldest);
+    }
+  }
+  map.set(key, value);
+}
+
 const DEV_EPHEMERAL_KEYS = new Map<string, EventSigningKeyPair>();
 
 export function createInMemoryFulfillmentStore(): FulfillmentStateStore {
@@ -327,7 +339,7 @@ export function createInMemoryFulfillmentStore(): FulfillmentStateStore {
         idempotencyKey,
         ...reservation,
       };
-      reservations.set(idempotencyKey, created);
+      setBoundedEntry(reservations, idempotencyKey, created, MAX_IN_MEMORY_FULFILLMENT_ENTRIES);
       return { reservation: created, alreadyReserved: false };
     },
     getIssuedTickets(idempotencyKey) {
@@ -336,7 +348,7 @@ export function createInMemoryFulfillmentStore(): FulfillmentStateStore {
     saveIssuedTickets(idempotencyKey, batch) {
       const existing = issuedTickets.get(idempotencyKey);
       if (existing) return existing;
-      issuedTickets.set(idempotencyKey, batch);
+      setBoundedEntry(issuedTickets, idempotencyKey, batch, MAX_IN_MEMORY_FULFILLMENT_ENTRIES);
       return batch;
     },
     getEmailDelivery(idempotencyKey) {
@@ -345,7 +357,7 @@ export function createInMemoryFulfillmentStore(): FulfillmentStateStore {
     saveEmailDelivery(idempotencyKey, result) {
       const existing = emailDeliveries.get(idempotencyKey);
       if (existing) return existing;
-      emailDeliveries.set(idempotencyKey, result);
+      setBoundedEntry(emailDeliveries, idempotencyKey, result, MAX_IN_MEMORY_FULFILLMENT_ENTRIES);
       return result;
     },
     getWhatsAppDelivery(idempotencyKey) {
@@ -354,7 +366,7 @@ export function createInMemoryFulfillmentStore(): FulfillmentStateStore {
     saveWhatsAppDelivery(idempotencyKey, result) {
       const existing = whatsappDeliveries.get(idempotencyKey);
       if (existing) return existing;
-      whatsappDeliveries.set(idempotencyKey, result);
+      setBoundedEntry(whatsappDeliveries, idempotencyKey, result, MAX_IN_MEMORY_FULFILLMENT_ENTRIES);
       return result;
     },
   };
@@ -475,9 +487,12 @@ async function withAbortableTimeout<T>(
   timeoutMs: number,
 ): Promise<T> {
   let timerId: ReturnType<typeof setTimeout> | undefined;
+  const workPromise = work();
+  // Evita unhandledrejection si work() rechaza después de que venza el timeout
+  workPromise.catch(() => {});
   try {
     return await Promise.race([
-      work(),
+      workPromise,
       new Promise<never>((_resolve, reject) => {
         timerId = setTimeout(() => {
           const timeoutErr = new Error(`Operation timed out after ${timeoutMs}ms`);
@@ -493,8 +508,8 @@ async function withAbortableTimeout<T>(
   }
 }
 
-function formatShortOrderCode(orderId: string, provided?: string): string {
-  const trimmed = provided?.trim();
+function formatShortOrderCode(orderId: string, provided?: unknown): string {
+  const trimmed = typeof provided === "string" ? provided.trim() : "";
   if (trimmed && trimmed.length <= 32 && !CONTROL_CHAR_RE.test(trimmed)) {
     return trimmed;
   }
@@ -506,7 +521,7 @@ function formatShortTicketCode(ticketId: string): string {
   return `TKT-${ticketId.replace(/-/g, "").slice(-8).toUpperCase()}`;
 }
 
-function validateAndNormalizeParams(
+export function validateAndNormalizeParams(
   params: OrderFulfillmentParams,
 ): Omit<ValidatedFulfillmentOrder, "alreadyReserved"> {
   if (!params || typeof params !== "object") {
@@ -542,12 +557,18 @@ function validateAndNormalizeParams(
   }
 
   let buyerPhoneE164: string | null = null;
-  if (params.buyerPhoneE164 !== undefined && params.buyerPhoneE164.trim().length > 0) {
-    const normalizedPhone = params.buyerPhoneE164.trim();
-    if (CONTROL_CHAR_RE.test(normalizedPhone) || !E164_PHONE_RE.test(normalizedPhone)) {
+  const rawBuyerPhone: unknown = params.buyerPhoneE164;
+  if (rawBuyerPhone !== undefined && rawBuyerPhone !== null) {
+    if (typeof rawBuyerPhone !== "string") {
       throw new NonRetryableError("INVALID_BUYER_PHONE: Teléfono E.164 inválido.");
     }
-    buyerPhoneE164 = normalizedPhone;
+    const normalizedPhone = rawBuyerPhone.trim();
+    if (normalizedPhone.length > 0) {
+      if (CONTROL_CHAR_RE.test(normalizedPhone) || !E164_PHONE_RE.test(normalizedPhone)) {
+        throw new NonRetryableError("INVALID_BUYER_PHONE: Teléfono E.164 inválido.");
+      }
+      buyerPhoneE164 = normalizedPhone;
+    }
   }
 
   const currency = params.currency ?? "MXN";
@@ -653,22 +674,29 @@ function validateAndNormalizeParams(
     validatedTotalCents = Number(computedSubtotalCents);
   }
 
-  const rawBuyerName = params.buyerName?.trim() ?? "";
+  if (params.provider === "free" && validatedTotalCents > 0) {
+    throw new NonRetryableError(
+      "INVALID_FREE_ORDER_TOTAL: Una orden gratuita no puede tener totalCents > 0.",
+    );
+  }
+
+  const rawBuyerName = typeof params.buyerName === "string" ? params.buyerName.trim() : "";
   const buyerName =
     rawBuyerName.length > 0 && rawBuyerName.length <= 120 && !CONTROL_CHAR_RE.test(rawBuyerName)
       ? rawBuyerName
       : "Asistente eventos.now";
-  const rawEventTitle = params.eventTitle?.trim() ?? "";
+  const rawEventTitle = typeof params.eventTitle === "string" ? params.eventTitle.trim() : "";
   const eventTitle =
     rawEventTitle.length > 0 && rawEventTitle.length <= 160 && !CONTROL_CHAR_RE.test(rawEventTitle)
       ? rawEventTitle
       : "Evento en eventos.now";
-  const rawVenueName = params.venueName?.trim() ?? "";
+  const rawVenueName = typeof params.venueName === "string" ? params.venueName.trim() : "";
   const venueName =
     rawVenueName.length > 0 && rawVenueName.length <= 160 && !CONTROL_CHAR_RE.test(rawVenueName)
       ? rawVenueName
       : "Recinto oficial";
-  const rawDateLabel = params.eventDateLabel?.trim() ?? "";
+  const rawDateLabel =
+    typeof params.eventDateLabel === "string" ? params.eventDateLabel.trim() : "";
   const eventDateLabel =
     rawDateLabel.length > 0 && rawDateLabel.length <= 80 && !CONTROL_CHAR_RE.test(rawDateLabel)
       ? rawDateLabel

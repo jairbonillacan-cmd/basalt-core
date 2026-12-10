@@ -11,8 +11,8 @@ RUN addgroup -S exporter && adduser -S -G exporter exporter
 
 WORKDIR /app
 
-COPY export-csv.ts ./export-csv.ts
-
+# Nota: la lógica streaming CSV (`export-csv.ts`) se ejecuta dentro de `ExportContainerDO` (workerd).
+# Cuando el sidecar de contenedor se empaquete con binario compilado (esbuild/rolldown), copiar aquí el bundle autocontenido sin imports workspace sin resolver.
 RUN chown -R exporter:exporter /app
 
 USER exporter

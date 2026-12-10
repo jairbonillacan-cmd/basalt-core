@@ -23,13 +23,11 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
   public.auth_sessions,
   public.auth_accounts,
   public.passkeys,
-  public.organizations,
   public.organization_members,
   public.payment_accounts,
   public.custom_domains,
   public.venues,
   public.seat_maps,
-  public.events,
   public.ticket_types,
   public.ticket_releases,
   public.inventory_units,
@@ -41,6 +39,79 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
   public.order_items,
   public.resale_listings
 TO app_runtime_role;
+--> statement-breakpoint
+
+-- Column-level SELECT en `organizations` y `events`: excluye secretos cifrados y credenciales KYC/fiscales
+-- (`qr_private_key_enc`, `meta_capi_token_enc`, `tiktok_capi_token_enc`, `rfc`, `kyc_provider_ref`)
+GRANT INSERT, UPDATE, DELETE ON TABLE
+  public.organizations,
+  public.events
+TO app_runtime_role;
+--> statement-breakpoint
+GRANT SELECT (
+  id,
+  slug,
+  display_name,
+  legal_name,
+  tax_regime_code,
+  bio,
+  logo_r2_key,
+  instagram_handle,
+  website_url,
+  support_whatsapp,
+  trust_tier,
+  kyc_status,
+  open_sales_limit_cents,
+  meta_pixel_id,
+  tiktok_pixel_id,
+  ga4_measurement_id,
+  default_currency,
+  settings_json,
+  created_at,
+  updated_at
+) ON TABLE public.organizations TO app_runtime_role;
+--> statement-breakpoint
+GRANT SELECT (
+  id,
+  organization_id,
+  venue_id,
+  seat_map_id,
+  slug,
+  title,
+  subtitle,
+  description_md,
+  category_slug,
+  city_slug,
+  starts_at,
+  ends_at,
+  timezone,
+  age_restriction,
+  flyer_r2_key,
+  theme_accent_lch,
+  lineup_json,
+  custom_form_schema_json,
+  status,
+  is_unlisted,
+  currency,
+  fee_bearer,
+  fee_split_buyer_bps,
+  platform_ticket_bps,
+  platform_ticket_fixed_c,
+  platform_table_bps,
+  platform_table_fixed_c,
+  allow_mixed_cart,
+  max_tickets_per_order,
+  waiting_room_enabled,
+  waiting_room_threshold,
+  cashless_enabled,
+  cashless_offline_cap_c,
+  qr_key_version,
+  qr_public_key_b64,
+  trending_score,
+  published_at,
+  created_at,
+  updated_at
+) ON TABLE public.events TO app_runtime_role;
 --> statement-breakpoint
 
 -- Tablas contables y de emisión: prohibido DELETE físico
@@ -106,17 +177,59 @@ AS $$
 $$;
 --> statement-breakpoint
 
+CREATE OR REPLACE FUNCTION app_private.create_organization_with_owner(
+  new_org_id UUID,
+  org_slug TEXT,
+  org_display_name TEXT,
+  new_member_id UUID
+)
+RETURNS UUID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_user_id UUID;
+  v_org_scope UUID;
+BEGIN
+  v_user_id := nullif(current_setting('app.current_user_id', true), '')::uuid;
+  IF v_user_id IS NULL THEN
+    RAISE EXCEPTION 'Authenticated user required to create organization'
+      USING ERRCODE = '42501';
+  END IF;
+
+  v_org_scope := nullif(current_setting('app.current_org_id', true), '')::uuid;
+  IF v_org_scope IS NOT NULL AND v_org_scope <> new_org_id THEN
+    RAISE EXCEPTION 'Organization creation outside active org scope is forbidden'
+      USING ERRCODE = '42501';
+  END IF;
+
+  INSERT INTO public.organizations (id, slug, display_name)
+  VALUES (new_org_id, org_slug, org_display_name);
+
+  INSERT INTO public.organization_members (id, organization_id, user_id, role)
+  VALUES (new_member_id, new_org_id, v_user_id, 'owner');
+
+  RETURN new_org_id;
+END;
+$$;
+--> statement-breakpoint
+
 REVOKE ALL ON FUNCTION app_private.current_user_id() FROM PUBLIC;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION app_private.current_org_id() FROM PUBLIC;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION app_private.is_org_member(UUID, TEXT[]) FROM PUBLIC;
 --> statement-breakpoint
+REVOKE ALL ON FUNCTION app_private.create_organization_with_owner(UUID, TEXT, TEXT, UUID) FROM PUBLIC;
+--> statement-breakpoint
 GRANT EXECUTE ON FUNCTION app_private.current_user_id() TO app_runtime_role;
 --> statement-breakpoint
 GRANT EXECUTE ON FUNCTION app_private.current_org_id() TO app_runtime_role;
 --> statement-breakpoint
 GRANT EXECUTE ON FUNCTION app_private.is_org_member(UUID, TEXT[]) TO app_runtime_role;
+--> statement-breakpoint
+GRANT EXECUTE ON FUNCTION app_private.create_organization_with_owner(UUID, TEXT, TEXT, UUID) TO app_runtime_role;
 --> statement-breakpoint
 
 -- ============================================================================
@@ -302,16 +415,16 @@ CREATE POLICY org_members_select_policy ON public.organization_members
 --> statement-breakpoint
 CREATE POLICY org_members_insert_policy ON public.organization_members
   FOR INSERT TO app_runtime_role
-  WITH CHECK ((SELECT app_private.is_org_member(organization_id, ARRAY['owner','admin'])));
+  WITH CHECK ((SELECT app_private.is_org_member(organization_id, ARRAY['owner'])));
 --> statement-breakpoint
 CREATE POLICY org_members_update_policy ON public.organization_members
   FOR UPDATE TO app_runtime_role
-  USING ((SELECT app_private.is_org_member(organization_id, ARRAY['owner','admin'])))
-  WITH CHECK ((SELECT app_private.is_org_member(organization_id, ARRAY['owner','admin'])));
+  USING ((SELECT app_private.is_org_member(organization_id, ARRAY['owner'])))
+  WITH CHECK ((SELECT app_private.is_org_member(organization_id, ARRAY['owner'])));
 --> statement-breakpoint
 CREATE POLICY org_members_delete_policy ON public.organization_members
   FOR DELETE TO app_runtime_role
-  USING ((SELECT app_private.is_org_member(organization_id, ARRAY['owner','admin'])));
+  USING ((SELECT app_private.is_org_member(organization_id, ARRAY['owner'])));
 --> statement-breakpoint
 
 -- 3. events
@@ -465,17 +578,48 @@ CREATE POLICY inventory_units_write_policy ON public.inventory_units
   );
 --> statement-breakpoint
 
--- seat_locks: nunca exponer hold_token/session_id a anónimos ni a otras organizaciones
-CREATE POLICY seat_locks_org_policy ON public.seat_locks
-  FOR ALL TO app_runtime_role
+-- seat_locks: nunca exponer hold_token/session_id a anónimos ni a otras organizaciones;
+-- gate_supervisor solo lectura, escritura/eliminación exclusiva de owner/admin
+CREATE POLICY seat_locks_select_policy ON public.seat_locks
+  FOR SELECT TO app_runtime_role
   USING (
     EXISTS (
       SELECT 1 FROM public.events e
       WHERE e.id = seat_locks.event_id
         AND (SELECT app_private.is_org_member(e.organization_id, ARRAY['owner','admin','gate_supervisor']))
     )
+  );
+--> statement-breakpoint
+CREATE POLICY seat_locks_insert_policy ON public.seat_locks
+  FOR INSERT TO app_runtime_role
+  WITH CHECK (
+    EXISTS (
+      SELECT 1 FROM public.events e
+      WHERE e.id = seat_locks.event_id
+        AND (SELECT app_private.is_org_member(e.organization_id, ARRAY['owner','admin']))
+    )
+  );
+--> statement-breakpoint
+CREATE POLICY seat_locks_update_policy ON public.seat_locks
+  FOR UPDATE TO app_runtime_role
+  USING (
+    EXISTS (
+      SELECT 1 FROM public.events e
+      WHERE e.id = seat_locks.event_id
+        AND (SELECT app_private.is_org_member(e.organization_id, ARRAY['owner','admin']))
+    )
   )
   WITH CHECK (
+    EXISTS (
+      SELECT 1 FROM public.events e
+      WHERE e.id = seat_locks.event_id
+        AND (SELECT app_private.is_org_member(e.organization_id, ARRAY['owner','admin']))
+    )
+  );
+--> statement-breakpoint
+CREATE POLICY seat_locks_delete_policy ON public.seat_locks
+  FOR DELETE TO app_runtime_role
+  USING (
     EXISTS (
       SELECT 1 FROM public.events e
       WHERE e.id = seat_locks.event_id
@@ -618,7 +762,17 @@ CREATE POLICY order_items_select_policy ON public.order_items
 --> statement-breakpoint
 CREATE POLICY order_items_insert_policy ON public.order_items
   FOR INSERT TO app_runtime_role
-  WITH CHECK (EXISTS (SELECT 1 FROM public.orders o WHERE o.id = order_items.order_id));
+  WITH CHECK (
+    EXISTS (
+      SELECT 1 FROM public.orders o
+      WHERE o.id = order_items.order_id
+        AND o.status IN ('pending', 'awaiting_spei')
+        AND (
+          o.buyer_user_id = (SELECT app_private.current_user_id())
+          OR (SELECT app_private.is_org_member(o.organization_id, ARRAY['owner','admin','finance']))
+        )
+    )
+  );
 --> statement-breakpoint
 
 CREATE POLICY tickets_select_policy ON public.tickets
@@ -673,7 +827,16 @@ CREATE POLICY resale_listings_select_policy ON public.resale_listings
 --> statement-breakpoint
 CREATE POLICY resale_listings_insert_policy ON public.resale_listings
   FOR INSERT TO app_runtime_role
-  WITH CHECK (seller_user_id = (SELECT app_private.current_user_id()));
+  WITH CHECK (
+    seller_user_id = (SELECT app_private.current_user_id())
+    AND EXISTS (
+      SELECT 1 FROM public.tickets t
+      WHERE t.id = resale_listings.ticket_id
+        AND t.event_id = resale_listings.event_id
+        AND t.owner_user_id = (SELECT app_private.current_user_id())
+        AND t.status = 'valid'
+    )
+  );
 --> statement-breakpoint
 CREATE POLICY resale_listings_update_policy ON public.resale_listings
   FOR UPDATE TO app_runtime_role
@@ -686,7 +849,15 @@ CREATE POLICY resale_listings_update_policy ON public.resale_listings
     )
   )
   WITH CHECK (
-    seller_user_id = (SELECT app_private.current_user_id())
+    (
+      seller_user_id = (SELECT app_private.current_user_id())
+      AND EXISTS (
+        SELECT 1 FROM public.tickets t
+        WHERE t.id = resale_listings.ticket_id
+          AND t.event_id = resale_listings.event_id
+          AND t.owner_user_id = (SELECT app_private.current_user_id())
+      )
+    )
     OR EXISTS (
       SELECT 1 FROM public.events e
       WHERE e.id = resale_listings.event_id

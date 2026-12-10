@@ -21,6 +21,7 @@ export const MAX_EXPORT_URL_TTL_MS = 15 * 60 * 1_000; // 15 minutos máximo (ADR
 const MIN_EXPORT_URL_TTL_MS = 30 * 1_000;
 const MIN_EXPORT_SIGNING_SECRET_BYTES = 32;
 const MAX_STORED_JOBS = 128;
+const MAX_TOTAL_EXPORT_CACHE_BYTES = 32 * 1024 * 1024; // 32 MiB byte-budget anti-OOM en DO
 const TEXT_ENCODER = new TextEncoder();
 
 type ExportJobKind = "orders_csv" | "attendees_csv" | "fiscal_summary";
@@ -264,12 +265,34 @@ export class ExportContainerEngine {
   private readonly signingSecretOverride: string | undefined;
   private readonly nowFn: () => number;
   private readonly jobs = new Map<string, StoredExportJobRecord>();
+  private totalCachedBytes = 0;
   private ephemeralDevSecret: string | null = null;
 
   constructor(options: ExportContainerEngineOptions = {}) {
     this.env = options.env;
     this.signingSecretOverride = options.signingSecretOverride;
     this.nowFn = options.now ?? (() => Date.now());
+  }
+
+  private evictExpiredAndOverBudget(nowMs: number, incomingBytes: number): void {
+    for (const [key, record] of this.jobs.entries()) {
+      if (record.expiresAtMs <= nowMs) {
+        this.jobs.delete(key);
+        this.totalCachedBytes = Math.max(0, this.totalCachedBytes - record.metadata.byteLength);
+      }
+    }
+    while (
+      this.jobs.size >= MAX_STORED_JOBS ||
+      (this.jobs.size > 0 && this.totalCachedBytes + incomingBytes > MAX_TOTAL_EXPORT_CACHE_BYTES)
+    ) {
+      const oldestKey = this.jobs.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = this.jobs.get(oldestKey);
+      this.jobs.delete(oldestKey);
+      if (oldest) {
+        this.totalCachedBytes = Math.max(0, this.totalCachedBytes - oldest.metadata.byteLength);
+      }
+    }
   }
 
   private resolveSigningSecret(): string {
@@ -392,17 +415,13 @@ export class ExportContainerEngine {
       completedAtIso: new Date(completedAtMs).toISOString(),
     };
 
-    if (this.jobs.size >= MAX_STORED_JOBS) {
-      const oldestKey = this.jobs.keys().next().value;
-      if (oldestKey !== undefined) {
-        this.jobs.delete(oldestKey);
-      }
-    }
+    this.evictExpiredAndOverBudget(completedAtMs, materialized.byteLength);
     this.jobs.set(jobId, {
       metadata,
       expiresAtMs,
       chunks: materialized.chunks,
     });
+    this.totalCachedBytes += materialized.byteLength;
 
     emitExportLog("info", {
       event: "export_container.job_completed",
@@ -583,14 +602,28 @@ export class ExportContainerEngine {
           );
         }
 
+        if (eventIdRaw !== undefined && eventIdRaw !== null && typeof eventIdRaw !== "string") {
+          throw new ExportContainerError(
+            "VALIDATION_ERROR",
+            "eventId debe ser una cadena UUID o null.",
+            400,
+          );
+        }
+        if (
+          kindRaw !== undefined &&
+          (typeof kindRaw !== "string" || !VALID_EXPORT_KINDS.has(kindRaw as ExportJobKind))
+        ) {
+          throw new ExportContainerError("VALIDATION_ERROR", "Tipo de exportación no soportado.", 400);
+        }
+        if (ttlRaw !== undefined && (typeof ttlRaw !== "number" || !Number.isFinite(ttlRaw))) {
+          throw new ExportContainerError("VALIDATION_ERROR", "ttlMs debe ser un número finito.", 400);
+        }
+
         const job = await this.runExportJob({
           orgId: orgIdHeader || bodyOrgId,
           actorUserId: actorUserIdHeader || bodyActorId,
           eventId: typeof eventIdRaw === "string" ? eventIdRaw : null,
-          kind:
-            kindRaw === "orders_csv" || kindRaw === "attendees_csv" || kindRaw === "fiscal_summary"
-              ? kindRaw
-              : "orders_csv",
+          kind: kindRaw !== undefined ? (kindRaw as ExportJobKind) : "orders_csv",
           rows: parsedRows,
           ttlMs: typeof ttlRaw === "number" ? ttlRaw : undefined,
           baseUrl: url.origin,

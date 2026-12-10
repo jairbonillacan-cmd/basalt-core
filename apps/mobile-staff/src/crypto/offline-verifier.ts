@@ -163,6 +163,13 @@ export class OfflineTicketVerifier {
   async verifyAndCheckInOffline(input: OfflineScanInput): Promise<OfflineVerificationResult> {
     const totalStartMs = performance.now();
     const scannedAtMs = input.scannedAtMs ?? Date.now();
+    if (
+      !Number.isSafeInteger(scannedAtMs) ||
+      scannedAtMs < 0 ||
+      scannedAtMs > 8_640_000_000_000_000
+    ) {
+      throw new RangeError(`scannedAtMs inválido en verifyAndCheckInOffline: ${scannedAtMs}`);
+    }
     const scanId = input.scanId ?? generateUuidV7(scannedAtMs);
     const offlineMode = input.offlineMode ?? true;
 

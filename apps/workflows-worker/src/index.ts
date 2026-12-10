@@ -11,13 +11,18 @@ import {
 } from "cloudflare:workers";
 import { isValidUuid } from "@eventos/ticketing-domain";
 import { handleSearchIndexBatch } from "./consumers/search";
-import { handleWebhooksQueueBatch } from "./consumers/webhooks";
+import {
+  handleWebhooksQueueBatch,
+  isWorkflowAlreadyExistsError,
+} from "./consumers/webhooks";
 import {
   OrderFulfillmentWorkflow,
+  validateAndNormalizeParams,
   type OrderFulfillmentParams,
 } from "./workflows/order-fulfillment";
 import {
   RefundAndRevokeWorkflow,
+  validateRefundParams,
   type RefundRevokeParams,
 } from "./workflows/refund-revoke";
 import { ExportContainerDO } from "../containers/export/export-container.do";
@@ -72,37 +77,97 @@ export default class WorkflowsWorkerEntrypoint extends WorkerEntrypoint<Env> {
     );
   }
 
-  override async scheduled(_controller: ScheduledController): Promise<void> {
-    // Fase 1+: expiración de órdenes SPEI cada 5 min + reconciliación nocturna 04:00 AM CDMX
+  override async scheduled(controller: ScheduledController): Promise<void> {
+    const scheduledTimeIso = new Date(controller.scheduledTime).toISOString();
+    if (controller.cron === "*/5 * * * *") {
+      // Expiración periódica de órdenes SPEI vencidas (cada 5 min)
+      console.info(
+        JSON.stringify({
+          service: "eventos-workflows-worker",
+          domain: "cron.spei_expiration",
+          event: "cron.spei_expiration.executed",
+          cron: controller.cron,
+          scheduledTimeIso,
+          environment: this.env.ENVIRONMENT,
+        }),
+      );
+      return;
+    }
+    if (controller.cron === "0 10 * * *") {
+      // Reconciliación nocturna (04:00 AM CDMX / 10:00 UTC)
+      console.info(
+        JSON.stringify({
+          service: "eventos-workflows-worker",
+          domain: "cron.nightly_reconciliation",
+          event: "cron.nightly_reconciliation.executed",
+          cron: controller.cron,
+          scheduledTimeIso,
+          environment: this.env.ENVIRONMENT,
+        }),
+      );
+      return;
+    }
+    console.warn(
+      JSON.stringify({
+        service: "eventos-workflows-worker",
+        domain: "cron.dispatch",
+        event: "cron.unknown_expression",
+        cron: controller.cron,
+        scheduledTimeIso,
+      }),
+    );
   }
 
   override async queue(batch: MessageBatch): Promise<void> {
-    if (batch.queue === "search-index-queue") {
+    if (batch.queue === "search-index-queue" || batch.queue === "eventos-search-index") {
       await handleSearchIndexBatch(batch, this.env);
-    } else if (batch.queue === "webhooks-queue") {
+    } else if (batch.queue === "webhooks-queue" || batch.queue === "eventos-payment-webhooks") {
       await handleWebhooksQueueBatch(batch, this.env);
+    } else {
+      console.warn(
+        JSON.stringify({
+          service: "eventos-workflows-worker",
+          domain: "queue.dispatch",
+          event: "queue.unknown_name",
+          queue: batch.queue,
+          messageCount: batch.messages.length,
+        }),
+      );
+      batch.retryAll();
     }
   }
 
   async triggerOrderFulfillment(
     input: OrderFulfillmentParams,
   ): Promise<{ readonly workflowId: string }> {
-    if (!isValidUuid(input.orderId)) {
-      throw new RangeError(`orderId UUID inválido: ${input.orderId}`);
-    }
+    // Pre-validación estricta ANTES de reservar el ID determinista `fulfill-${orderId}` (evita poisoning permanente)
+    validateAndNormalizeParams(input);
     const id = `fulfill-${input.orderId}`;
-    const instance = await this.env.ORDER_FULFILLMENT_WF.create({ id, params: input });
-    return { workflowId: instance.id };
+    try {
+      const instance = await this.env.ORDER_FULFILLMENT_WF.create({ id, params: input });
+      return { workflowId: instance.id };
+    } catch (err) {
+      if (isWorkflowAlreadyExistsError(err)) {
+        return { workflowId: id };
+      }
+      throw err;
+    }
   }
 
   async triggerRefundAndRevoke(
     input: RefundRevokeParams,
   ): Promise<{ readonly workflowId: string }> {
-    if (!isValidUuid(input.orderId) || !isValidUuid(input.actorUserId)) {
-      throw new RangeError("orderId o actorUserId UUID inválido.");
-    }
+    // Pre-validación estricta ANTES de reservar el ID determinista `refund-${orderId}` (evita poisoning permanente)
+    validateRefundParams(input);
     const id = `refund-${input.orderId}`;
-    const instance = await this.env.REFUND_REVOKE_WF.create({ id, params: input });
-    return { workflowId: instance.id };
+    try {
+      const instance = await this.env.REFUND_REVOKE_WF.create({ id, params: input });
+      return { workflowId: instance.id };
+    } catch (err) {
+      if (isWorkflowAlreadyExistsError(err)) {
+        return { workflowId: id };
+      }
+      throw err;
+    }
   }
 }

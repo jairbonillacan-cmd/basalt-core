@@ -584,4 +584,82 @@ describe("@rf05-refund — RefundAndRevokeWorkflow (immediate QR nonce revocatio
       warnSpy.mockRestore();
     }
   });
+
+  it("rejects HTTP 200 gateway refund bodies with failed/rejected status as NonRetryableError while preserving Step 1 QR revocation", async () => {
+    const keyPair = await generateEventSigningKeyPair();
+    const stateStore = createInMemoryRefundRevokeStore();
+    const orgId = generateUuidV7();
+    const eventId = generateUuidV7();
+    const orderIdStripe = generateUuidV7();
+    const orderIdMp = generateUuidV7();
+    const actorUserId = generateUuidV7();
+    const ticketId1 = generateUuidV7();
+    const ticketId2 = generateUuidV7();
+
+    const qr1 = await signTicketQr({
+      ticketId: ticketId1,
+      eventId,
+      keyVersion: 1,
+      privateKey: keyPair.privateKey,
+      nonceBytes: generateQrNonce(),
+    });
+    const qr2 = await signTicketQr({
+      ticketId: ticketId2,
+      eventId,
+      keyVersion: 1,
+      privateKey: keyPair.privateKey,
+      nonceBytes: generateQrNonce(),
+    });
+
+    const stripeFailedHarness = createReplayableRefundStepHarness();
+    await expect(
+      executeRefundAndRevoke(
+        {
+          orderId: orderIdStripe,
+          eventId,
+          organizationId: orgId,
+          actorUserId,
+          reason: "refund",
+          provider: "stripe_connect",
+          externalPaymentId: "pi_failed_status_01",
+          amountCents: 10_000,
+          originalAmountCents: 10_000,
+          tickets: [{ ticketId: ticketId1, qrNonceB64Url: qr1.nonceB64Url }],
+        },
+        { ENVIRONMENT: "test", STRIPE_SECRET_KEY: "test_stripe_key" },
+        stripeFailedHarness.runner,
+        {
+          stateStore,
+          fetchImpl: async () => Response.json({ id: "re_failed_01", status: "failed" }, { status: 200 }),
+        },
+      ),
+    ).rejects.toThrow(NonRetryableError);
+    // Paso 1 ya revocó el QR de forma inmutable
+    expect(stateStore.getRevokedNonce(eventId, qr1.nonceB64Url)).not.toBeNull();
+
+    const mpRejectedHarness = createReplayableRefundStepHarness();
+    await expect(
+      executeRefundAndRevoke(
+        {
+          orderId: orderIdMp,
+          eventId,
+          organizationId: orgId,
+          actorUserId,
+          reason: "refund",
+          provider: "mercadopago",
+          externalPaymentId: "1234567890",
+          amountCents: 10_000,
+          originalAmountCents: 10_000,
+          tickets: [{ ticketId: ticketId2, qrNonceB64Url: qr2.nonceB64Url }],
+        },
+        { ENVIRONMENT: "test", MERCADOPAGO_ACCESS_TOKEN: "test_mp_token" },
+        mpRejectedHarness.runner,
+        {
+          stateStore,
+          fetchImpl: async () => Response.json({ id: 9988, status: "rejected" }, { status: 200 }),
+        },
+      ),
+    ).rejects.toThrow(NonRetryableError);
+    expect(stateStore.getRevokedNonce(eventId, qr2.nonceB64Url)).not.toBeNull();
+  });
 });
