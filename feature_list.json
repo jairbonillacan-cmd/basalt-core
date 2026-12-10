@@ -118,7 +118,7 @@
       "depends_on": ["S0-005"],
       "verification_command": "pnpm --filter @eventos/api-core test:auth",
       "artifacts_required": ["guest->verified merge test", "unverified email merge rejection test", "RBAC 403 matrix pass", "Turnstile OTP rate-limit proof"],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F1-004",

@@ -1,0 +1,192 @@
+/**
+ * F1-003 (🔴 Tier Rojo) — Verificador Cloudflare Turnstile Fail-Closed (ADR-010 / security-and-compliance.md §3.1).
+ * Invariantes obligatorios:
+ * 1. Timeout estricto `<= 10s` (`AbortSignal.timeout(10_000)`); cualquier fallo de red/timeout/JSON -> `403`.
+ * 2. Verificación de 3 invariantes: `success === true`, `action === expectedAction`, `allowedHostnames.has(hostname)`.
+ * 3. `localhost` y `127.0.0.1` estrictamente prohibidos en `ENVIRONMENT === "production"`.
+ * 4. Protección anti-replay single-use por hash SHA-256 del token (nunca persiste el token crudo).
+ */
+
+import { emitSafeAuditLog, sha256Base64Url } from "./crypto";
+import type { AuthStore } from "./store";
+
+const TURNSTILE_SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
+const TURNSTILE_TIMEOUT_MS = 10_000;
+const TURNSTILE_REPLAY_TTL_MS = 5 * 60 * 1000; // 5 minutos (ventana estándar Turnstile)
+
+type TurnstileAction =
+  | "auth_otp"
+  | "hold_create"
+  | "checkout_submit"
+  | "waitlist_join"
+  | "org_create";
+
+interface TurnstileSiteverifyPayload {
+  readonly success: boolean;
+  readonly action?: string | undefined;
+  readonly hostname?: string | undefined;
+  readonly "error-codes"?: readonly string[] | undefined;
+}
+
+interface TurnstileVerificationRequest {
+  readonly token: string | null | undefined;
+  readonly expectedAction: TurnstileAction;
+  readonly remoteIp: string;
+  readonly environment: string;
+  readonly allowedHostnamesRaw: string;
+  readonly secret: string | undefined;
+  readonly requestId?: string | undefined;
+  readonly nowMs?: number | undefined;
+}
+
+type TurnstileVerificationResult =
+  | { readonly ok: true; readonly hostname: string; readonly action: string }
+  | { readonly ok: false; readonly code: "TURNSTILE_VERIFICATION_FAILED"; readonly reason: string };
+
+export interface TurnstileVerifier {
+  verify(input: TurnstileVerificationRequest): Promise<TurnstileVerificationResult>;
+}
+
+const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+
+function parseAllowedHostnames(rawCsv: string, environment: string): Set<string> {
+  const out = new Set<string>();
+  for (const part of rawCsv.split(",")) {
+    const host = part.trim().toLowerCase();
+    if (!host) continue;
+    // Regla ADR-010: en producción jamás permitir localhost / loopback
+    if (
+      environment === "production" &&
+      (LOCAL_HOSTNAMES.has(host) || host.endsWith(".localhost"))
+    ) {
+      continue;
+    }
+    out.add(host);
+  }
+  return out;
+}
+
+function parseSiteverifyJson(input: unknown): TurnstileSiteverifyPayload | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return null;
+  }
+  const successVal: unknown = Reflect.get(input, "success");
+  if (typeof successVal !== "boolean") return null;
+
+  const actionVal: unknown = Reflect.get(input, "action");
+  const hostnameVal: unknown = Reflect.get(input, "hostname");
+  const errorCodesVal: unknown = Reflect.get(input, "error-codes");
+
+  const errorCodes = Array.isArray(errorCodesVal)
+    ? errorCodesVal.filter((entry): entry is string => typeof entry === "string")
+    : undefined;
+
+  return {
+    success: successVal,
+    action: typeof actionVal === "string" ? actionVal : undefined,
+    hostname: typeof hostnameVal === "string" ? hostnameVal : undefined,
+    "error-codes": errorCodes,
+  };
+}
+
+export interface CreateTurnstileVerifierOptions {
+  readonly store: AuthStore;
+  readonly fetchImpl?: typeof fetch | undefined;
+  readonly timeoutMs?: number | undefined;
+}
+
+export function createCloudflareTurnstileVerifier(
+  options: CreateTurnstileVerifierOptions,
+): TurnstileVerifier {
+  const fetchFn = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  const timeoutMs = Math.min(options.timeoutMs ?? TURNSTILE_TIMEOUT_MS, TURNSTILE_TIMEOUT_MS);
+
+  return {
+    async verify(input: TurnstileVerificationRequest): Promise<TurnstileVerificationResult> {
+      const nowMs = input.nowMs ?? Date.now();
+      const fail = (reason: string): TurnstileVerificationResult => {
+        emitSafeAuditLog({
+          event: "turnstile.verify",
+          outcome: "deny",
+          code: "TURNSTILE_VERIFICATION_FAILED",
+          requestId: input.requestId,
+          timestamp: new Date(nowMs).toISOString(),
+        });
+        return { ok: false, code: "TURNSTILE_VERIFICATION_FAILED", reason };
+      };
+
+      const rawToken = input.token?.trim();
+      if (!rawToken || rawToken.length < 10 || rawToken.length > 2048) {
+        return fail("missing_or_malformed_token");
+      }
+
+      if (!input.secret || input.secret.trim().length === 0) {
+        return fail("missing_turnstile_secret");
+      }
+
+      const allowedHosts = parseAllowedHostnames(input.allowedHostnamesRaw, input.environment);
+      if (allowedHosts.size === 0) {
+        return fail("empty_hostname_allowlist");
+      }
+
+      // 1. Protección anti-replay single-use ANTES de aceptar el token
+      const tokenHash = await sha256Base64Url(`turnstile:${rawToken}`);
+      const firstUse = options.store.markTurnstileTokenUsedIfAbsent(
+        tokenHash,
+        nowMs,
+        TURNSTILE_REPLAY_TTL_MS,
+      );
+      if (!firstUse) {
+        return fail("token_replayed");
+      }
+
+      // 2. Llamada `siteverify` con timeout acotado (fail-closed)
+      let response: Response;
+      try {
+        const body = new URLSearchParams({
+          secret: input.secret,
+          response: rawToken,
+          remoteip: input.remoteIp,
+        });
+        response = await fetchFn(TURNSTILE_SITEVERIFY_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: body.toString(),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      } catch {
+        return fail("siteverify_network_or_timeout");
+      }
+
+      if (!response.ok) {
+        return fail("siteverify_http_error");
+      }
+
+      let parsedJson: unknown;
+      try {
+        parsedJson = await response.json();
+      } catch {
+        return fail("siteverify_invalid_json");
+      }
+
+      const payload = parseSiteverifyJson(parsedJson);
+      if (!payload) {
+        return fail("siteverify_malformed_payload");
+      }
+
+      // 3. Los 3 invariantes obligatorios (ADR-010)
+      if (payload.success !== true) {
+        return fail("siteverify_rejected");
+      }
+      if (payload.action !== input.expectedAction) {
+        return fail("action_mismatch");
+      }
+      const hostname = payload.hostname?.trim().toLowerCase();
+      if (!hostname || !allowedHosts.has(hostname)) {
+        return fail("hostname_not_allowed");
+      }
+
+      return { ok: true, hostname, action: payload.action };
+    },
+  };
+}

@@ -105,6 +105,15 @@ export default {
       return response;
     }
 
+    // 5b. Rutas de autenticación (`/login`) — sin cache pública ni Set-Cookie SSR
+    if (pathname === "/login") {
+      const loginRes = await handler.fetch(request);
+      const headers = new Headers(loginRes.headers);
+      headers.delete("set-cookie");
+      headers.set("Cache-Control", "private, no-cache");
+      return new Response(loginRes.body, { status: loginRes.status, headers });
+    }
+
     // 6. Taxonomía SEO programática (1, 2 y 3 niveles: /{city}, /{category}, /{window}, combos)
     const resolved = resolveTaxonomyPath(pathname);
     if (resolved) {

@@ -17,6 +17,12 @@ import {
 import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import {
+  createAuthRoutes,
+  createAuthService,
+  createMeSummaryHandler,
+  createWellKnownWebAuthnHandler,
+} from "./auth";
+import {
   buildTaxonomyManifest,
   createCatalogRoutes,
   purgeCatalogCacheTags,
@@ -161,6 +167,7 @@ export function simulateFeesFromPayload(rawInput: unknown):
 }
 
 export const app = new Hono<AppEnv>();
+const authService = createAuthService();
 
 app.use("*", async (c, next) => {
   const incomingId = c.req.header("X-Request-Id");
@@ -207,14 +214,9 @@ app.get("/health", (c) =>
   }),
 );
 
-app.get("/api/v1/me/summary", (c) => {
-  c.header("Cache-Control", "private, no-store");
-  return c.json({
-    authenticated: false,
-    activeTicketsCount: 0,
-    organizations: [],
-  });
-});
+app.get("/api/v1/me/summary", createMeSummaryHandler(authService));
+app.get("/.well-known/webauthn", createWellKnownWebAuthnHandler(authService));
+app.route("/api/v1/auth", createAuthRoutes(authService));
 
 app.route("/api/v1/catalog", createCatalogRoutes());
 app.route("/api/v1/search", createSearchRoutes());
