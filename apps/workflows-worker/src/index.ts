@@ -16,6 +16,11 @@ import {
   isWorkflowAlreadyExistsError,
 } from "./consumers/webhooks";
 import {
+  notifyWalletTicketRevoked,
+  type RevokeWalletTicketInput,
+  type RevokedWalletTicketUpdateResult,
+} from "./wallets/apns-push";
+import {
   OrderFulfillmentWorkflow,
   validateAndNormalizeParams,
   type OrderFulfillmentParams,
@@ -169,5 +174,14 @@ export default class WorkflowsWorkerEntrypoint extends WorkerEntrypoint<Env> {
       }
       throw err;
     }
+  }
+
+  async notifyWalletTicketRevoked(
+    input: RevokeWalletTicketInput,
+  ): Promise<RevokedWalletTicketUpdateResult> {
+    return notifyWalletTicketRevoked({
+      ...input,
+      env: input.env ?? this.env,
+    });
   }
 }

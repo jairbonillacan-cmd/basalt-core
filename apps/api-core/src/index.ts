@@ -92,6 +92,7 @@ import {
   type FinanceTicketRecord,
   type StudioFinanceStore,
 } from "./routes/v1/studio-finance";
+import { createWalletsRoutes, createWalletsStore, type WalletsStore } from "./routes/v1/wallets";
 import { createWebhookRoutes } from "./routes/webhooks";
 
 type AppEnv = {
@@ -442,6 +443,7 @@ export interface ApiCoreAppBundle {
   readonly studioEventsStore: StudioEventsStore;
   readonly studioFinanceStore: StudioFinanceStore;
   readonly staffStore: StaffStore;
+  readonly walletsStore: WalletsStore;
   readonly turnstileReplayStore: InMemoryTurnstileReplayStore;
 }
 
@@ -456,6 +458,7 @@ export function createApiCoreApp(): ApiCoreAppBundle {
   const studioEventsStore = createStudioEventsStore({ seedDemoData: true });
   const studioFinanceStore = createStudioFinanceStore({ seedDemoData: true });
   const staffStore = createStaffStore();
+  const walletsStore = createWalletsStore();
 
   let holdsController: HoldsRuntimeController | null = null;
 
@@ -837,6 +840,7 @@ export function createApiCoreApp(): ApiCoreAppBundle {
     const revokedMs = Date.parse(input.occurredAtIso) || Date.now();
     for (const rec of revoked) {
       staffStore.revokeTicketNonce(rec.eventId, rec.qrNonceB64Url, rec.reason, revokedMs);
+      walletsStore.revokeTicket(rec.ticketId, rec.reason, revokedMs);
     }
     const financeOrder = studioFinanceStore.getOrderForOrg(input.organizationId, input.orderId);
     if (financeOrder) {
@@ -1005,6 +1009,7 @@ export function createApiCoreApp(): ApiCoreAppBundle {
         for (const rec of records) {
           const revokedMs = Date.parse(rec.revokedAtIso) || Date.now();
           staffStore.revokeTicketNonce(rec.eventId, rec.qrNonceB64Url, rec.reason, revokedMs);
+          walletsStore.revokeTicket(rec.ticketId, rec.reason, revokedMs);
         }
       },
       onOrderStatusChanged: ({ orgId, orderId, status, refundedAtIso }) => {
@@ -1040,6 +1045,7 @@ export function createApiCoreApp(): ApiCoreAppBundle {
         null,
     }),
   );
+  apiApp.route("/api/v1", createWalletsRoutes({ authService, store: walletsStore }));
   apiApp.route("/api/v1/staff", createStaffRoutes({ store: staffStore }));
   apiApp.route(
     "/api/webhooks",
@@ -1096,6 +1102,7 @@ export function createApiCoreApp(): ApiCoreAppBundle {
     studioEventsStore,
     studioFinanceStore,
     staffStore,
+    walletsStore,
     turnstileReplayStore,
   };
 }

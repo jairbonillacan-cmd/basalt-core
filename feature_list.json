@@ -262,7 +262,7 @@
       "depends_on": ["F1-007"],
       "verification_command": "pnpm --filter @eventos/workflows-worker test -- wallets",
       "artifacts_required": ["signed .pkpass manifest/signature verification pass", "Google Wallet JWT schema validation", "revoked ticket push update test"],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F2-004",
