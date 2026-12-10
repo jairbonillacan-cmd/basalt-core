@@ -274,7 +274,7 @@
       "depends_on": ["F1-007"],
       "verification_command": "pnpm --filter @eventos/workflows-worker test -- capi",
       "artifacts_required": ["Meta CAPI + TikTok payload hash/dedup contract tests", "Brave Shields blocked Pixel -> CAPI server delivery proof"],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F2-005",

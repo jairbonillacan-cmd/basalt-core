@@ -10,6 +10,7 @@ import {
   type WorkflowStep,
 } from "cloudflare:workers";
 import { isValidUuid } from "@eventos/ticketing-domain";
+import { handleCapiAttributionBatch } from "./capi/capi-consumer";
 import { handleSearchIndexBatch } from "./consumers/search";
 import {
   handleWebhooksQueueBatch,
@@ -128,6 +129,8 @@ export default class WorkflowsWorkerEntrypoint extends WorkerEntrypoint<Env> {
       await handleSearchIndexBatch(batch, this.env);
     } else if (batch.queue === "webhooks-queue" || batch.queue === "eventos-payment-webhooks") {
       await handleWebhooksQueueBatch(batch, this.env);
+    } else if (batch.queue === "capi-attribution-queue" || batch.queue === "eventos-capi-attribution") {
+      await handleCapiAttributionBatch(batch, this.env);
     } else {
       console.warn(
         JSON.stringify({
