@@ -122,20 +122,25 @@ describe("F3-002 Studio Box Office engine & ESC/POS thermal receipt", () => {
     });
 
     for (const ticket of issued.order.tickets) {
-      const t0 = performance.now();
-      const verified = await verifyTicketQr({
-        payload: ticket.qrPayload,
-        expectedEventId: EVENT_ID,
-        publicKeysByVersion: publicKeyMap,
-      });
-      const elapsedMs = performance.now() - t0;
+      const samplesMs: number[] = [];
+      let verified: Awaited<ReturnType<typeof verifyTicketQr>> | null = null;
+      for (let i = 0; i < 5; i += 1) {
+        const t0 = performance.now();
+        verified = await verifyTicketQr({
+          payload: ticket.qrPayload,
+          expectedEventId: EVENT_ID,
+          publicKeysByVersion: publicKeyMap,
+        });
+        samplesMs.push(performance.now() - t0);
+      }
+      const medianMs = [...samplesMs].sort((a, b) => a - b)[Math.floor(samplesMs.length / 2)]!;
 
-      expect(verified.ok).toBe(true);
-      if (verified.ok) {
+      expect(verified?.ok).toBe(true);
+      if (verified?.ok) {
         expect(verified.ticketId).toBe(ticket.ticketId);
         expect(verified.nonceB64Url).toBe(ticket.qrNonce);
       }
-      expect(elapsedMs).toBeLessThan(3);
+      expect(medianMs).toBeLessThan(3);
 
       const tampered = await verifyTicketQr({
         payload: mutateSignatureChar(ticket.qrPayload),

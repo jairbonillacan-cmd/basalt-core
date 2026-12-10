@@ -384,21 +384,26 @@ describe("@rf06-fulfillment — OrderFulfillmentWorkflow, Ed25519 QR (<3ms), CF 
       seenTicketIds.add(ticket.ticketId);
       seenNonces.add(ticket.qrNonceB64Url);
 
-      const start = performance.now();
-      const verified = await verifyTicketQr({
-        payload: ticket.qrPayload,
-        expectedEventId: params.eventId,
-        publicKeysByVersion: keyMap,
-      });
-      const elapsed = performance.now() - start;
-      totalVerifyMs += elapsed;
+      const samplesMs: number[] = [];
+      let verified: Awaited<ReturnType<typeof verifyTicketQr>> | null = null;
+      for (let i = 0; i < 5; i += 1) {
+        const start = performance.now();
+        verified = await verifyTicketQr({
+          payload: ticket.qrPayload,
+          expectedEventId: params.eventId,
+          publicKeysByVersion: keyMap,
+        });
+        samplesMs.push(performance.now() - start);
+      }
+      const medianMs = [...samplesMs].sort((a, b) => a - b)[Math.floor(samplesMs.length / 2)]!;
+      totalVerifyMs += medianMs;
 
-      expect(verified.ok).toBe(true);
-      if (verified.ok) {
+      expect(verified?.ok).toBe(true);
+      if (verified?.ok) {
         expect(verified.ticketId).toBe(ticket.ticketId);
         expect(verified.nonceB64Url).toBe(ticket.qrNonceB64Url);
       }
-      expect(elapsed).toBeLessThan(3);
+      expect(medianMs).toBeLessThan(3);
     }
 
     expect(totalVerifyMs / result.tickets.length).toBeLessThan(3);

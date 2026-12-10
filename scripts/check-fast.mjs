@@ -51,11 +51,10 @@ console.log(
 );
 
 // 2. Sensores paralelos: dependency-cruiser + ESLint AST + Turbo (typecheck + test)
-// En runners CI de pocos vCPUs (ej. ubuntu-latest 2-vCPU), ejecutar análisis estático antes de Turbo
-// con concurrencia acotada evita inanición del scheduler en benchmarks criptográficos (<3ms / <20ms).
+// En runners CI de pocos vCPUs (ej. ubuntu-latest 2-vCPU), ejecutar análisis estático y typecheck antes
+// de tests con concurrencia 1 evita inanición del scheduler en benchmarks criptográficos (<3ms / <20ms).
 const depTargets = ["packages", ...(fs.existsSync("apps") ? ["apps"] : [])];
-const turboConcurrency = isCi ? Math.max(1, Math.min(2, cpuCount)) : Math.max(2, Math.min(6, Math.floor(cpuCount / 2)));
-const turboArgs = ["run", "typecheck", "test", `--concurrency=${turboConcurrency}`];
+const localConcurrency = Math.max(2, Math.min(6, Math.floor(cpuCount / 2)));
 
 let results;
 if (isCi || cpuCount <= 4) {
@@ -63,13 +62,30 @@ if (isCi || cpuCount <= 4) {
     runBin("depcruise", "depcruise", ["--config", ".dependency-cruiser.cjs", ...depTargets]),
     runBin("eslint", "eslint", ["."]),
   ]);
-  const turboResult = await runBin("turbo(typecheck+test)", "turbo", turboArgs);
-  results = [...staticResults, turboResult];
+  const typecheckResult = await runBin("turbo(typecheck)", "turbo", [
+    "run",
+    "typecheck",
+    "--output-logs=errors-only",
+    `--concurrency=${Math.max(1, Math.min(2, cpuCount))}`,
+  ]);
+  const testResult = await runBin("turbo(test)", "turbo", [
+    "run",
+    "test",
+    "--output-logs=errors-only",
+    "--concurrency=1",
+  ]);
+  results = [...staticResults, typecheckResult, testResult];
 } else {
   results = await Promise.all([
     runBin("depcruise", "depcruise", ["--config", ".dependency-cruiser.cjs", ...depTargets]),
     runBin("eslint", "eslint", ["."]),
-    runBin("turbo(typecheck+test)", "turbo", turboArgs),
+    runBin("turbo(typecheck+test)", "turbo", [
+      "run",
+      "typecheck",
+      "test",
+      "--output-logs=errors-only",
+      `--concurrency=${localConcurrency}`,
+    ]),
   ]);
 }
 
@@ -79,11 +95,13 @@ for (const r of results) {
   console.log(`[${r.label}] ${status} (${r.ms}ms)`);
   if (!r.ok) {
     failed = true;
-    if (r.stdout) console.error(r.stdout);
-    if (r.stderr) console.error(r.stderr);
+    if (r.stdout) process.stderr.write(`${r.stdout}\n`);
+    if (r.stderr) process.stderr.write(`${r.stderr}\n`);
   }
 }
 
 const totalSec = ((performance.now() - started) / 1000).toFixed(2);
 console.log(`check:fast total: ${totalSec}s`);
-if (failed) process.exit(1);
+if (failed) {
+  process.exitCode = 1;
+}
