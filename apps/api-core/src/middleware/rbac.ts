@@ -62,7 +62,8 @@ const DEFAULT_STEP_UP_MAX_AGE_MS = 10 * 60 * 1000; // 10 minutos
 
 /**
  * Mapeo explícito de roles operativos hacia el enum estricto `chk_org_member_role` de PostgreSQL.
- * `rp` retorna `null` porque los RPs operan con scope dedicado en `rp_links`, nunca como miembro admin.
+ * `staff_door` y `rp` retornan `null` porque operan con scopes dedicados (`staff_access_codes` / `rp_links`),
+ * nunca escalando a `gate_supervisor` o miembro admin en RLS.
  */
 export function toDbOrgRole(role: OrgRole): DbOrgRole | null {
   switch (role) {
@@ -76,8 +77,8 @@ export function toDbOrgRole(role: OrgRole): DbOrgRole | null {
     case "promoter":
       return "promoter_manager";
     case "gate_supervisor":
-    case "staff_door":
       return "gate_supervisor";
+    case "staff_door":
     case "rp":
       return null;
   }

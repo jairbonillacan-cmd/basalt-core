@@ -28,12 +28,15 @@ import type {
   CheckoutStore,
   OnOrderDisputedCallback,
   OnOrderPaidCallback,
+  OnOrderRefundedCallback,
   StoredWebhookEventRecord,
   WebhookInFlightResult,
 } from "../v1/checkout";
 
 const MAX_WEBHOOK_BODY_BYTES = 256 * 1_024;
 const MAX_EXTERNAL_ID_LEN = 128;
+const MP_PAYMENTS_API_BASE_URL = "https://api.mercadopago.com/v1/payments";
+const MP_PAYMENT_LOOKUP_TIMEOUT_MS = 8_000;
 
 interface MercadoPagoWebhookPaymentDetails {
   readonly id: string;
@@ -53,6 +56,7 @@ export interface MercadoPagoWebhookHandlerOptions {
   readonly fetchMercadoPagoPayment?: FetchMercadoPagoPaymentFn | undefined;
   readonly onOrderPaid?: OnOrderPaidCallback | undefined;
   readonly onOrderDisputed?: OnOrderDisputedCallback | undefined;
+  readonly onOrderRefunded?: OnOrderRefundedCallback | undefined;
   readonly toleranceSeconds?: number | undefined;
   readonly now?: (() => number) | undefined;
 }
@@ -148,7 +152,82 @@ function resolveOrderSafely(
     return { ok: false, reason: "order_reference_mismatch" };
   }
 
-  return { ok: true, order: byExternalRef ?? byIntent };
+  const resolved = byExternalRef ?? byIntent;
+  // En mode === "payment" (sin mpPreferenceId), gatewayIntentId es el paymentId autoritativo de MP
+  if (
+    resolved &&
+    !resolved.mpPreferenceId &&
+    resolved.gatewayIntentId &&
+    resolved.gatewayIntentId !== paymentId
+  ) {
+    return { ok: false, reason: "order_reference_mismatch" };
+  }
+
+  return { ok: true, order: resolved };
+}
+
+async function fetchMercadoPagoPaymentAuthoritative(
+  paymentId: string,
+  accessToken: string,
+): Promise<
+  | { readonly ok: true; readonly payment: MercadoPagoWebhookPaymentDetails | null }
+  | { readonly ok: false; readonly reason: string }
+> {
+  let response: Response;
+  try {
+    response = await globalThis.fetch(
+      `${MP_PAYMENTS_API_BASE_URL}/${encodeURIComponent(paymentId)}`,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: "application/json",
+        },
+        signal: AbortSignal.timeout(MP_PAYMENT_LOOKUP_TIMEOUT_MS),
+      },
+    );
+  } catch {
+    return { ok: false, reason: "mp_lookup_network_or_timeout" };
+  }
+
+  if (response.status === 404) {
+    return { ok: true, payment: null };
+  }
+  if (!response.ok) {
+    return { ok: false, reason: `mp_lookup_http_${response.status}` };
+  }
+
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return { ok: false, reason: "mp_lookup_invalid_json" };
+  }
+  if (!isPlainRecord(body)) {
+    return { ok: false, reason: "mp_lookup_malformed_payload" };
+  }
+
+  const id = readStringOrIntField(body, "id") ?? paymentId;
+  const status = readStringField(body, "status");
+  if (!status) {
+    return { ok: false, reason: "mp_lookup_missing_status" };
+  }
+  const rawAmount: unknown = Reflect.get(body, "transaction_amount");
+  const transactionAmount =
+    typeof rawAmount === "number" || typeof rawAmount === "string" ? rawAmount : undefined;
+  const currencyId = readStringField(body, "currency_id");
+  const externalReference = readStringField(body, "external_reference");
+
+  return {
+    ok: true,
+    payment: {
+      id,
+      status,
+      transactionAmount,
+      currencyId,
+      externalReference,
+    },
+  };
 }
 
 export function createMercadoPagoWebhookHandler(options: MercadoPagoWebhookHandlerOptions) {
@@ -353,16 +432,48 @@ export function createMercadoPagoWebhookHandler(options: MercadoPagoWebhookHandl
       if (options.fetchMercadoPagoPayment) {
         paymentDetails = await options.fetchMercadoPagoPayment({ paymentId: effectiveDataId });
       } else {
+        const mpAccessToken = readOptionalEnvValue(c.env, "MP_ACCESS_TOKEN");
         const environment = readOptionalEnvValue(c.env, "ENVIRONMENT") ?? "production";
-        if (environment === "production") {
-          // Fail-closed en producción: x-signature de MP no autentica el JSON body, por lo que
-          // siempre se exige consulta autoritativa server-to-server contra la API de Mercado Pago.
+        const isLocalDev = environment === "development" || environment === "test";
+
+        if (mpAccessToken) {
+          const fetched = await fetchMercadoPagoPaymentAuthoritative(effectiveDataId, mpAccessToken);
+          if (!fetched.ok) {
+            emitMpWebhookLog({
+              event: "webhook.authoritative_lookup_failed",
+              outcome: "error",
+              externalEventId,
+              eventType,
+              reason: fetched.reason,
+              requestId,
+              timestamp: nowIso,
+            });
+            inFlightResult = {
+              ok: false,
+              status: 503,
+              code: "GATEWAY_UNAVAILABLE",
+              message:
+                "No se pudo verificar el estado autoritativo del pago en Mercado Pago.",
+              retryable: true,
+            };
+            return webhookErrorResponse(
+              c,
+              503,
+              "GATEWAY_UNAVAILABLE",
+              "No se pudo verificar el estado autoritativo del pago en Mercado Pago.",
+              true,
+            );
+          }
+          paymentDetails = fetched.payment;
+        } else if (!isLocalDev) {
+          // Fail-closed fuera de development/test (production/staging/preview/unset):
+          // x-signature de MP no autentica el JSON body, por lo que siempre se exige consulta server-to-server.
           emitMpWebhookLog({
             event: "webhook.authoritative_lookup_missing",
             outcome: "error",
             externalEventId,
             eventType,
-            reason: "mp_authoritative_fetch_required_in_production",
+            reason: "mp_authoritative_fetch_required_non_dev",
             requestId,
             timestamp: nowIso,
           });
@@ -381,26 +492,26 @@ export function createMercadoPagoWebhookHandler(options: MercadoPagoWebhookHandl
             "No se pudo verificar el estado autoritativo del pago en Mercado Pago.",
             true,
           );
+        } else {
+          const inlineStatus = readStringField(dataObj, "status");
+          const rawAmount: unknown = Reflect.get(dataObj, "transaction_amount");
+          const inlineAmount =
+            typeof rawAmount === "number" || typeof rawAmount === "string" ? rawAmount : undefined;
+          const inlineCurrency = readStringField(dataObj, "currency_id");
+          const inlineExtRef = readStringField(dataObj, "external_reference");
+
+          const isChargebackEvent =
+            eventType.toLowerCase().includes("chargeback") ||
+            readStringField(parsedJson, "type") === "chargebacks";
+
+          paymentDetails = {
+            id: effectiveDataId,
+            status: inlineStatus ?? (isChargebackEvent ? "charged_back" : "unknown"),
+            transactionAmount: inlineAmount,
+            currencyId: inlineCurrency,
+            externalReference: inlineExtRef,
+          };
         }
-
-        const inlineStatus = readStringField(dataObj, "status");
-        const rawAmount: unknown = Reflect.get(dataObj, "transaction_amount");
-        const inlineAmount =
-          typeof rawAmount === "number" || typeof rawAmount === "string" ? rawAmount : undefined;
-        const inlineCurrency = readStringField(dataObj, "currency_id");
-        const inlineExtRef = readStringField(dataObj, "external_reference");
-
-        const isChargebackEvent =
-          eventType.toLowerCase().includes("chargeback") ||
-          readStringField(parsedJson, "type") === "chargebacks";
-
-        paymentDetails = {
-          id: effectiveDataId,
-          status: inlineStatus ?? (isChargebackEvent ? "charged_back" : "unknown"),
-          transactionAmount: inlineAmount,
-          currencyId: inlineCurrency,
-          externalReference: inlineExtRef,
-        };
       }
 
       if (!paymentDetails) {
@@ -558,6 +669,7 @@ export function createMercadoPagoWebhookHandler(options: MercadoPagoWebhookHandl
               await options.onOrderPaid({
                 orderId: order.id,
                 orderCode: order.orderCode,
+                holdId: order.holdId,
                 eventId: order.eventId,
                 organizationId: order.organizationId,
                 gateway: order.gateway,
@@ -565,8 +677,11 @@ export function createMercadoPagoWebhookHandler(options: MercadoPagoWebhookHandl
                 buyerTotalCents: order.buyerTotalCents,
                 applicationFeeCents: order.applicationFeeCents,
                 organizerNetCents: order.organizerNetCents,
+                rpCode: order.rpCode,
+                buyerEmail: order.buyerEmail,
+                buyerName: order.buyerName,
                 paidAt: nowIso,
-              });
+              }, c.env);
             } catch (cbErr) {
               if (
                 transition.previousStatus === "pending_payment" ||
@@ -637,16 +752,25 @@ export function createMercadoPagoWebhookHandler(options: MercadoPagoWebhookHandl
             updatedAt: nowIso,
           });
           if (transition?.transitioned && options.onOrderDisputed) {
-            await options.onOrderDisputed({
-              orderId: order.id,
-              orderCode: order.orderCode,
-              eventId: order.eventId,
-              organizationId: order.organizationId,
-              provider: "mercadopago",
-              externalEventId,
-              reason: normalizedStatus,
-              disputedAt: nowIso,
-            });
+            try {
+              await options.onOrderDisputed({
+                orderId: order.id,
+                orderCode: order.orderCode,
+                eventId: order.eventId,
+                organizationId: order.organizationId,
+                provider: "mercadopago",
+                externalEventId,
+                reason: normalizedStatus,
+                disputedAt: nowIso,
+              }, c.env);
+            } catch (cbErr) {
+              options.store.revertTerminalTransitionOnCallbackError(
+                order.id,
+                transition.previousStatus,
+                nowIso,
+              );
+              throw cbErr;
+            }
           }
           emitMpWebhookLog({
             event: "webhook.order.disputed",
@@ -661,7 +785,29 @@ export function createMercadoPagoWebhookHandler(options: MercadoPagoWebhookHandl
         }
       } else if (normalizedStatus === "refunded") {
         if (order.gateway === "mercadopago") {
-          options.store.transitionOrderStatus(order.id, "refunded", { updatedAt: nowIso });
+          const transition = options.store.transitionOrderStatus(order.id, "refunded", {
+            updatedAt: nowIso,
+          });
+          if (transition?.transitioned && options.onOrderRefunded) {
+            try {
+              await options.onOrderRefunded({
+                orderId: order.id,
+                orderCode: order.orderCode,
+                eventId: order.eventId,
+                organizationId: order.organizationId,
+                provider: "mercadopago",
+                externalEventId,
+                refundedAt: nowIso,
+              }, c.env);
+            } catch (cbErr) {
+              options.store.revertTerminalTransitionOnCallbackError(
+                order.id,
+                transition.previousStatus,
+                nowIso,
+              );
+              throw cbErr;
+            }
+          }
           emitMpWebhookLog({
             event: "webhook.order.refunded",
             outcome: "allow",

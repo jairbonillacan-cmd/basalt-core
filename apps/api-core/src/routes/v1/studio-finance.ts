@@ -100,7 +100,7 @@ const CANCEL_EVENT_BODY_KEYS = new Set<string>(["reason", "refundApplicationFee"
 
 const CREATE_EXPORT_BODY_KEYS = new Set<string>(["kind", "eventId", "statusFilter"]);
 
-interface FinanceTicketRecord {
+export interface FinanceTicketRecord {
   readonly ticketId: string;
   readonly orderId: string;
   readonly eventId: string;
@@ -325,6 +325,23 @@ export interface StudioFinanceRoutesOptions {
   readonly workflowDispatcher?: RefundWorkflowDispatcher | undefined;
   readonly exportDispatcher?: ExportContainerDispatcher | undefined;
   readonly signingSecretOverride?: string | undefined;
+  readonly onNoncesRevoked?: ((records: readonly FinanceRevokedNonceRecord[]) => void) | undefined;
+  readonly onOrderStatusChanged?:
+    | ((event: {
+        readonly orgId: string;
+        readonly orderId: string;
+        readonly eventId: string;
+        readonly status: "refunded" | "disputed";
+        readonly refundedAtIso: string;
+      }) => void)
+    | undefined;
+  readonly onEventCancelled?:
+    | ((event: {
+        readonly orgId: string;
+        readonly eventId: string;
+        readonly cancelledAtIso: string;
+      }) => void)
+    | undefined;
   readonly now?: (() => number) | undefined;
 }
 
@@ -644,6 +661,9 @@ export function createStudioFinanceStore(options?: {
     },
     appendAuditLog(entry) {
       auditLogs.unshift(entry);
+      if (auditLogs.length > 10_000) {
+        auditLogs.length = 10_000;
+      }
       return entry;
     },
     listAuditLogsForOrg(orgId) {
@@ -753,6 +773,9 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
     return ephemeralSigningSecret;
   };
 
+  const MAX_COMPLETED_REFUNDS = 10_000;
+  const MAX_COMPLETED_CANCELS = 5_000;
+
   // Registros atómicos anti-TOCTOU para reembolsos y cancelaciones concurrentes
   const completedRefunds = new Map<string, CompletedIdempotencyEntry<RefundOrderResponseDto>>();
   const inFlightRefunds = new Map<string, InFlightIdempotencyEntry<RefundOrderResponseDto>>();
@@ -761,6 +784,24 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
   const completedCancels = new Map<string, CompletedIdempotencyEntry<CancelEventResponseDto>>();
   const inFlightCancels = new Map<string, InFlightIdempotencyEntry<CancelEventResponseDto>>();
   const inFlightEventIds = new Set<string>();
+  const cancelPartialProgress = new Map<
+    string,
+    {
+      readonly workflowIds: string[];
+      readonly refundedOrderIds: Set<string>;
+      totalRefundedCents: Cents;
+      revokedTicketsCount: number;
+    }
+  >();
+
+  const setBoundedEntry = <T>(map: Map<string, T>, max: number, key: string, value: T): void => {
+    while (map.size >= max) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+    map.set(key, value);
+  };
 
   // 1. POST /orgs/:orgId/orders/:orderId/refund (owner/finance + Step-Up + CSRF + Idempotency-Key anti-TOCTOU)
   router.post(
@@ -903,9 +944,10 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
         );
       }
 
+      const normalizedNote = typeof rawNote === "string" ? rawNote.trim() : "";
       const idemScopeKey = `refund:${orgId}:${orderId}:${idempotencyKey}`;
       const fingerprint = await sha256Base64Url(
-        `${orgId}|${orderId}|${requestedAmountCents.toString()}|${reason}|${String(refundApplicationFee)}`,
+        `${orgId}|${orderId}|${requestedAmountCents.toString()}|${reason}|${String(refundApplicationFee)}|${normalizedNote}`,
       );
 
       // 1) Replay completado con la misma Idempotency-Key
@@ -996,6 +1038,15 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
         const nowMs = nowFn();
         const revokedAtIso = new Date(nowMs).toISOString();
 
+        // Verificar que todos los nonces revocados sean canónicos ANTES de emitir revocación externa
+        const orderTicketsBeforeRevoke = store.listTicketsByOrder(orderId);
+        for (const ticket of orderTicketsBeforeRevoke) {
+          const decoded = decodeBase64UrlStrict(ticket.qrNonceB64Url);
+          if (!decoded || decoded.byteLength !== 8) {
+            throw new Error("INVALID_STORED_QR_NONCE");
+          }
+        }
+
         // PASO CRÍTICO: Revocación INMEDIATA de todos los qrNonce de la orden ANTES de despachar pasarela
         const revokedNonces = store.revokeOrderNonces({
           orgId,
@@ -1004,13 +1055,8 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
           actorUserId: user.id,
           revokedAtIso,
         });
-
-        // Verificar que todos los nonces revocados sean canónicos (defensa adicional)
-        for (const rec of revokedNonces) {
-          const decoded = decodeBase64UrlStrict(rec.qrNonceB64Url);
-          if (!decoded || decoded.byteLength !== 8) {
-            throw new Error("INVALID_STORED_QR_NONCE");
-          }
+        if (revokedNonces.length > 0) {
+          options.onNoncesRevoked?.(revokedNonces);
         }
 
         const dispatched = await workflowDispatcher.triggerRefundAndRevoke({
@@ -1038,6 +1084,13 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
           refundedAmountCents: requestedAmountCents,
           refundedAtIso: revokedAtIso,
         });
+        options.onOrderStatusChanged?.({
+          orgId,
+          orderId,
+          eventId: order.eventId,
+          status: finalStatus,
+          refundedAtIso: revokedAtIso,
+        });
 
         const auditAction: FinanceAuditAction =
           finalStatus === "disputed" ? "order.disputed_and_revoked" : "order.refunded_and_revoked";
@@ -1060,6 +1113,7 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
             revokedNoncesCount: revokedNonces.length,
             workflowId: dispatched.workflowId,
             idempotencyKey,
+            ...(normalizedNote.length > 0 ? { hasNote: true, noteLength: normalizedNote.length } : {}),
           },
           occurredAtIso: revokedAtIso,
         });
@@ -1090,7 +1144,10 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
           idempotentReplay: false,
         };
 
-        completedRefunds.set(idemScopeKey, { fingerprint, response });
+        setBoundedEntry(completedRefunds, MAX_COMPLETED_REFUNDS, idemScopeKey, {
+          fingerprint,
+          response,
+        });
         return response;
       })();
 
@@ -1099,7 +1156,16 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
       try {
         const result = await executionPromise;
         return c.json(result, 200);
-      } catch {
+      } catch (err) {
+        if (err instanceof Error && err.message === "INVALID_STORED_QR_NONCE") {
+          return authErrorResponse(
+            c,
+            500,
+            "INVALID_STORED_QR_NONCE",
+            "Integridad inválida en nonce QR almacenado para la orden.",
+            false,
+          );
+        }
         return authErrorResponse(
           c,
           503,
@@ -1177,7 +1243,17 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
           false,
         );
       }
-      const refundApplicationFee = body["refundApplicationFee"] === true;
+      const rawCancelRefundAppFee = body["refundApplicationFee"];
+      if (rawCancelRefundAppFee !== undefined && typeof rawCancelRefundAppFee !== "boolean") {
+        return authErrorResponse(
+          c,
+          400,
+          "VALIDATION_ERROR",
+          "refundApplicationFee debe ser booleano.",
+          false,
+        );
+      }
+      const refundApplicationFee = rawCancelRefundAppFee ?? false;
 
       const eventRecord = store.getEventForOrg(orgId, eventId);
       if (!eventRecord) {
@@ -1279,21 +1355,32 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
         const cancelledAtIso = new Date(nowMs).toISOString();
 
         // PASO 1: Revocar INMEDIATAMENTE todos los boletos activos del evento antes de despachar reembolsos
-        const revokedTickets = store.revokeEventNonces({
+        const newlyRevokedTickets = store.revokeEventNonces({
           orgId,
           eventId,
           reason: "event_cancelled",
           actorUserId: user.id,
           revokedAtIso: cancelledAtIso,
         });
+        if (newlyRevokedTickets.length > 0) {
+          options.onNoncesRevoked?.(newlyRevokedTickets);
+        }
 
-        const workflowIds: string[] = [];
-        let totalRefundedCents: Cents = ZERO_CENTS;
-        let refundedOrdersCount = 0;
+        // Acumular progreso parcial en caso de reintento tras error transitorio en alguna orden
+        const progress = cancelPartialProgress.get(eventId) ?? {
+          workflowIds: [],
+          refundedOrderIds: new Set<string>(),
+          totalRefundedCents: ZERO_CENTS,
+          revokedTicketsCount: 0,
+        };
+        progress.revokedTicketsCount += newlyRevokedTickets.length;
+        cancelPartialProgress.set(eventId, progress);
 
         for (const order of eventOrdersSnapshot) {
-          if (order.status !== "paid") continue;
-          const orderRevoked = revokedTickets.filter((rec) => rec.orderId === order.id);
+          if (order.status !== "paid" || progress.refundedOrderIds.has(order.id)) continue;
+          const orderRevoked = store
+            .listRevokedNonces(orgId, eventId)
+            .filter((rec) => rec.orderId === order.id);
           const dispatched = await workflowDispatcher.triggerRefundAndRevoke({
             orderId: order.id,
             eventId,
@@ -1309,7 +1396,8 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
             idempotencyKey: `refund-${order.id}`,
             revokedNonces: orderRevoked,
           });
-          workflowIds.push(dispatched.workflowId);
+          progress.workflowIds.push(dispatched.workflowId);
+          progress.refundedOrderIds.add(order.id);
           store.markOrderStatus({
             orgId,
             orderId: order.id,
@@ -1317,11 +1405,24 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
             refundedAmountCents: order.paidAmountCents,
             refundedAtIso: cancelledAtIso,
           });
-          totalRefundedCents = addCents(totalRefundedCents, order.paidAmountCents);
-          refundedOrdersCount += 1;
+          options.onOrderStatusChanged?.({
+            orgId,
+            orderId: order.id,
+            eventId,
+            status: "refunded",
+            refundedAtIso: cancelledAtIso,
+          });
+          progress.totalRefundedCents = addCents(progress.totalRefundedCents, order.paidAmountCents);
         }
 
         store.markEventCancelled(orgId, eventId, cancelledAtIso);
+        options.onEventCancelled?.({ orgId, eventId, cancelledAtIso });
+        cancelPartialProgress.delete(eventId);
+
+        const refundedOrdersCount = progress.refundedOrderIds.size;
+        const revokedTicketsCount = progress.revokedTicketsCount;
+        const totalRefundedCents = progress.totalRefundedCents;
+        const workflowIds = [...progress.workflowIds];
 
         const auditEntry = store.appendAuditLog({
           id: generateUuidV7(nowMs),
@@ -1331,10 +1432,10 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
           entityId: eventId,
           actorUserId: user.id,
           action: "event.cancelled_and_revoked",
-          summary: `Cancelación masiva "${eventRecord.title}": ${refundedOrdersCount} orden(es) reembolsada(s), ${revokedTickets.length} QR revocado(s)`,
+          summary: `Cancelación masiva "${eventRecord.title}": ${refundedOrdersCount} orden(es) reembolsada(s), ${revokedTicketsCount} QR revocado(s)`,
           metadata: {
             refundedOrdersCount,
-            revokedTicketsCount: revokedTickets.length,
+            revokedTicketsCount,
             totalRefundedCents: toSafeNumber(totalRefundedCents),
             workflowIdsCount: workflowIds.length,
             idempotencyKey,
@@ -1357,14 +1458,17 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
           status: "cancelled",
           cancelledAtIso,
           refundedOrdersCount,
-          revokedTicketsCount: revokedTickets.length,
+          revokedTicketsCount,
           totalRefundedCents: toSafeNumber(totalRefundedCents),
           workflowIds,
           auditLogId: auditEntry.id,
           idempotentReplay: false,
         };
 
-        completedCancels.set(idemScopeKey, { fingerprint, response });
+        setBoundedEntry(completedCancels, MAX_COMPLETED_CANCELS, idemScopeKey, {
+          fingerprint,
+          response,
+        });
         return response;
       })();
 
@@ -1465,13 +1569,23 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
       let storedExpiresAtMs: number | undefined;
 
       if (rows.length > EXPORT_CONTAINER_THRESHOLD_ROWS && options.exportDispatcher) {
-        job = await options.exportDispatcher.runMassiveExport({
-          orgId,
-          actorUserId: user.id,
-          eventId,
-          kind,
-          rows,
-        });
+        try {
+          job = await options.exportDispatcher.runMassiveExport({
+            orgId,
+            actorUserId: user.id,
+            eventId,
+            kind,
+            rows,
+          });
+        } catch {
+          return authErrorResponse(
+            c,
+            503,
+            "EXPORT_CONTAINER_UNAVAILABLE",
+            "El contenedor de exportaciones masivas no respondió. Intenta nuevamente.",
+            true,
+          );
+        }
         storedExpiresAtMs = Date.parse(job.expiresAtIso);
       } else {
         const secret = resolveExportSigningSecret(c.env);
@@ -1484,8 +1598,28 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
             false,
           );
         }
+        const envName = readOptionalEnvValue(c.env, "ENVIRONMENT") ?? "production";
+        const isLocalDev = envName === "development" || envName === "test";
+        if (rows.length > EXPORT_CONTAINER_THRESHOLD_ROWS && !isLocalDev) {
+          return authErrorResponse(
+            c,
+            503,
+            "EXPORT_CONTAINER_UNAVAILABLE",
+            "Exportaciones >10,000 filas requieren ExportContainerDO habilitado en este entorno.",
+            true,
+          );
+        }
         const jobId = generateUuidV7(createdAtMs);
         const metrics = await buildSafeExportCsvMetrics(rows);
+        if (metrics.byteLength > MAX_TOTAL_EXPORT_CACHE_BYTES) {
+          return authErrorResponse(
+            c,
+            413,
+            "EXPORT_PAYLOAD_TOO_LARGE",
+            "La exportación excede el tamaño máximo permitido en memoria.",
+            false,
+          );
+        }
         const completedAtMs = nowFn();
         const expiresAtMs = completedAtMs + EXPORT_URL_TTL_MS;
         const sig = await hmacSha256Base64Url(

@@ -179,6 +179,16 @@ type StudioAuditAction =
   | "courtesy.issued"
   | "courtesy.csv_batch_issued";
 
+const ALLOWED_STUDIO_AUDIT_ACTIONS = new Set<StudioAuditAction>([
+  "event.created",
+  "event.updated",
+  "event.published",
+  "tier.price_updated",
+  "tier.updated",
+  "courtesy.issued",
+  "courtesy.csv_batch_issued",
+]);
+
 interface StudioTierRecord {
   readonly id: string;
   readonly eventId: string;
@@ -212,7 +222,7 @@ export interface StudioTierDto {
   readonly updatedAt: string;
 }
 
-interface StudioEventRecord {
+export interface StudioEventRecord {
   readonly id: string;
   readonly organizationId: string;
   readonly title: string;
@@ -317,12 +327,14 @@ export interface StudioAuditLogRecord {
 export interface StudioEventsStore {
   listEventsByOrg(orgId: string): readonly StudioEventRecord[];
   getEventByIdForOrg(orgId: string, eventId: string): StudioEventRecord | null;
+  getEventById(eventId: string): StudioEventRecord | null;
   getEventBySlug(slug: string): StudioEventRecord | null;
   saveEvent(event: StudioEventRecord): StudioEventRecord;
   listCourtesiesByOrg(orgId: string): readonly StudioCourtesyRecord[];
   listCourtesiesByEvent(orgId: string, eventId: string): readonly StudioCourtesyRecord[];
   saveCourtesies(records: readonly StudioCourtesyRecord[]): void;
   recordOrder(order: StudioOrderRecord): StudioOrderRecord;
+  updateOrderStatus(orgId: string, orderId: string, status: StudioOrderStatus): boolean;
   listOrdersByOrg(
     orgId: string,
     filters?: {
@@ -346,6 +358,7 @@ export interface StudioEventsRoutesOptions {
   readonly authService: AuthService;
   readonly onboardingStore: OnboardingStore;
   readonly store?: StudioEventsStore | undefined;
+  readonly onEventSynced?: ((event: StudioEventRecord) => void) | undefined;
 }
 
 interface ParsedCsvCourtesyRow {
@@ -718,6 +731,8 @@ const SEED_SOLARIS_ORG_ID = "019b04a2-8c1e-7a21-b410-9f4a20260011";
 const SEED_SOLARIS_EVENT_ID = "019b04a2-8c1e-7a21-b410-9f4a20260101";
 const SEED_SOLARIS_TIER_1_ID = "019b04a2-8c1e-7a21-b410-9f4a20261101";
 const SEED_SOLARIS_TIER_2_ID = "019b04a2-8c1e-7a21-b410-9f4a20261102";
+const SEED_SOLARIS_TIER_3_ID = "019b04a2-8c1e-7a21-b410-9f4a20261103";
+const SEED_SOLARIS_TABLE_ID = "019b04a2-8c1e-7a21-b410-9f4a20261201";
 
 function buildSeedEvents(): readonly StudioEventRecord[] {
   return [
@@ -729,41 +744,71 @@ function buildSeedEvents(): readonly StudioEventRecord[] {
       city: "queretaro",
       category: "musica",
       venueName: "Vinícola El Marqués, Querétaro",
-      startsAt: "2026-12-19T18:00:00-06:00",
+      startsAt: "2026-12-19T16:00:00-06:00",
       timezone: "America/Mexico_City",
       status: "published",
       description:
-        "Sesión curada de organic house al atardecer entre viñedos con acceso QR offline Ed25519.",
+        "Sesión extendida al aire libre en Vinícola El Marqués con producción sonora Funktion-One, barra de vinos locales, zonas generales con promoción 2x1 en pares y mesas VIP con servicio dedicado.",
       allowMixedCart: true,
       tiers: [
         {
           id: SEED_SOLARIS_TIER_1_ID,
           eventId: SEED_SOLARIS_EVENT_ID,
-          name: "Fase 1 · Acceso General",
+          name: "Acceso General · Fase 1 (Early Bird)",
           kind: "general",
-          priceCents: cents(95_000),
-          capacity: 400,
-          soldCount: 286,
-          courtesiesCount: 14,
+          priceCents: cents(75_000),
+          capacity: 50,
+          soldCount: 50,
+          courtesiesCount: 0,
           autoAdvance: true,
           twoForOne: false,
-          status: "active",
+          status: "sold_out",
           sortOrder: 0,
           updatedAt: "2026-12-08T16:00:00.000Z",
         },
         {
           id: SEED_SOLARIS_TIER_2_ID,
           eventId: SEED_SOLARIS_EVENT_ID,
-          name: "Mesa VIP · 6 Personas",
+          name: "Acceso General · Fase 2",
+          kind: "general",
+          priceCents: cents(95_000),
+          capacity: 60,
+          soldCount: 36,
+          courtesiesCount: 0,
+          autoAdvance: true,
+          twoForOne: true,
+          status: "active",
+          sortOrder: 1,
+          updatedAt: "2026-12-08T16:00:00.000Z",
+        },
+        {
+          id: SEED_SOLARIS_TIER_3_ID,
+          eventId: SEED_SOLARIS_EVENT_ID,
+          name: "Acceso General · Fase 3 (Puerta)",
+          kind: "general",
+          priceCents: cents(125_000),
+          capacity: 80,
+          soldCount: 0,
+          courtesiesCount: 0,
+          autoAdvance: false,
+          twoForOne: false,
+          status: "scheduled",
+          sortOrder: 2,
+          updatedAt: "2026-12-08T16:00:00.000Z",
+        },
+        {
+          id: SEED_SOLARIS_TABLE_ID,
+          eventId: SEED_SOLARIS_EVENT_ID,
+          name: "Mesa Viñedo (6 personas)",
           kind: "table",
-          priceCents: cents(900_000),
-          capacity: 24,
-          soldCount: 18,
-          courtesiesCount: 2,
+          priceCents: cents(1_000_000),
+          capacity: 6,
+          soldCount: 2,
+          courtesiesCount: 0,
           autoAdvance: false,
           twoForOne: false,
           status: "active",
-          sortOrder: 1,
+          sortOrder: 3,
           updatedAt: "2026-12-08T16:00:00.000Z",
         },
       ],
@@ -845,6 +890,10 @@ class InMemoryStudioEventsStore implements StudioEventsStore {
     return found;
   }
 
+  getEventById(eventId: string): StudioEventRecord | null {
+    return this.eventsById.get(eventId) ?? null;
+  }
+
   getEventBySlug(slug: string): StudioEventRecord | null {
     const id = this.eventIdBySlug.get(slug.trim().toLowerCase());
     if (!id) return null;
@@ -884,8 +933,21 @@ class InMemoryStudioEventsStore implements StudioEventsStore {
   }
 
   recordOrder(order: StudioOrderRecord): StudioOrderRecord {
-    this.orders.push(order);
+    const idx = this.orders.findIndex((o) => o.id === order.id);
+    if (idx >= 0) {
+      this.orders[idx] = order;
+    } else {
+      this.orders.push(order);
+    }
     return order;
+  }
+
+  updateOrderStatus(orgId: string, orderId: string, status: StudioOrderStatus): boolean {
+    const idx = this.orders.findIndex((o) => o.id === orderId && o.organizationId === orgId);
+    if (idx < 0) return false;
+    const prev = this.orders[idx]!;
+    this.orders[idx] = { ...prev, status };
+    return true;
   }
 
   listOrdersByOrg(
@@ -1401,21 +1463,34 @@ export function createStudioEventsRoutes(options: StudioEventsRoutesOptions): Ho
       const nowIso = new Date(nowMs).toISOString();
       const eventId = generateUuidV7(nowMs);
 
-      const tiers: StudioTierRecord[] = validatedTiers.map((tier, idx) => ({
-        id: generateUuidV7(nowMs + idx + 1),
-        eventId,
-        name: tier.name,
-        kind: tier.kind,
-        priceCents: tier.priceCents,
-        capacity: tier.capacity,
-        soldCount: 0,
-        courtesiesCount: 0,
-        autoAdvance: tier.autoAdvance,
-        twoForOne: tier.twoForOne,
-        status: idx === 0 || !tier.autoAdvance ? "active" : "scheduled",
-        sortOrder: idx,
-        updatedAt: nowIso,
-      }));
+      const tiers: StudioTierRecord[] = validatedTiers.map((tier, idx) => {
+        // Si existe una fase anterior del mismo kind con autoAdvance=true, esta fase espera su turno ("scheduled")
+        let precededByAutoAdvance = false;
+        for (let prevIdx = idx - 1; prevIdx >= 0; prevIdx -= 1) {
+          const prev = validatedTiers[prevIdx]!;
+          if (prev.kind === tier.kind) {
+            precededByAutoAdvance = prev.autoAdvance;
+            break;
+          }
+        }
+        const initialStatus: StudioTierStatus =
+          idx === 0 || (!tier.autoAdvance && !precededByAutoAdvance) ? "active" : "scheduled";
+        return {
+          id: generateUuidV7(nowMs + idx + 1),
+          eventId,
+          name: tier.name,
+          kind: tier.kind,
+          priceCents: tier.priceCents,
+          capacity: tier.capacity,
+          soldCount: 0,
+          courtesiesCount: 0,
+          autoAdvance: tier.autoAdvance,
+          twoForOne: tier.twoForOne,
+          status: initialStatus,
+          sortOrder: idx,
+          updatedAt: nowIso,
+        };
+      });
 
       const saved = store.saveEvent({
         id: eventId,
@@ -1601,6 +1676,7 @@ export function createStudioEventsRoutes(options: StudioEventsRoutesOptions): Ho
         status: nextStatus,
         updatedAt: nowIso,
       });
+      options.onEventSynced?.(updated);
 
       const auditLog = recordStudioAudit({
         c,
@@ -1700,6 +1776,7 @@ export function createStudioEventsRoutes(options: StudioEventsRoutesOptions): Ho
         publishedAt: existing.publishedAt ?? nowIso,
         updatedAt: nowIso,
       });
+      options.onEventSynced?.(published);
 
       const auditLog = recordStudioAudit({
         c,
@@ -1919,6 +1996,9 @@ export function createStudioEventsRoutes(options: StudioEventsRoutesOptions): Ho
         tiers: nextTiers,
         updatedAt: nowIso,
       });
+      if (savedEvent.status === "published") {
+        options.onEventSynced?.(savedEvent);
+      }
 
       const priceChanged = updatedTier.priceCents !== existingTier.priceCents;
       const auditLog = recordStudioAudit({
@@ -2333,6 +2413,9 @@ export function createStudioEventsRoutes(options: StudioEventsRoutesOptions): Ho
 
       if (entityId && !isValidUuid(entityId)) {
         return authErrorResponse(c, 400, "VALIDATION_ERROR", "Filtro entityId inválido.", false);
+      }
+      if (actionParam && !ALLOWED_STUDIO_AUDIT_ACTIONS.has(actionParam as StudioAuditAction)) {
+        return authErrorResponse(c, 400, "VALIDATION_ERROR", "Filtro action inválido.", false);
       }
 
       let limit = 50;

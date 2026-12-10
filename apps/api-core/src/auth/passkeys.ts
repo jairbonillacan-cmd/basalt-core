@@ -26,6 +26,7 @@ import type { AuthStore } from "./store";
 import type { AuthUser, PasskeyChallengeMode, PasskeyRecord } from "./types";
 
 const PASSKEY_CHALLENGE_TTL_MS = 5 * 60 * 1000; // 5 minutos
+const BASE64URL_CREDENTIAL_ID_RE = /^[A-Za-z0-9_-]{16,512}$/;
 
 const FLAG_UP = 0x01; // User Present
 const FLAG_UV = 0x04; // User Verified
@@ -72,7 +73,7 @@ export function buildWellKnownWebAuthnOrigins(
   extraOrigins?: readonly string[],
 ): readonly string[] {
   const origins = new Set<string>(["https://eventos.now", "https://studio.eventos.now"]);
-  if (environment !== "production") {
+  if (environment === "development" || environment === "test") {
     origins.add("http://localhost:3000");
     origins.add("http://127.0.0.1:3000");
   }
@@ -508,7 +509,7 @@ export async function verifyAndStorePasskeyRegistration(input: {
   }
 
   const credentialId = input.payload.credentialId.trim();
-  if (credentialId.length < 16 || credentialId.length > 512) {
+  if (!BASE64URL_CREDENTIAL_ID_RE.test(credentialId)) {
     return {
       ok: false,
       status: 400,

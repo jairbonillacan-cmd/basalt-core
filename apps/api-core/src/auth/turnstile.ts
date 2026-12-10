@@ -7,6 +7,7 @@
  * 4. Protección anti-replay single-use por hash SHA-256 del token (nunca persiste el token crudo).
  */
 
+import type { TurnstileReplayStore } from "../middleware/turnstile";
 import { emitSafeAuditLog, sha256Base64Url } from "./crypto";
 import type { AuthStore } from "./store";
 
@@ -47,18 +48,25 @@ export interface TurnstileVerifier {
   verify(input: TurnstileVerificationRequest): Promise<TurnstileVerificationResult>;
 }
 
-const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0"]);
+
+function isLoopbackOrLocalHostname(host: string): boolean {
+  return (
+    LOCAL_HOSTNAMES.has(host) ||
+    host.startsWith("127.") ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local")
+  );
+}
 
 function parseAllowedHostnames(rawCsv: string, environment: string): Set<string> {
   const out = new Set<string>();
+  const allowLocalLoopback = environment === "development" || environment === "test";
   for (const part of rawCsv.split(",")) {
     const host = part.trim().toLowerCase();
     if (!host) continue;
-    // Regla ADR-010: en producción jamás permitir localhost / loopback
-    if (
-      environment === "production" &&
-      (LOCAL_HOSTNAMES.has(host) || host.endsWith(".localhost"))
-    ) {
+    // Regla ADR-010: fuera de development/test jamás permitir localhost / loopback / .local
+    if (!allowLocalLoopback && isLoopbackOrLocalHostname(host)) {
       continue;
     }
     out.add(host);
@@ -91,6 +99,7 @@ function parseSiteverifyJson(input: unknown): TurnstileSiteverifyPayload | null 
 
 export interface CreateTurnstileVerifierOptions {
   readonly store: AuthStore;
+  readonly replayStore?: TurnstileReplayStore | undefined;
   readonly fetchImpl?: typeof fetch | undefined;
   readonly timeoutMs?: number | undefined;
 }
@@ -129,16 +138,23 @@ export function createCloudflareTurnstileVerifier(
         return fail("empty_hostname_allowlist");
       }
 
-      // 1. Protección anti-replay single-use ANTES de aceptar el token
-      const tokenHash = await sha256Base64Url(`turnstile:${rawToken}`);
-      const firstUse = options.store.markTurnstileTokenUsedIfAbsent(
-        tokenHash,
-        nowMs,
-        TURNSTILE_REPLAY_TTL_MS,
-      );
+      // 1. Protección anti-replay single-use ANTES de aceptar el token (compartida con middleware/turnstile)
+      const tokenHash = await sha256Base64Url(`turnstile:v1:${rawToken}`);
+      const firstUse = options.replayStore
+        ? options.replayStore.consumeIfUnused(tokenHash, nowMs, TURNSTILE_REPLAY_TTL_MS)
+        : options.store.markTurnstileTokenUsedIfAbsent(tokenHash, nowMs, TURNSTILE_REPLAY_TTL_MS);
       if (!firstUse) {
         return fail("token_replayed");
       }
+
+      const failAndRelease = (reason: string): TurnstileVerificationResult => {
+        if (options.replayStore) {
+          options.replayStore.release?.(tokenHash);
+        } else {
+          options.store.releaseTurnstileToken?.(tokenHash);
+        }
+        return fail(reason);
+      };
 
       // 2. Llamada `siteverify` con timeout acotado (fail-closed)
       let response: Response;
@@ -155,35 +171,35 @@ export function createCloudflareTurnstileVerifier(
           signal: AbortSignal.timeout(timeoutMs),
         });
       } catch {
-        return fail("siteverify_network_or_timeout");
+        return failAndRelease("siteverify_network_or_timeout");
       }
 
-      if (!response.ok) {
-        return fail("siteverify_http_error");
+      if (response.status !== 200) {
+        return failAndRelease("siteverify_http_error");
       }
 
       let parsedJson: unknown;
       try {
         parsedJson = await response.json();
       } catch {
-        return fail("siteverify_invalid_json");
+        return failAndRelease("siteverify_invalid_json");
       }
 
       const payload = parseSiteverifyJson(parsedJson);
       if (!payload) {
-        return fail("siteverify_malformed_payload");
+        return failAndRelease("siteverify_malformed_payload");
       }
 
       // 3. Los 3 invariantes obligatorios (ADR-010)
       if (payload.success !== true) {
-        return fail("siteverify_rejected");
+        return failAndRelease("siteverify_rejected");
       }
       if (payload.action !== input.expectedAction) {
-        return fail("action_mismatch");
+        return failAndRelease("action_mismatch");
       }
       const hostname = payload.hostname?.trim().toLowerCase();
       if (!hostname || !allowedHosts.has(hostname)) {
-        return fail("hostname_not_allowed");
+        return failAndRelease("hostname_not_allowed");
       }
 
       return { ok: true, hostname, action: payload.action };

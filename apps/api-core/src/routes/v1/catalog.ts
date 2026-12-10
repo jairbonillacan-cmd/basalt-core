@@ -4,7 +4,13 @@
  * Todo monto monetario viaja en enteros `priceCents` (MXN centavos), jamás en float.
  */
 
+import { generateUuidV7 } from "@eventos/ticketing-domain";
 import { Hono, type Context } from "hono";
+import type { ContentfulStatusCode } from "hono/utils/http-status";
+import { timingSafeEqualString } from "../../auth/crypto";
+import type { AuthService } from "../../auth/service";
+import { validateCsrfOrigin } from "../../auth/session";
+import { readOptionalEnvValue } from "../../auth/types";
 
 const CANONICAL_CITIES = [
   { slug: "cdmx", label: "CDMX", fullName: "Ciudad de México", stateLabel: "CDMX" },
@@ -14,6 +20,10 @@ const CANONICAL_CITIES = [
   { slug: "guadalajara", label: "Guadalajara", fullName: "Guadalajara", stateLabel: "JAL" },
   { slug: "oaxaca", label: "Oaxaca", fullName: "Oaxaca", stateLabel: "OAX" },
   { slug: "cancun", label: "Cancún", fullName: "Cancún", stateLabel: "Q. ROO" },
+  { slug: "tulum", label: "Tulum", fullName: "Tulum", stateLabel: "Q. ROO" },
+  { slug: "merida", label: "Mérida", fullName: "Mérida", stateLabel: "YUC" },
+  { slug: "playa-del-carmen", label: "Playa del Carmen", fullName: "Playa del Carmen", stateLabel: "Q. ROO" },
+  { slug: "tijuana", label: "Tijuana", fullName: "Tijuana", stateLabel: "BC" },
 ] as const;
 
 const CANONICAL_CATEGORIES = [
@@ -22,6 +32,8 @@ const CANONICAL_CATEGORIES = [
   { slug: "comedia", label: "Comedia" },
   { slug: "experiencias", label: "Experiencias" },
   { slug: "networking", label: "Networking" },
+  { slug: "teatro", label: "Teatro" },
+  { slug: "congresos", label: "Congresos" },
 ] as const;
 
 const CANONICAL_WINDOWS = [
@@ -43,7 +55,7 @@ interface CatalogTierDto {
   readonly note: string;
 }
 
-interface CatalogEventDto {
+export interface CatalogEventDto {
   readonly id: string;
   readonly slug: string;
   readonly title: string;
@@ -739,6 +751,35 @@ const citySlugSet = new Set<string>(CANONICAL_CITIES.map((c) => c.slug));
 const categorySlugSet = new Set<string>(CANONICAL_CATEGORIES.map((c) => c.slug));
 const windowSlugSet = new Set<string>(CANONICAL_WINDOWS.map((w) => w.slug));
 
+const dynamicCatalogEvents = new Map<string, CatalogEventDto>();
+const cancelledCatalogEventIds = new Set<string>();
+
+export function upsertCatalogEvent(event: CatalogEventDto): void {
+  cancelledCatalogEventIds.delete(event.id);
+  dynamicCatalogEvents.set(event.id, event);
+}
+
+export function removeCatalogEvent(eventId: string): void {
+  dynamicCatalogEvents.delete(eventId);
+  cancelledCatalogEventIds.add(eventId);
+}
+
+function getLiveCatalogEvents(): readonly CatalogEventDto[] {
+  const out: CatalogEventDto[] = [];
+  for (const seed of SEED_CATALOG_EVENTS) {
+    if (cancelledCatalogEventIds.has(seed.id)) continue;
+    const override = dynamicCatalogEvents.get(seed.id);
+    out.push(override ?? seed);
+  }
+  for (const [id, ev] of dynamicCatalogEvents.entries()) {
+    if (cancelledCatalogEventIds.has(id)) continue;
+    if (!SEED_CATALOG_EVENTS.some((s) => s.id === id)) {
+      out.push(ev);
+    }
+  }
+  return out;
+}
+
 const CACHE_TAG_RE = /^(feed|static|sitemap|(city|cat|org|event):[a-z0-9-]+)$/;
 
 function parsePurgeTags(input: unknown): readonly string[] | null {
@@ -820,9 +861,10 @@ export function queryCatalog(params: {
   window?: string | undefined;
   includePast?: boolean;
 }): CatalogResponseDto {
-  const activeAll = SEED_CATALOG_EVENTS.filter((e) => e.status !== "past");
+  const liveEvents = getLiveCatalogEvents();
+  const activeAll = liveEvents.filter((e) => e.status !== "past");
   const pastEvents = params.includePast
-    ? SEED_CATALOG_EVENTS.filter((e) => e.status === "past")
+    ? liveEvents.filter((e) => e.status === "past")
     : [];
 
   const events = activeAll.filter((ev) => {
@@ -905,7 +947,7 @@ export function queryCatalog(params: {
 
 /** Genera manifiesto de sitemaps particionados únicamente con rutas >= 1 evento activo (ADR-008 §3.2) */
 export function buildTaxonomyManifest(): TaxonomyManifestDto {
-  const activeAll = SEED_CATALOG_EVENTS.filter((e) => e.status !== "past");
+  const activeAll = getLiveCatalogEvents().filter((e) => e.status !== "past");
   const lastmod = "2026-12-09";
   const taxonomyPaths: Array<{ path: string; eventCount: number; lastmod: string }> = [];
 
@@ -1012,21 +1054,46 @@ type CatalogAppEnv = {
   };
 };
 
-function catalogError(c: Context<CatalogAppEnv>, message: string): Response {
+interface CatalogRoutesOptions {
+  readonly authService?: AuthService | undefined;
+  readonly purgeSecretOverride?: string | undefined;
+  readonly resolveOrgSlug?: ((orgId: string) => string | null) | undefined;
+}
+
+function catalogError(
+  c: Context<CatalogAppEnv>,
+  message: string,
+  status: ContentfulStatusCode = 400,
+  code = "VALIDATION_ERROR",
+): Response {
+  const requestId = c.get("requestId") || generateUuidV7();
+  c.header("X-Request-Id", requestId);
+  c.header("Cache-Control", "private, no-store");
   return c.json(
     {
       error: {
-        code: "VALIDATION_ERROR",
+        code,
         message,
         retryable: false,
-        request_id: c.get("requestId"),
+        request_id: requestId,
       },
     },
-    400,
+    status,
   );
 }
 
-export function createCatalogRoutes(): Hono<CatalogAppEnv> {
+function extractPurgeSecretCandidate(c: Context<CatalogAppEnv>): string | null {
+  const headerSecret = c.req.header("X-Internal-Purge-Secret")?.trim();
+  if (headerSecret && headerSecret.length > 0) return headerSecret;
+  const authHeader = c.req.header("Authorization")?.trim();
+  if (authHeader && /^Bearer\s+/i.test(authHeader)) {
+    const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+    if (token.length > 0) return token;
+  }
+  return null;
+}
+
+export function createCatalogRoutes(options: CatalogRoutesOptions = {}): Hono<CatalogAppEnv> {
   const router = new Hono<CatalogAppEnv>();
 
   router.get("/", async (c) => {
@@ -1121,6 +1188,85 @@ export function createCatalogRoutes(): Hono<CatalogAppEnv> {
   });
 
   router.post("/cache/purge", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+
+    // Autenticación obligatoria fail-closed: secreto interno (`CACHE_PURGE_SECRET`) O sesión owner/admin con CSRF Origin
+    const configuredSecret =
+      options.purgeSecretOverride ?? readOptionalEnvValue(c.env, "CACHE_PURGE_SECRET");
+    const providedSecret = extractPurgeSecretCandidate(c);
+
+    let authMode: "none" | "internal_secret" | "user_session" = "none";
+    let sawInvalidCredentials = false;
+    const allowedOrgSlugs = new Set<string>();
+
+    if (providedSecret !== null) {
+      if (configuredSecret && configuredSecret.length >= 16) {
+        if (await timingSafeEqualString(providedSecret, configuredSecret)) {
+          authMode = "internal_secret";
+        }
+      }
+      if (authMode !== "internal_secret") {
+        sawInvalidCredentials = true;
+      }
+    }
+
+    if (authMode === "none" && !sawInvalidCredentials && options.authService) {
+      const cfg = options.authService.resolveConfig(c.env);
+      const auth = await options.authService.authenticateRequest(c.req.raw, c.env);
+      if (auth.authenticated) {
+        const csrf = validateCsrfOrigin(c.req.raw, cfg.environment, cfg.extraAllowedOrigins);
+        if (!csrf.ok) {
+          return catalogError(
+            c,
+            "Origen no autorizado para purgar caché de catálogo.",
+            403,
+            "CSRF_ORIGIN_FORBIDDEN",
+          );
+        }
+        const memberships = options.authService.store.listMembershipsByUser(auth.user.id);
+        const privilegedMemberships = memberships.filter(
+          (m) => m.role === "owner" || m.role === "admin",
+        );
+        if (
+          privilegedMemberships.length > 0 &&
+          auth.user.emailVerified &&
+          !auth.user.isShadowGuest
+        ) {
+          const liveEvents = getLiveCatalogEvents();
+          for (const membership of privilegedMemberships) {
+            const resolvedSlug =
+              options.resolveOrgSlug?.(membership.organizationId) ??
+              liveEvents.find((ev) => ev.organizer.id === membership.organizationId)?.organizer
+                .slug ??
+              null;
+            if (resolvedSlug) {
+              allowedOrgSlugs.add(resolvedSlug.toLowerCase());
+            }
+          }
+          authMode = "user_session";
+        } else {
+          sawInvalidCredentials = true;
+        }
+      }
+    }
+
+    if (authMode === "none") {
+      if (sawInvalidCredentials) {
+        return catalogError(
+          c,
+          "No tienes permiso para purgar etiquetas de caché del catálogo.",
+          403,
+          "RBAC_FORBIDDEN",
+        );
+      }
+      return catalogError(
+        c,
+        "Se requiere autenticación autorizada para purgar la caché del catálogo.",
+        401,
+        "AUTH_REQUIRED",
+      );
+    }
+
     let body: unknown;
     try {
       body = await c.req.json();
@@ -1131,6 +1277,24 @@ export function createCatalogRoutes(): Hono<CatalogAppEnv> {
     const tags = parsePurgeTags(body);
     if (!tags) {
       return catalogError(c, "Etiquetas Cache-Tag inválidas.");
+    }
+
+    // Aislamiento estricto por tenant: sesiones de usuario (owner/admin) SOLO pueden purgar
+    // etiquetas `org:<slug>` de organizaciones que administran; jamás tags globales ni de otros tenants.
+    if (authMode === "user_session") {
+      const hasUnauthorizedTag = tags.some((tag) => {
+        if (!tag.startsWith("org:")) return true;
+        const targetSlug = tag.slice("org:".length).toLowerCase();
+        return targetSlug.length === 0 || !allowedOrgSlugs.has(targetSlug);
+      });
+      if (hasUnauthorizedTag) {
+        return catalogError(
+          c,
+          "Solo puedes purgar etiquetas org:<slug> de organizaciones donde eres owner o admin.",
+          403,
+          "RBAC_FORBIDDEN",
+        );
+      }
     }
 
     const result = await purgeCatalogCacheTags(tags);

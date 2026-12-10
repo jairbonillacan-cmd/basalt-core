@@ -59,6 +59,12 @@ import {
 } from "../../auth/crypto";
 import { isValidEmail, parseStrictJsonObject, readOptionalEnvValue } from "../../auth/types";
 import {
+  InMemoryTurnstileReplayStore,
+  verifyTurnstileAssertion,
+  type TurnstileFetchLike,
+  type TurnstileReplayStore,
+} from "../../middleware/turnstile";
+import {
   assertOrgCanPublishEvent,
   type OnboardingOrganizationRecord,
   type OnboardingStore,
@@ -72,6 +78,8 @@ const STRIPE_CUSTOMER_ID_RE = /^cus_[A-Za-z0-9_]{6,64}$/;
 const RP_CODE_RE = /^[a-z0-9_-]{3,40}$/i;
 const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1_000;
 const MAX_IDEMPOTENCY_ENTRIES = 10_000;
+const MAX_STORED_HOLDS = 20_000;
+const MAX_STORED_ORDERS = 50_000;
 const MAX_WEBHOOK_EVENTS = 50_000;
 const DEFAULT_SPEI_EXPIRATION_SECONDS = 900;
 
@@ -126,6 +134,7 @@ interface CheckoutHoldRecord {
   readonly feeBearer: FeeBearer;
   readonly splitBuyerBps?: number | undefined;
   readonly discountCents: Cents;
+  readonly rpCode?: string | null | undefined;
   readonly items: readonly CheckoutHoldItem[];
   convertedOrderId?: string | undefined;
 }
@@ -144,6 +153,7 @@ interface RegisterCheckoutHoldInput {
   readonly feeBearer?: FeeBearer | undefined;
   readonly splitBuyerBps?: number | undefined;
   readonly discountCents?: Cents | undefined;
+  readonly rpCode?: string | null | undefined;
   readonly items: readonly CheckoutHoldItem[];
 }
 
@@ -207,6 +217,7 @@ export interface CheckoutOrderRecord {
 export interface OrderPaidEvent {
   readonly orderId: string;
   readonly orderCode: string;
+  readonly holdId?: string | undefined;
   readonly eventId: string;
   readonly organizationId: string;
   readonly gateway: CheckoutOrderGateway;
@@ -214,6 +225,9 @@ export interface OrderPaidEvent {
   readonly buyerTotalCents: Cents;
   readonly applicationFeeCents: Cents;
   readonly organizerNetCents: Cents;
+  readonly rpCode?: string | null | undefined;
+  readonly buyerEmail?: string | undefined;
+  readonly buyerName?: string | undefined;
   readonly paidAt: string;
 }
 
@@ -228,8 +242,19 @@ export interface OrderDisputedEvent {
   readonly disputedAt: string;
 }
 
-export type OnOrderPaidCallback = (event: OrderPaidEvent) => void | Promise<void>;
-export type OnOrderDisputedCallback = (event: OrderDisputedEvent) => void | Promise<void>;
+export interface OrderRefundedEvent {
+  readonly orderId: string;
+  readonly orderCode: string;
+  readonly eventId: string;
+  readonly organizationId: string;
+  readonly provider: WebhookProviderName;
+  readonly externalEventId: string;
+  readonly refundedAt: string;
+}
+
+export type OnOrderPaidCallback = (event: OrderPaidEvent, env?: Env) => void | Promise<void>;
+export type OnOrderDisputedCallback = (event: OrderDisputedEvent, env?: Env) => void | Promise<void>;
+export type OnOrderRefundedCallback = (event: OrderRefundedEvent, env?: Env) => void | Promise<void>;
 
 export interface StoredWebhookEventRecord {
   readonly id: string;
@@ -310,6 +335,12 @@ export interface CheckoutStore {
     previousStatus: "pending_payment" | "pending_spei",
     updatedAt: string,
   ): void;
+  revertTerminalTransitionOnCallbackError(
+    orderId: string,
+    previousStatus: CheckoutOrderStatus,
+    updatedAt: string,
+  ): void;
+  revertFreeOrderOnCallbackError(orderId: string, holdId: string): void;
 
   beginWebhookProcessing(
     provider: WebhookProviderName,
@@ -374,6 +405,13 @@ export interface CreateCheckoutRoutesOptions {
   readonly mpFetchImpl?: MercadoPagoFetchLike | undefined;
   readonly mpNotificationUrl?: string | undefined;
   readonly onOrderPaid?: OnOrderPaidCallback | undefined;
+  readonly enforceTurnstile?: boolean | undefined;
+  readonly turnstileReplayStore?: TurnstileReplayStore | undefined;
+  readonly turnstileFetchImpl?: TurnstileFetchLike | undefined;
+  readonly turnstileSecretOverride?: string | undefined;
+  readonly turnstileAllowedHostnamesOverride?: string | undefined;
+  readonly turnstileEnvironmentOverride?: string | undefined;
+  readonly turnstileTimeoutMs?: number | undefined;
   readonly timeoutMs?: number | undefined;
   readonly now?: (() => number) | undefined;
 }
@@ -417,6 +455,7 @@ const ALLOWED_CHECKOUT_SESSION_KEYS = new Set<string>([
   "speiExpirationSeconds",
   "mpMode",
   "stripeCustomerId",
+  "turnstileToken",
 ]);
 
 const ALLOWED_PAYMENT_METHODS = new Set<CheckoutPaymentMethod>([
@@ -645,8 +684,22 @@ class InMemoryCheckoutStore implements CheckoutStore {
       feeBearer: input.feeBearer ?? "buyer",
       ...(input.splitBuyerBps !== undefined ? { splitBuyerBps: input.splitBuyerBps } : {}),
       discountCents: input.discountCents ?? ZERO_CENTS,
+      ...(input.rpCode !== undefined ? { rpCode: input.rpCode } : {}),
       items: input.items,
     };
+    if (this.holds.size >= MAX_STORED_HOLDS) {
+      const nowMs = Date.now();
+      for (const [k, existing] of this.holds.entries()) {
+        if (existing.status !== "active" || existing.expiresAtMs <= nowMs) {
+          this.holds.delete(k);
+        }
+      }
+      while (this.holds.size >= MAX_STORED_HOLDS) {
+        const oldest = this.holds.keys().next().value;
+        if (oldest === undefined) break;
+        this.holds.delete(oldest);
+      }
+    }
     this.holds.set(record.holdId, record);
     return record;
   }
@@ -697,6 +750,15 @@ class InMemoryCheckoutStore implements CheckoutStore {
   }
 
   createOrder(order: CheckoutOrderRecord): CheckoutOrderRecord {
+    if (this.orders.size >= MAX_STORED_ORDERS) {
+      const oldest = this.orders.entries().next().value;
+      if (oldest) {
+        this.orders.delete(oldest[0]);
+        if (oldest[1].gatewayIntentId) {
+          this.orderIdByGatewayIntent.delete(oldest[1].gatewayIntentId);
+        }
+      }
+    }
     this.orders.set(order.id, order);
     if (order.gatewayIntentId) {
       this.orderIdByGatewayIntent.set(order.gatewayIntentId, order.id);
@@ -755,6 +817,30 @@ class InMemoryCheckoutStore implements CheckoutStore {
     order.paidAt = null;
     order.externalPaymentTxId = null;
     order.updatedAt = updatedAt;
+  }
+
+  revertTerminalTransitionOnCallbackError(
+    orderId: string,
+    previousStatus: CheckoutOrderStatus,
+    updatedAt: string,
+  ): void {
+    const order = this.orders.get(orderId);
+    if (!order) return;
+    order.status = previousStatus;
+    order.updatedAt = updatedAt;
+  }
+
+  revertFreeOrderOnCallbackError(orderId: string, holdId: string): void {
+    const existingOrder = this.orders.get(orderId);
+    if (existingOrder?.gatewayIntentId) {
+      this.orderIdByGatewayIntent.delete(existingOrder.gatewayIntentId);
+    }
+    this.orders.delete(orderId);
+    const hold = this.holds.get(holdId);
+    if (hold && hold.convertedOrderId === orderId) {
+      hold.status = "active";
+      hold.convertedOrderId = undefined;
+    }
   }
 
   beginWebhookProcessing(
@@ -988,6 +1074,7 @@ export function createCheckoutRoutes(
   const store = options.store ?? createCheckoutStore();
   const onboardingStore = options.onboardingStore;
   const nowFn = options.now ?? (() => Date.now());
+  const turnstileReplayStore = options.turnstileReplayStore ?? new InMemoryTurnstileReplayStore();
 
   const idempotencyStore = new Map<string, CheckoutIdempotencyRecord>();
   const inFlightIdempotency = new Map<string, InFlightCheckoutEntry>();
@@ -1068,6 +1155,52 @@ export function createCheckoutRoutes(
       return checkoutErrorResponse(c, 400, "VALIDATION_ERROR", "Cuerpo JSON malformado.", false);
     }
 
+    // 1.3b Verificación Turnstile fail-closed (`checkout_submit`) en producción/staging o si está habilitado
+    const environment =
+      options.turnstileEnvironmentOverride ??
+      readOptionalEnvValue(c.env, "ENVIRONMENT") ??
+      "production";
+    const isLocalDev = environment === "development" || environment === "test";
+    const turnstileSecret =
+      options.turnstileSecretOverride ?? readOptionalEnvValue(c.env, "TURNSTILE_SECRET");
+    const shouldVerifyTurnstile =
+      options.enforceTurnstile === true ||
+      !isLocalDev ||
+      turnstileSecret !== undefined;
+
+    if (shouldVerifyTurnstile) {
+      const headerTurnstile = c.req.header("X-Turnstile-Token");
+      const bodyTurnstile =
+        rawBody && typeof rawBody === "object" && !Array.isArray(rawBody)
+          ? Reflect.get(rawBody, "turnstileToken")
+          : undefined;
+      const turnstileToken =
+        headerTurnstile ?? (typeof bodyTurnstile === "string" ? bodyTurnstile : undefined);
+      const allowedHostnamesRaw =
+        options.turnstileAllowedHostnamesOverride ??
+        readOptionalEnvValue(c.env, "TURNSTILE_ALLOWED_HOSTNAMES");
+      const turnstileRes = await verifyTurnstileAssertion({
+        token: turnstileToken,
+        expectedAction: "checkout_submit",
+        secret: turnstileSecret,
+        allowedHostnamesRaw,
+        environment,
+        remoteIp: c.req.header("CF-Connecting-IP") ?? undefined,
+        requestId,
+        replayStore: turnstileReplayStore,
+        fetchImpl: options.turnstileFetchImpl,
+        timeoutMs: options.turnstileTimeoutMs,
+        nowMs,
+      });
+      if (!turnstileRes.ok) {
+        const message =
+          turnstileRes.code === "TURNSTILE_TOKEN_REPLAYED"
+            ? "El token de verificación anti-bot ya fue utilizado. Completa un nuevo reto."
+            : "La verificación anti-bot falló o expiró. Intenta nuevamente.";
+        return checkoutErrorResponse(c, 403, turnstileRes.code, message, true);
+      }
+    }
+
     const parsed = parseCheckoutSessionRequest(rawBody);
     if (!parsed.success) {
       return checkoutErrorResponse(
@@ -1102,6 +1235,7 @@ export function createCheckoutRoutes(
           marketingOptIn: reqData.marketingOptIn ?? false,
           speiExpirationSeconds: reqData.speiExpirationSeconds ?? null,
           mpMode: reqData.mpMode ?? null,
+          stripeCustomerId: reqData.stripeCustomerId ?? null,
         }),
       ),
     ]);
@@ -1399,6 +1533,7 @@ export function createCheckoutRoutes(
       const orderId = generateUuidV7(nowMs);
       const orderAccessToken = randomBase64Url(32);
       const orderAccessTokenHash = await sha256Bytes(`order-token:v1:${orderAccessToken}`);
+      const effectiveRpCode = sanitizedRpCode ?? hold.rpCode ?? null;
 
       // 1.11 Flujo de orden gratuita (`buyerTotalCents === 0`): confirmar sin cobrar a pasarela
       if (!isPaidOrder) {
@@ -1413,7 +1548,7 @@ export function createCheckoutRoutes(
           buyerName: reqData.buyerName,
           buyerPhoneE164: reqData.buyerPhoneE164 ?? null,
           marketingOptIn: reqData.marketingOptIn ?? false,
-          rpCode: sanitizedRpCode,
+          rpCode: effectiveRpCode,
           sessionIdHash,
           orderAccessTokenHash,
           status: "paid",
@@ -1436,18 +1571,27 @@ export function createCheckoutRoutes(
         store.markHoldStatus(hold.holdId, "converted", orderId);
 
         if (options.onOrderPaid) {
-          await options.onOrderPaid({
-            orderId: freeOrder.id,
-            orderCode: freeOrder.orderCode,
-            eventId: freeOrder.eventId,
-            organizationId: freeOrder.organizationId,
-            gateway: "free",
-            externalTxId: `free:${orderId}`,
-            buyerTotalCents: ZERO_CENTS,
-            applicationFeeCents: ZERO_CENTS,
-            organizerNetCents: ZERO_CENTS,
-            paidAt: nowIso,
-          });
+          try {
+            await options.onOrderPaid({
+              orderId: freeOrder.id,
+              orderCode: freeOrder.orderCode,
+              holdId: freeOrder.holdId,
+              eventId: freeOrder.eventId,
+              organizationId: freeOrder.organizationId,
+              gateway: "free",
+              externalTxId: `free:${orderId}`,
+              buyerTotalCents: ZERO_CENTS,
+              applicationFeeCents: ZERO_CENTS,
+              organizerNetCents: ZERO_CENTS,
+              rpCode: freeOrder.rpCode,
+              buyerEmail: freeOrder.buyerEmail,
+              buyerName: freeOrder.buyerName,
+              paidAt: nowIso,
+            }, c.env);
+          } catch (cbErr) {
+            store.revertFreeOrderOnCallbackError(freeOrder.id, hold.holdId);
+            throw cbErr;
+          }
         }
 
         const responseBody: CheckoutSessionResponseDto = {
@@ -1586,7 +1730,7 @@ export function createCheckoutRoutes(
           buyerName: reqData.buyerName,
           buyerPhoneE164: reqData.buyerPhoneE164 ?? null,
           marketingOptIn: reqData.marketingOptIn ?? false,
-          rpCode: sanitizedRpCode,
+          rpCode: effectiveRpCode,
           sessionIdHash,
           orderAccessTokenHash,
           status: orderStatus,
@@ -1740,7 +1884,7 @@ export function createCheckoutRoutes(
           buyerName: reqData.buyerName,
           buyerPhoneE164: reqData.buyerPhoneE164 ?? null,
           marketingOptIn: reqData.marketingOptIn ?? false,
-          rpCode: sanitizedRpCode,
+          rpCode: effectiveRpCode,
           sessionIdHash,
           orderAccessTokenHash,
           status: "pending_payment",

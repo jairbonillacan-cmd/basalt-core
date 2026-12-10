@@ -23,6 +23,7 @@ import type {
   CheckoutStore,
   OnOrderDisputedCallback,
   OnOrderPaidCallback,
+  OnOrderRefundedCallback,
   StoredWebhookEventRecord,
   WebhookInFlightResult,
 } from "../v1/checkout";
@@ -35,6 +36,7 @@ export interface StripeWebhookHandlerOptions {
   readonly stripeWebhookSecretOverride?: string | readonly string[] | undefined;
   readonly onOrderPaid?: OnOrderPaidCallback | undefined;
   readonly onOrderDisputed?: OnOrderDisputedCallback | undefined;
+  readonly onOrderRefunded?: OnOrderRefundedCallback | undefined;
   readonly toleranceSeconds?: number | undefined;
   readonly now?: (() => number) | undefined;
 }
@@ -51,6 +53,24 @@ function readStringField(obj: Record<string, unknown>, key: string): string | un
 function readSafeNonNegIntField(obj: Record<string, unknown>, key: string): number | undefined {
   const val: unknown = Reflect.get(obj, key);
   return typeof val === "number" && Number.isSafeInteger(val) && val >= 0 ? val : undefined;
+}
+
+type ParsedApplicationFeeField =
+  | { readonly kind: "absent" }
+  | { readonly kind: "null" }
+  | { readonly kind: "valid"; readonly value: number }
+  | { readonly kind: "invalid" };
+
+function parseApplicationFeeField(obj: Record<string, unknown>): ParsedApplicationFeeField {
+  if (!Object.prototype.hasOwnProperty.call(obj, "application_fee_amount")) {
+    return { kind: "absent" };
+  }
+  const val: unknown = Reflect.get(obj, "application_fee_amount");
+  if (val === null) return { kind: "null" };
+  if (typeof val === "number" && Number.isSafeInteger(val) && val >= 0) {
+    return { kind: "valid", value: val };
+  }
+  return { kind: "invalid" };
 }
 
 function readMetadataOrderId(obj: Record<string, unknown>): string | undefined {
@@ -312,7 +332,7 @@ export function createStripeWebhookHandler(options: StripeWebhookHandlerOptions)
         const metadataOrderId = readMetadataOrderId(dataObject);
         const amountReceived = readSafeNonNegIntField(dataObject, "amount_received");
         const currency = readStringField(dataObject, "currency");
-        const reportedAppFee = readSafeNonNegIntField(dataObject, "application_fee_amount");
+        const appFeeField = parseApplicationFeeField(dataObject);
 
         const lookup = resolveOrderSafely(options.store, piId, metadataOrderId);
         if (!lookup.ok) {
@@ -375,13 +395,18 @@ export function createStripeWebhookHandler(options: StripeWebhookHandlerOptions)
         }
 
         // Prevención estricta de cross-gateway spoofing, amount-tampering, cambio de moneda o fee
+        // Fail-closed: `application_fee_amount: null`, inválido u omitido con `applicationFeeCents > 0n` -> 422
         const gatewayMatches = order.gateway === "stripe_connect";
         const amountMatches =
           amountReceived !== undefined && BigInt(amountReceived) === order.buyerTotalCents;
         const currencyMatches =
           currency !== undefined && currency.toLowerCase() === order.currency.toLowerCase();
         const feeMatches =
-          reportedAppFee === undefined || BigInt(reportedAppFee) === order.applicationFeeCents;
+          appFeeField.kind === "valid"
+            ? BigInt(appFeeField.value) === order.applicationFeeCents
+            : appFeeField.kind === "invalid"
+              ? false
+              : order.applicationFeeCents === 0n;
 
         if (!gatewayMatches || !amountMatches || !currencyMatches || !feeMatches) {
           emitStripeWebhookLog({
@@ -434,6 +459,7 @@ export function createStripeWebhookHandler(options: StripeWebhookHandlerOptions)
               await options.onOrderPaid({
                 orderId: order.id,
                 orderCode: order.orderCode,
+                holdId: order.holdId,
                 eventId: order.eventId,
                 organizationId: order.organizationId,
                 gateway: order.gateway,
@@ -441,8 +467,11 @@ export function createStripeWebhookHandler(options: StripeWebhookHandlerOptions)
                 buyerTotalCents: order.buyerTotalCents,
                 applicationFeeCents: order.applicationFeeCents,
                 organizerNetCents: order.organizerNetCents,
+                rpCode: order.rpCode,
+                buyerEmail: order.buyerEmail,
+                buyerName: order.buyerName,
                 paidAt: nowIso,
-              });
+              }, c.env);
             } catch (cbErr) {
               if (
                 transition.previousStatus === "pending_payment" ||
@@ -578,16 +607,25 @@ export function createStripeWebhookHandler(options: StripeWebhookHandlerOptions)
             updatedAt: nowIso,
           });
           if (transition?.transitioned && options.onOrderDisputed) {
-            await options.onOrderDisputed({
-              orderId: order.id,
-              orderCode: order.orderCode,
-              eventId: order.eventId,
-              organizationId: order.organizationId,
-              provider: "stripe",
-              externalEventId,
-              reason,
-              disputedAt: nowIso,
-            });
+            try {
+              await options.onOrderDisputed({
+                orderId: order.id,
+                orderCode: order.orderCode,
+                eventId: order.eventId,
+                organizationId: order.organizationId,
+                provider: "stripe",
+                externalEventId,
+                reason,
+                disputedAt: nowIso,
+              }, c.env);
+            } catch (cbErr) {
+              options.store.revertTerminalTransitionOnCallbackError(
+                order.id,
+                transition.previousStatus,
+                nowIso,
+              );
+              throw cbErr;
+            }
           }
           emitStripeWebhookLog({
             event: "webhook.order.disputed",
@@ -639,17 +677,64 @@ export function createStripeWebhookHandler(options: StripeWebhookHandlerOptions)
         const lookup = resolveOrderSafely(options.store, piId, metadataOrderId);
         const order = lookup.ok ? lookup.order : null;
 
+        const refundedFlag: unknown = Reflect.get(dataObject, "refunded");
+        const chargeAmount = readSafeNonNegIntField(dataObject, "amount");
+        const amountRefunded = readSafeNonNegIntField(dataObject, "amount_refunded");
+        const isFullRefund =
+          refundedFlag === true ||
+          (refundedFlag === undefined &&
+            chargeAmount !== undefined &&
+            amountRefunded !== undefined &&
+            amountRefunded >= chargeAmount &&
+            amountRefunded > 0) ||
+          (refundedFlag === undefined && chargeAmount === undefined && amountRefunded === undefined);
+
         if (order && order.gateway === "stripe_connect") {
-          options.store.transitionOrderStatus(order.id, "refunded", { updatedAt: nowIso });
-          emitStripeWebhookLog({
-            event: "webhook.order.refunded",
-            outcome: "allow",
-            externalEventId,
-            eventType,
-            orderId: order.id,
-            requestId,
-            timestamp: nowIso,
-          });
+          if (!isFullRefund) {
+            emitStripeWebhookLog({
+              event: "webhook.order.partial_refund_recorded",
+              outcome: "allow",
+              externalEventId,
+              eventType,
+              orderId: order.id,
+              reason: "partial_refund_no_full_revocation",
+              requestId,
+              timestamp: nowIso,
+            });
+          } else {
+            const transition = options.store.transitionOrderStatus(order.id, "refunded", {
+              updatedAt: nowIso,
+            });
+            if (transition?.transitioned && options.onOrderRefunded) {
+              try {
+                await options.onOrderRefunded({
+                  orderId: order.id,
+                  orderCode: order.orderCode,
+                  eventId: order.eventId,
+                  organizationId: order.organizationId,
+                  provider: "stripe",
+                  externalEventId,
+                  refundedAt: nowIso,
+                }, c.env);
+              } catch (cbErr) {
+                options.store.revertTerminalTransitionOnCallbackError(
+                  order.id,
+                  transition.previousStatus,
+                  nowIso,
+                );
+                throw cbErr;
+              }
+            }
+            emitStripeWebhookLog({
+              event: "webhook.order.refunded",
+              outcome: "allow",
+              externalEventId,
+              eventType,
+              orderId: order.id,
+              requestId,
+              timestamp: nowIso,
+            });
+          }
         }
 
         recordToPersist = {

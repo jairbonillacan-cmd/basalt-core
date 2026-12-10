@@ -12,6 +12,7 @@ import {
   type CheckoutStore,
   type OnOrderDisputedCallback,
   type OnOrderPaidCallback,
+  type OnOrderRefundedCallback,
 } from "../v1/checkout";
 import {
   createMercadoPagoWebhookHandler,
@@ -26,6 +27,7 @@ export interface CreateWebhookRoutesOptions {
   readonly fetchMercadoPagoPayment?: FetchMercadoPagoPaymentFn | undefined;
   readonly onOrderPaid?: OnOrderPaidCallback | undefined;
   readonly onOrderDisputed?: OnOrderDisputedCallback | undefined;
+  readonly onOrderRefunded?: OnOrderRefundedCallback | undefined;
   readonly toleranceSeconds?: number | undefined;
   readonly now?: (() => number) | undefined;
 }
@@ -43,6 +45,7 @@ export function createWebhookRoutes(
       stripeWebhookSecretOverride: options.stripeWebhookSecretOverride,
       onOrderPaid: options.onOrderPaid,
       onOrderDisputed: options.onOrderDisputed,
+      onOrderRefunded: options.onOrderRefunded,
       toleranceSeconds: options.toleranceSeconds,
       now: options.now,
     }),
@@ -56,6 +59,7 @@ export function createWebhookRoutes(
       fetchMercadoPagoPayment: options.fetchMercadoPagoPayment,
       onOrderPaid: options.onOrderPaid,
       onOrderDisputed: options.onOrderDisputed,
+      onOrderRefunded: options.onOrderRefunded,
       toleranceSeconds: options.toleranceSeconds,
       now: options.now,
     }),

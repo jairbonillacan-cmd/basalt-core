@@ -614,6 +614,7 @@ describe("apps/api-core/src/routes/webhooks - @rf05-checkout Stripe & Mercado Pa
           object: {
             id: "pi_idem_burst_01",
             amount_received: toSafeNumber(stripeOrder.buyerTotalCents),
+            application_fee_amount: toSafeNumber(stripeOrder.applicationFeeCents),
             currency: "mxn",
             metadata: { order_id: stripeOrder.id },
           },
@@ -890,6 +891,7 @@ describe("apps/api-core/src/routes/webhooks - @rf05-checkout Stripe & Mercado Pa
           object: {
             id: "pi_tamper_01",
             amount_received: toSafeNumber(stripeOrder.buyerTotalCents),
+            application_fee_amount: toSafeNumber(stripeOrder.applicationFeeCents),
             currency: "mxn",
             metadata: { order_id: stripeOrder.id },
           },
@@ -994,6 +996,7 @@ describe("apps/api-core/src/routes/webhooks - @rf05-checkout Stripe & Mercado Pa
           object: {
             id: "pi_retry_cb_01",
             amount_received: toSafeNumber(retryOrder.buyerTotalCents),
+            application_fee_amount: toSafeNumber(retryOrder.applicationFeeCents),
             currency: "mxn",
             metadata: { order_id: retryOrder.id },
           },

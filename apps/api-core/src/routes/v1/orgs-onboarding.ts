@@ -275,6 +275,8 @@ export interface OrgsOnboardingRoutesOptions {
   readonly kycAdapter?: KycVerifierAdapter | undefined;
   readonly encryptionKeyOverride?: string | undefined;
   readonly platformAdminUserIds?: ReadonlySet<string> | undefined;
+  readonly onOrganizationChanged?: ((org: OnboardingOrganizationRecord) => void) | undefined;
+  readonly onPaymentAccountChanged?: ((account: StoredPaymentAccountRecord) => void) | undefined;
 }
 
 type PublishEventCapabilityResult =
@@ -796,6 +798,20 @@ class InMemoryOnboardingStore implements OnboardingStore {
   }
 
   savePaymentOAuthState(record: PaymentOAuthStateRecord): void {
+    const MAX_OAUTH_STATES = 5_000;
+    if (this.oauthStatesByNonce.size >= MAX_OAUTH_STATES) {
+      const nowMs = Date.now();
+      for (const [nonce, existing] of this.oauthStatesByNonce.entries()) {
+        if (existing.consumedAtMs !== null || existing.expiresAtMs <= nowMs) {
+          this.oauthStatesByNonce.delete(nonce);
+        }
+      }
+      while (this.oauthStatesByNonce.size >= MAX_OAUTH_STATES) {
+        const oldest = this.oauthStatesByNonce.keys().next().value;
+        if (oldest === undefined) break;
+        this.oauthStatesByNonce.delete(oldest);
+      }
+    }
     this.oauthStatesByNonce.set(record.nonce, record);
   }
 
@@ -1248,7 +1264,7 @@ export function createOrgsOnboardingRoutes(
     if (configured) {
       return utf8Encode(configured).byteLength >= MIN_MASTER_KEY_BYTES ? configured : null;
     }
-    if (environment === "production") {
+    if (environment !== "development" && environment !== "test") {
       return null;
     }
     if (!devEphemeralEncryptionKey) {
@@ -1264,6 +1280,7 @@ export function createOrgsOnboardingRoutes(
       displayName: org.displayName,
       trustTier: org.trustTier,
     });
+    options.onOrganizationChanged?.(org);
   };
 
   const router = new Hono<AuthAppEnv>();
@@ -1271,7 +1288,9 @@ export function createOrgsOnboardingRoutes(
   router.use("*", async (c, next) => {
     ensureRequestId(c);
     await next();
-    c.header("Cache-Control", "private, no-store");
+    if (!c.res.headers.has("Cache-Control")) {
+      c.header("Cache-Control", "private, no-store");
+    }
   });
 
   // 1. POST /api/v1/orgs — Creación self-serve de organización en Trust Tier 1 (owner)
@@ -1279,6 +1298,24 @@ export function createOrgsOnboardingRoutes(
     const user = c.get("authUser");
     if (!user) {
       return authErrorResponse(c, 401, "AUTH_REQUIRED", "Sesión requerida.", false);
+    }
+
+    const rateSlot = authService.store.consumeRateLimitSlot(
+      `orgs:create:user:${user.id}`,
+      20,
+      15 * 60 * 1_000,
+      authService.nowMs(),
+    );
+    if (!rateSlot.allowed) {
+      c.header("Retry-After", String(rateSlot.retryAfterSeconds));
+      return authErrorResponse(
+        c,
+        429,
+        "RATE_LIMITED",
+        "Has creado demasiadas organizaciones recientemente. Espera unos minutos.",
+        true,
+        { retry_after_seconds: rateSlot.retryAfterSeconds },
+      );
     }
 
     let rawBody: unknown;
@@ -1818,21 +1855,47 @@ export function createOrgsOnboardingRoutes(
         );
       }
 
-      const kycResult = await kycAdapter.verifyOrganizationKyc({
-        orgId: org.id,
-        legalName,
-        rfc,
-        taxRegimeCode,
-        identityVerificationToken,
-      });
+      let kycResult: { readonly status: "verified" | "pending" | "rejected"; readonly providerRef: string };
+      try {
+        kycResult = await kycAdapter.verifyOrganizationKyc({
+          orgId: org.id,
+          legalName,
+          rfc,
+          taxRegimeCode,
+          identityVerificationToken,
+        });
+      } catch {
+        return authErrorResponse(
+          c,
+          503,
+          "KYC_UNAVAILABLE",
+          "El proveedor de verificación KYC no respondió. Intenta nuevamente.",
+          true,
+        );
+      }
+
+      // Re-leer org tras el await externo para prevenir lost-update TOCTOU o revivir org suspendida
+      const latestOrg = store.getOrganizationById(orgId);
+      if (!latestOrg) {
+        return authErrorResponse(c, 404, "ORG_NOT_FOUND", "Organización no encontrada.", false);
+      }
+      if (latestOrg.trustTier === "suspended") {
+        return authErrorResponse(
+          c,
+          403,
+          "ORG_SUSPENDED",
+          "Las organizaciones suspendidas no pueden actualizar su verificación KYC.",
+          false,
+        );
+      }
 
       const nowMs = authService.nowMs();
       const nowIso = new Date(nowMs).toISOString();
-      const previousTier = org.trustTier;
-      const accounts = store.listPaymentAccountsByOrg(org.id);
+      const previousTier = latestOrg.trustTier;
+      const accounts = store.listPaymentAccountsByOrg(latestOrg.id);
 
       const candidateOrg: OnboardingOrganizationRecord = {
-        ...org,
+        ...latestOrg,
         legalName,
         rfc,
         taxRegimeCode,
@@ -1842,7 +1905,7 @@ export function createOrgsOnboardingRoutes(
       };
       const promo = evaluateAutoTier2Promotion(candidateOrg, accounts);
 
-      const updatedOrg = store.updateOrganization(org.id, {
+      const updatedOrg = store.updateOrganization(latestOrg.id, {
         legalName,
         rfc,
         taxRegimeCode,
@@ -1981,14 +2044,25 @@ export function createOrgsOnboardingRoutes(
       });
 
       const callbackUri = `${cfg.baseUrl.replace(/\/$/, "")}/api/v1/orgs/${org.id}/payments/${provider}/callback`;
-      const started = await paymentAdapter.startConnect({
-        orgId: org.id,
-        orgSlug: org.slug,
-        provider,
-        state: signed.state,
-        callbackUri,
-        returnPath,
-      });
+      let started: PaymentConnectStartResult;
+      try {
+        started = await paymentAdapter.startConnect({
+          orgId: org.id,
+          orgSlug: org.slug,
+          provider,
+          state: signed.state,
+          callbackUri,
+          returnPath,
+        });
+      } catch {
+        return authErrorResponse(
+          c,
+          502,
+          "GATEWAY_OAUTH_FAILED",
+          "No fue posible iniciar la vinculación con la pasarela de pago.",
+          true,
+        );
+      }
 
       const cookieDomain = resolveCookieDomain(cfg.environment, cfg.cookieDomain);
       const stateCookieHeader = buildSetCookieHeader({
@@ -2046,7 +2120,6 @@ export function createOrgsOnboardingRoutes(
       sameSite: "Lax",
       ...(cookieDomain ? { cookieDomain } : {}),
     });
-    c.header("Set-Cookie", clearStateCookieHeader);
 
     if (!isPaymentGatewayProvider(rawProvider)) {
       return authErrorResponse(c, 400, "VALIDATION_ERROR", "Proveedor de pasarela no soportado.", false);
@@ -2116,6 +2189,9 @@ export function createOrgsOnboardingRoutes(
         false,
       );
     }
+
+    // Limpiar cookie solo después de validar parámetros de entrada del callback
+    c.header("Set-Cookie", clearStateCookieHeader);
 
     const nowMs = authService.nowMs();
     const ipAddress = extractClientIp(c.req.raw, cfg.environment);
@@ -2248,11 +2324,26 @@ export function createOrgsOnboardingRoutes(
       });
     }
 
+    // Re-leer org tras los awaits externos (completeConnect + AES-GCM) para evitar lost-update TOCTOU y reactivación de org suspendida
+    const latestOrg = store.getOrganizationById(org.id);
+    if (!latestOrg) {
+      return authErrorResponse(c, 404, "ORG_NOT_FOUND", "Organización no encontrada.", false);
+    }
+    if (latestOrg.trustTier === "suspended") {
+      return authErrorResponse(
+        c,
+        403,
+        "ORG_SUSPENDED",
+        "Las organizaciones suspendidas no pueden completar conexión de pasarelas.",
+        false,
+      );
+    }
+
     const nowIso = new Date(nowMs).toISOString();
-    const existingAcct = store.getPaymentAccount(org.id, rawProvider);
+    const existingAcct = store.getPaymentAccount(latestOrg.id, rawProvider);
     const savedAccount = store.upsertPaymentAccount({
       id: existingAcct?.id ?? generateUuidV7(nowMs),
-      organizationId: org.id,
+      organizationId: latestOrg.id,
       provider: rawProvider,
       externalAccountId: completed.externalAccountId.trim(),
       oauthTokensEnc,
@@ -2265,6 +2356,7 @@ export function createOrgsOnboardingRoutes(
       connectedAt: existingAcct?.connectedAt ?? nowIso,
       updatedAt: nowIso,
     });
+    options.onPaymentAccountChanged?.(savedAccount);
 
     // Actualizar estado KYC cuando Stripe Connect Express confirma verificación completa
     const nextKycStatus: KycStatus =
@@ -2273,18 +2365,18 @@ export function createOrgsOnboardingRoutes(
       completed.chargesEnabled &&
       completed.payoutsEnabled
         ? "verified"
-        : org.kycStatus;
+        : latestOrg.kycStatus;
 
-    const accounts = store.listPaymentAccountsByOrg(org.id);
-    const previousTier = org.trustTier;
+    const accounts = store.listPaymentAccountsByOrg(latestOrg.id);
+    const previousTier = latestOrg.trustTier;
     const candidateOrg: OnboardingOrganizationRecord = {
-      ...org,
+      ...latestOrg,
       kycStatus: nextKycStatus,
       updatedAt: nowIso,
     };
     const promo = evaluateAutoTier2Promotion(candidateOrg, accounts);
 
-    const updatedOrg = store.updateOrganization(org.id, {
+    const updatedOrg = store.updateOrganization(latestOrg.id, {
       kycStatus: nextKycStatus,
       trustTier: promo.nextTier,
       openSalesLimitCents: promo.nextLimitCents,
@@ -2476,34 +2568,35 @@ export function createOrgsOnboardingRoutes(
       }
 
       let requestedMode: "history_auto" | "admin_approved" = "history_auto";
-      const contentLength = c.req.header("Content-Length");
-      if (contentLength !== "0") {
+      const rawText = await c.req.text();
+      if (rawText.trim().length > 0) {
+        let rawBody: unknown;
         try {
-          const rawBody: unknown = await c.req.json();
-          const body = parseStrictJsonObject(rawBody, PROMOTE_TIER3_KEYS);
-          if (!body) {
+          rawBody = JSON.parse(rawText);
+        } catch {
+          return authErrorResponse(c, 400, "VALIDATION_ERROR", "Cuerpo JSON malformado.", false);
+        }
+        const body = parseStrictJsonObject(rawBody, PROMOTE_TIER3_KEYS);
+        if (!body) {
+          return authErrorResponse(
+            c,
+            400,
+            "VALIDATION_ERROR",
+            "El payload contiene campos no permitidos.",
+            false,
+          );
+        }
+        if (body.mode !== undefined) {
+          if (body.mode !== "history_auto" && body.mode !== "admin_approved") {
             return authErrorResponse(
               c,
               400,
               "VALIDATION_ERROR",
-              "El payload contiene campos no permitidos.",
+              "Modo de promoción Tier 3 inválido.",
               false,
             );
           }
-          if (body.mode !== undefined) {
-            if (body.mode !== "history_auto" && body.mode !== "admin_approved") {
-              return authErrorResponse(
-                c,
-                400,
-                "VALIDATION_ERROR",
-                "Modo de promoción Tier 3 inválido.",
-                false,
-              );
-            }
-            requestedMode = body.mode;
-          }
-        } catch {
-          // Cuerpo vacío opcional: aplica evaluación automática de historial
+          requestedMode = body.mode;
         }
       }
 

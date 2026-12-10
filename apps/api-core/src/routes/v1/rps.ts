@@ -171,9 +171,18 @@ type ResolveRpOrderAttributionResult =
       readonly commissionCents: Cents;
     };
 
+interface RpsEventOwnershipMatch {
+  readonly id: string;
+  readonly slug: string;
+  readonly organizationId: string;
+}
+
 interface RpsRoutesOptions {
   readonly authService: AuthService;
   readonly store?: RpsStore | undefined;
+  readonly resolveEventOwner?:
+    | ((ref: { readonly eventId: string | null; readonly eventSlug: string | null }) => RpsEventOwnershipMatch | null)
+    | undefined;
 }
 
 const CREATE_RP_ALLOWED_KEYS = new Set<string>([
@@ -1002,6 +1011,61 @@ export function createRpsRoutes(options: RpsRoutesOptions): Hono<AuthAppEnv> {
       }
 
       const data = parsed.data;
+
+      // Prevención anti-hijacking cross-org: si se especifica eventId o eventSlug, debe pertenecer a orgId
+      let resolvedEventId = data.eventId;
+      let resolvedEventSlug = data.eventSlug;
+      if (data.eventId !== null || data.eventSlug !== null) {
+        const defaultLookup = (): RpsEventOwnershipMatch | null => {
+          const catalog = queryCatalog({ includePast: true }).events;
+          const byId = data.eventId ? catalog.find((e) => e.id === data.eventId) : undefined;
+          const bySlug = data.eventSlug ? catalog.find((e) => e.slug === data.eventSlug) : undefined;
+          if (byId && bySlug && byId.id !== bySlug.id) return null;
+          const match = byId ?? bySlug;
+          return match
+            ? { id: match.id, slug: match.slug, organizationId: match.organizer.id }
+            : null;
+        };
+
+        const customMatch = options.resolveEventOwner?.({
+          eventId: data.eventId,
+          eventSlug: data.eventSlug,
+        });
+        const match = customMatch ?? defaultLookup();
+        if (!match) {
+          return authErrorResponse(
+            c,
+            404,
+            "EVENT_NOT_FOUND",
+            "El evento indicado no existe o no coincide entre eventId y eventSlug.",
+            false,
+          );
+        }
+        if (match.organizationId !== orgId) {
+          return authErrorResponse(
+            c,
+            403,
+            "RBAC_FORBIDDEN",
+            "No tienes permiso para crear enlaces RP apuntando a un evento de otra organización.",
+            false,
+          );
+        }
+        if (
+          (data.eventId !== null && match.id !== data.eventId) ||
+          (data.eventSlug !== null && match.slug !== data.eventSlug)
+        ) {
+          return authErrorResponse(
+            c,
+            400,
+            "VALIDATION_ERROR",
+            "eventId y eventSlug no corresponden al mismo evento.",
+            false,
+          );
+        }
+        resolvedEventId = match.id;
+        resolvedEventSlug = match.slug;
+      }
+
       if (store.getRpByCode(data.code)) {
         return authErrorResponse(
           c,
@@ -1015,14 +1079,14 @@ export function createRpsRoutes(options: RpsRoutesOptions): Hono<AuthAppEnv> {
 
       const nowMs = authService.nowMs();
       const nowIso = new Date(nowMs).toISOString();
-      const redirectPath = data.eventSlug ? `/e/${data.eventSlug}` : `/o/${orgSlug}`;
+      const redirectPath = resolvedEventSlug ? `/e/${resolvedEventSlug}` : `/o/${orgSlug}`;
 
       const created = store.createRp({
         id: generateUuidV7(nowMs),
         organizationId: orgId,
         orgSlug,
-        eventId: data.eventId ?? null,
-        eventSlug: data.eventSlug ?? null,
+        eventId: resolvedEventId,
+        eventSlug: resolvedEventSlug,
         code: data.code,
         displayName: data.displayName,
         redirectPath,

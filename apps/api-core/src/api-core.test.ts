@@ -1,6 +1,7 @@
 import { SELF } from "cloudflare:test";
 import { apiErrorEnvelopeSchema } from "@eventos/ticketing-domain";
 import { describe, expect, it } from "vitest";
+import { app } from "./index";
 
 describe("apps/api-core - Golden Path GP-2 (Hono REST v1 + /fees/simulate)", () => {
   it("serves /health and /api/v1/me/summary with X-Request-Id and security headers", async () => {
@@ -105,12 +106,34 @@ describe("apps/api-core - Golden Path GP-2 (Hono REST v1 + /fees/simulate)", () 
     expect(hitRes.status).toBe(200);
     expect(hitRes.headers.get("X-Cache")).toBe("HIT");
 
-    // 3. Purga quirúrgica por Cache-Tag (city:cdmx) en <5s
-    const purgeRes = await SELF.fetch("https://api.eventos.now/api/v1/catalog/cache/purge", {
+    // 3. Purga quirúrgica por Cache-Tag: anónimo rechazado (401) y con secreto autorizado purga en <5s
+    const unauthPurge = await SELF.fetch("https://api.eventos.now/api/v1/catalog/cache/purge", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ tags: ["city:cdmx"] }),
     });
+    expect(unauthPurge.status).toBe(401);
+    expect(apiErrorEnvelopeSchema.parse(await unauthPurge.json()).error.code).toBe("AUTH_REQUIRED");
+
+    const purgeSecret = "test-only-catalog-purge-secret-32bytes";
+    const purgeEnv: Env & { readonly CACHE_PURGE_SECRET: string } = {
+      ENVIRONMENT: "development",
+      BETTER_AUTH_URL: "http://127.0.0.1:8787",
+      TURNSTILE_ALLOWED_HOSTNAMES: "eventos.now,studio.eventos.now",
+      EMAIL_FROM_TRANSACTIONAL: "tickets@eventos.now",
+      CACHE_PURGE_SECRET: purgeSecret,
+    };
+    const purgeRes = await app.fetch(
+      new Request("https://api.eventos.now/api/v1/catalog/cache/purge", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Internal-Purge-Secret": purgeSecret,
+        },
+        body: JSON.stringify({ tags: ["city:cdmx"] }),
+      }),
+      purgeEnv,
+    );
     expect(purgeRes.status).toBe(200);
     const purgeBody = (await purgeRes.json()) as {
       ok: boolean;

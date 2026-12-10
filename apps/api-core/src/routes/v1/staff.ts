@@ -312,6 +312,11 @@ type ProcessScanStoreResult =
 
 export interface StaffStore {
   registerEvent(seed: StaffEventSeed): void;
+  upsertTicket(
+    eventId: string,
+    ticket: StaffEventTicketSeed,
+    nowMs?: number,
+  ): boolean;
   registerEventCode(input: RegisterStaffEventCodeInput): Promise<{ readonly id: string; readonly eventId: string }>;
   revokeEventCode(codeId: string, revokedAtMs?: number): boolean;
   revokeTicketNonce(eventId: string, qrNonce: string, reason: string, revokedAtMs?: number): boolean;
@@ -504,6 +509,51 @@ class InMemoryStaffStore implements StaffStore {
     });
   }
 
+  upsertTicket(
+    eventId: string,
+    item: StaffEventTicketSeed,
+    nowMs: number = Date.now(),
+  ): boolean {
+    const event = this.events.get(eventId);
+    if (!event) return false;
+    if (!isValidUuid(item.ticketId)) {
+      return false;
+    }
+    const existing = event.ticketsById.get(item.ticketId);
+    if (existing && existing.qrNonce !== item.qrNonce) {
+      event.ticketsByNonce.delete(existing.qrNonce);
+    }
+    event.seq += 1;
+    const status: StaffTicketStatus = item.status ?? "valid";
+    const record: StoredStaffTicket = {
+      ticketId: item.ticketId,
+      qrNonce: item.qrNonce,
+      ticketTypeKind: item.ticketTypeKind,
+      holderName: item.holderName.trim(),
+      seatLabel: item.seatLabel ?? null,
+      status,
+      keyVersion: item.keyVersion ?? event.activeKeyVersion,
+      checkedInAtMs: existing?.checkedInAtMs ?? null,
+      checkedInDeviceId: existing?.checkedInDeviceId ?? null,
+      checkedInGateName: existing?.checkedInGateName ?? null,
+      checkedInScanId: existing?.checkedInScanId ?? null,
+      seq: event.seq,
+      updatedAtMs: nowMs,
+    };
+    event.ticketsById.set(record.ticketId, record);
+    event.ticketsByNonce.set(record.qrNonce, record);
+    if (status === "revoked") {
+      event.winnerByNonce.delete(record.qrNonce);
+      event.revokedNonces.set(record.qrNonce, {
+        qrNonce: record.qrNonce,
+        reason: "revoked",
+        revokedAtMs: nowMs,
+        seq: event.seq,
+      });
+    }
+    return true;
+  }
+
   async registerEventCode(
     input: RegisterStaffEventCodeInput,
   ): Promise<{ readonly id: string; readonly eventId: string }> {
@@ -562,6 +612,8 @@ class InMemoryStaffStore implements StaffStore {
       revokedAtMs,
       seq: event.seq,
     });
+    // Limpiar ganador previo para impedir que reintentos idempotentes sigan devolviendo ACCEPTED
+    event.winnerByNonce.delete(qrNonce);
     const ticket = event.ticketsByNonce.get(qrNonce);
     if (ticket) {
       ticket.status = "revoked";
@@ -618,7 +670,7 @@ class InMemoryStaffStore implements StaffStore {
       };
     }
 
-    // 1. Idempotencia estricta por scanId
+    // 1. Idempotencia estricta por scanId (chequeando colisión primero y revocación después)
     const existingRecord = event.scanRecordsById.get(input.scanId);
     if (existingRecord) {
       if (
@@ -627,6 +679,22 @@ class InMemoryStaffStore implements StaffStore {
         existingRecord.qrNonce !== input.qrNonce
       ) {
         return { ok: false, code: "SCAN_ID_COLLISION" };
+      }
+
+      // Si el boleto/nonce fue revocado con posterioridad, siempre responder REVOKED_TICKET
+      const revokedNow = event.revokedNonces.get(existingRecord.qrNonce);
+      if (revokedNow) {
+        return {
+          ok: true,
+          result: {
+            scanId: existingRecord.scanId,
+            ticketId: existingRecord.ticketId,
+            qrNonce: existingRecord.qrNonce,
+            status: "REVOKED_TICKET",
+            revokedAtMs: revokedNow.revokedAtMs,
+            revokeReason: revokedNow.reason,
+          },
+        };
       }
 
       if (existingRecord.outcome === "REVOKED_TICKET") {
@@ -686,10 +754,21 @@ class InMemoryStaffStore implements StaffStore {
       }
     }
 
+    const MAX_SCAN_RECORDS_PER_EVENT = 100_000;
+    const storeScanRecord = (record: StoredScanRecord): void => {
+      if (event.scanRecordsById.size >= MAX_SCAN_RECORDS_PER_EVENT) {
+        const oldestKey = event.scanRecordsById.keys().next().value;
+        if (oldestKey !== undefined) {
+          event.scanRecordsById.delete(oldestKey);
+        }
+      }
+      event.scanRecordsById.set(record.scanId, record);
+    };
+
     // 2. Verificar revocación de nonce antes de evaluar check-in
     const revoked = event.revokedNonces.get(input.qrNonce);
     if (revoked) {
-      event.scanRecordsById.set(input.scanId, {
+      storeScanRecord({
         scanId: input.scanId,
         ticketId: input.ticketId,
         qrNonce: input.qrNonce,
@@ -715,18 +794,9 @@ class InMemoryStaffStore implements StaffStore {
     }
 
     // 3. Verificar existencia y correspondencia exacta de boleto + nonce
+    // No persistir UNKNOWN_TICKET indefinidamente en scanRecordsById para evitar OOM por flood de QRs falsos
     const ticket = event.ticketsById.get(input.ticketId);
     if (!ticket) {
-      event.scanRecordsById.set(input.scanId, {
-        scanId: input.scanId,
-        ticketId: input.ticketId,
-        qrNonce: input.qrNonce,
-        deviceId: input.deviceId,
-        gateName: input.gateName,
-        scannedAtMs: input.scannedAtMs,
-        offlineMode: input.offlineMode,
-        outcome: "UNKNOWN_TICKET",
-      });
       return {
         ok: true,
         result: {
@@ -740,7 +810,7 @@ class InMemoryStaffStore implements StaffStore {
 
     if (ticket.status === "revoked" || ticket.qrNonce !== input.qrNonce) {
       const reason = ticket.qrNonce !== input.qrNonce ? "nonce_rotated" : "ticket_revoked";
-      event.scanRecordsById.set(input.scanId, {
+      storeScanRecord({
         scanId: input.scanId,
         ticketId: input.ticketId,
         qrNonce: input.qrNonce,
@@ -775,7 +845,7 @@ class InMemoryStaffStore implements StaffStore {
       scannedAtMs: input.scannedAtMs,
     };
 
-    event.scanRecordsById.set(input.scanId, {
+    storeScanRecord({
       scanId: input.scanId,
       ticketId: input.ticketId,
       qrNonce: input.qrNonce,
@@ -930,8 +1000,8 @@ async function verifyStaffDoorToken(
 
 function extractBearerToken(authorizationHeader: string | undefined): string | null {
   if (!authorizationHeader) return null;
-  if (!authorizationHeader.startsWith("Bearer ")) return null;
-  const token = authorizationHeader.slice("Bearer ".length).trim();
+  if (!/^Bearer\s+/i.test(authorizationHeader)) return null;
+  const token = authorizationHeader.replace(/^Bearer\s+/i, "").trim();
   if (token.length === 0 || token.length > MAX_BEARER_TOKEN_LENGTH || /\s/.test(token)) {
     return null;
   }
@@ -1374,19 +1444,31 @@ export function createStaffRoutes(options: StaffRoutesOptions = {}): Hono<AuthAp
       eventRateCheck.bucket.failedAttempts += 1;
     };
 
-    // Comparación en tiempo constante sobre digests SHA-256 sin retorno temprano
+    // Comparación en tiempo constante sobre digests SHA-256 sin retorno temprano;
+    // preferir un código activo (no revocado ni expirado) sobre uno revocado/expirado con el mismo hash
     const candidateHash = await hashStaffEventCode(eventId, rawCode);
     const codes = store.listEventCodesByEvent(eventId);
     let matchedRecord: StaffEventCodeRecord | null = null;
+    let activeMatchedRecord: StaffEventCodeRecord | null = null;
 
     if (codes.length === 0) {
       await timingSafeEqualString(candidateHash, DUMMY_CODE_HASH);
     } else {
       for (const rec of codes) {
         const isEqual = await timingSafeEqualString(candidateHash, rec.codeHash);
-        if (isEqual && matchedRecord === null) {
-          matchedRecord = rec;
+        if (isEqual) {
+          const isActive =
+            rec.revokedAtMs === null && rec.validFromMs <= nowMs && rec.validUntilMs > nowMs;
+          if (isActive && activeMatchedRecord === null) {
+            activeMatchedRecord = rec;
+          }
+          if (matchedRecord === null) {
+            matchedRecord = rec;
+          }
         }
+      }
+      if (activeMatchedRecord !== null) {
+        matchedRecord = activeMatchedRecord;
       }
     }
 
@@ -1772,6 +1854,25 @@ export function createStaffRoutes(options: StaffRoutesOptions = {}): Hono<AuthAp
       return staffErrorResponse(c, 404, "EVENT_NOT_FOUND", "Evento no encontrado.", false);
     }
 
+    // Pre-validación atómica de todo el lote contra SCAN_ID_COLLISION ANTES de mutar estado alguno
+    for (const scan of parsedScans) {
+      const existing = eventRecord.scanRecordsById.get(scan.scanId);
+      if (
+        existing &&
+        (existing.deviceId !== auth.claims.sub ||
+          existing.ticketId !== scan.ticketId ||
+          existing.qrNonce !== scan.qrNonce)
+      ) {
+        return staffErrorResponse(
+          c,
+          409,
+          "SCAN_ID_COLLISION",
+          "scanId ya registrado previamente con otro dispositivo o boleto.",
+          false,
+        );
+      }
+    }
+
     const results: StaffScanSyncItemResultDto[] = [];
     let acceptedCount = 0;
     let conflictCount = 0;
@@ -1804,10 +1905,11 @@ export function createStaffRoutes(options: StaffRoutesOptions = {}): Hono<AuthAp
       results.push(processed.result);
     }
 
-    const serverUpdates: StaffServerTicketUpdateDto[] = [];
+    const MAX_SYNC_UPDATES_PER_RESPONSE = 2_000;
+    const allServerUpdates: StaffServerTicketUpdateDto[] = [];
     for (const ticket of eventRecord.ticketsById.values()) {
       if (ticket.seq > sinceCursorNum) {
-        serverUpdates.push({
+        allServerUpdates.push({
           ticketId: ticket.ticketId,
           qrNonce: ticket.qrNonce,
           status: ticket.status,
@@ -1819,12 +1921,13 @@ export function createStaffRoutes(options: StaffRoutesOptions = {}): Hono<AuthAp
         });
       }
     }
-    serverUpdates.sort((a, b) => a.seq - b.seq);
+    allServerUpdates.sort((a, b) => a.seq - b.seq);
+    const serverUpdates = allServerUpdates.slice(0, MAX_SYNC_UPDATES_PER_RESPONSE);
 
-    const revokedNonces: StaffManifestRevokedNonceDto[] = [];
+    const allRevokedNonces: StaffManifestRevokedNonceDto[] = [];
     for (const rev of eventRecord.revokedNonces.values()) {
       if (rev.seq > sinceCursorNum) {
-        revokedNonces.push({
+        allRevokedNonces.push({
           qrNonce: rev.qrNonce,
           reason: rev.reason,
           revokedAtMs: rev.revokedAtMs,
@@ -1832,7 +1935,8 @@ export function createStaffRoutes(options: StaffRoutesOptions = {}): Hono<AuthAp
         });
       }
     }
-    revokedNonces.sort((a, b) => a.seq - b.seq);
+    allRevokedNonces.sort((a, b) => a.seq - b.seq);
+    const revokedNonces = allRevokedNonces.slice(0, MAX_SYNC_UPDATES_PER_RESPONSE);
 
     emitSafeStaffAuditLog({
       event: "staff.scans.synced",

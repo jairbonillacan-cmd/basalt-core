@@ -403,7 +403,7 @@ describe("F1-003 RBAC - Exhaustive Role x Permission 403 Matrix & Cross-Tenant I
       expect(toDbOrgRole(dbRole)).toBe(dbRole);
     }
     expect(toDbOrgRole("promoter")).toBe("promoter_manager");
-    expect(toDbOrgRole("staff_door")).toBe("gate_supervisor");
+    expect(toDbOrgRole("staff_door")).toBeNull();
     expect(toDbOrgRole("rp")).toBeNull();
   });
 });

@@ -306,13 +306,11 @@ export function reconcileGuestShadowForSession(
   }
 
   const candidates = input.store.listUsersByEmail(requestedEmail);
-  let reconciledOrdersCount = 0;
-  let reconciledTicketsCount = 0;
-  const mergedShadowUserIds: string[] = [];
+  const shadowCandidates: AuthUser[] = [];
 
+  // Fase 1 (solo lectura): validar todos los candidatos ANTES de mutar una sola fila
   for (const candidate of candidates) {
     if (candidate.id === input.targetUser.id) continue;
-    // Bloquear fusión si el candidato NO es un shadow guest no verificado
     if (!candidate.isShadowGuest || candidate.emailVerified) {
       return rejectUnverifiedMerge(input.store, {
         actorUserId: input.targetUser.id,
@@ -322,6 +320,15 @@ export function reconcileGuestShadowForSession(
         nowIso,
       });
     }
+    shadowCandidates.push(candidate);
+  }
+
+  let reconciledOrdersCount = 0;
+  let reconciledTicketsCount = 0;
+  const mergedShadowUserIds: string[] = [];
+
+  // Fase 2 (mutación): todos los candidatos verificados como shadow guest no verificado
+  for (const candidate of shadowCandidates) {
     const moved = input.store.reassignGuestAssetsAtomically(candidate.id, input.targetUser.id);
     reconciledOrdersCount += moved.movedOrders;
     reconciledTicketsCount += moved.movedTickets;

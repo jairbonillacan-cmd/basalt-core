@@ -82,7 +82,7 @@ function createTestHarness(options?: {
       turnstileFetchImpl: async () =>
         Response.json({
           success: options?.siteverifySuccess ?? true,
-          action: options?.siteverifyAction ?? "create_hold",
+          action: options?.siteverifyAction ?? "hold_create",
           hostname: options?.siteverifyHostname ?? "eventos.now",
         }),
       now,
@@ -1116,7 +1116,7 @@ describe("apps/api-core/src/routes/v1/holds - @rf02-holds Events, Auto-Advance, 
           turnstileFetchImpl: async () =>
             Response.json({
               success: true,
-              action: "create_hold",
+              action: "hold_create",
               hostname: "eventos.now",
             }),
           now: () => t0,

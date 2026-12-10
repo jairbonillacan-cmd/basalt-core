@@ -349,37 +349,6 @@ export async function createStripePaymentIntent(
   bodyParams.set("metadata[organization_id]", input.organizationId);
   bodyParams.set("metadata[payment_method]", input.paymentMethod);
 
-  if (input.paymentMethod === "spei") {
-    bodyParams.set("payment_method_types[0]", "customer_balance");
-    bodyParams.set("payment_method_data[type]", "customer_balance");
-    bodyParams.set("payment_method_options[customer_balance][funding_type]", "bank_transfer");
-    bodyParams.set(
-      "payment_method_options[customer_balance][bank_transfer][type]",
-      "mx_bank_transfer",
-    );
-    bodyParams.set("metadata[spei_expires_at]", speiExpiresAtIso);
-    bodyParams.set("metadata[spei_expiration_seconds]", String(speiExpSeconds));
-    if (input.stripeCustomerId !== undefined) {
-      if (!STRIPE_CUSTOMER_ID_RE.test(input.stripeCustomerId)) {
-        throw new StripeAdapterError(
-          "STRIPE_INVALID_INPUT",
-          "stripeCustomerId inválido para transferencia SPEI.",
-          false,
-          400,
-        );
-      }
-      bodyParams.set("customer", input.stripeCustomerId);
-      bodyParams.set("confirm", "true");
-    }
-  } else if (input.paymentMethod === "card") {
-    bodyParams.set("payment_method_types[0]", "card");
-  } else {
-    // apple_pay / google_pay vía PaymentIntent automatic_payment_methods (sin redirects)
-    bodyParams.set("automatic_payment_methods[enabled]", "true");
-    bodyParams.set("automatic_payment_methods[allow_redirects]", "never");
-    bodyParams.set("metadata[wallet_hint]", input.paymentMethod);
-  }
-
   const headers: Record<string, string> = {
     Authorization: `Bearer ${secretKey}`,
     "Content-Type": "application/x-www-form-urlencoded",
@@ -397,6 +366,103 @@ export async function createStripePaymentIntent(
     STRIPE_MAX_TIMEOUT_MS,
   );
   const fetchFn: StripeFetchLike = input.fetchImpl ?? globalThis.fetch.bind(globalThis);
+
+  if (input.paymentMethod === "spei") {
+    bodyParams.set("payment_method_types[0]", "customer_balance");
+    bodyParams.set("payment_method_data[type]", "customer_balance");
+    bodyParams.set("payment_method_options[customer_balance][funding_type]", "bank_transfer");
+    bodyParams.set(
+      "payment_method_options[customer_balance][bank_transfer][type]",
+      "mx_bank_transfer",
+    );
+    bodyParams.set("metadata[spei_expires_at]", speiExpiresAtIso);
+    bodyParams.set("metadata[spei_expiration_seconds]", String(speiExpSeconds));
+
+    let resolvedCustomerId = input.stripeCustomerId;
+    if (resolvedCustomerId !== undefined) {
+      if (!STRIPE_CUSTOMER_ID_RE.test(resolvedCustomerId)) {
+        throw new StripeAdapterError(
+          "STRIPE_INVALID_INPUT",
+          "stripeCustomerId inválido para transferencia SPEI.",
+          false,
+          400,
+        );
+      }
+    } else {
+      // Guest SPEI: Stripe customer_balance exige `customer` + `confirm=true` para emitir CLABE
+      const customerBody = new URLSearchParams();
+      customerBody.set("email", input.buyerEmail);
+      customerBody.set("metadata[order_id]", input.orderId);
+      customerBody.set("metadata[organization_id]", input.organizationId);
+      const customerHeaders: Record<string, string> = {
+        Authorization: `Bearer ${secretKey}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Idempotency-Key": `${input.idempotencyKey}:customer`,
+      };
+      if (effectiveStripeAccountHeader) {
+        customerHeaders["Stripe-Account"] = effectiveStripeAccountHeader;
+      }
+
+      let customerRes: Response;
+      try {
+        customerRes = await fetchFn(`${STRIPE_API_BASE_URL}/customers`, {
+          method: "POST",
+          headers: customerHeaders,
+          body: customerBody.toString(),
+          signal: AbortSignal.timeout(boundedTimeoutMs),
+        });
+      } catch {
+        throw new StripeAdapterError(
+          "GATEWAY_UNAVAILABLE",
+          "No se pudo aprovisionar el cliente SPEI en Stripe.",
+          true,
+          503,
+        );
+      }
+      if (!customerRes.ok) {
+        throw new StripeAdapterError(
+          "GATEWAY_UNAVAILABLE",
+          "Stripe rechazó la creación del cliente SPEI para pago invitado.",
+          customerRes.status >= 500 || customerRes.status === 429,
+          customerRes.status >= 500 ? 502 : 400,
+        );
+      }
+      let parsedCust: unknown;
+      try {
+        parsedCust = await customerRes.json();
+      } catch {
+        throw new StripeAdapterError(
+          "GATEWAY_UNAVAILABLE",
+          "Respuesta inválida al crear cliente SPEI en Stripe.",
+          true,
+          502,
+        );
+      }
+      const createdCustId =
+        parsedCust && typeof parsedCust === "object" && !Array.isArray(parsedCust)
+          ? Reflect.get(parsedCust, "id")
+          : undefined;
+      if (typeof createdCustId !== "string" || !STRIPE_CUSTOMER_ID_RE.test(createdCustId)) {
+        throw new StripeAdapterError(
+          "GATEWAY_UNAVAILABLE",
+          "Stripe no devolvió un identificador de cliente válido para SPEI.",
+          true,
+          502,
+        );
+      }
+      resolvedCustomerId = createdCustId;
+    }
+
+    bodyParams.set("customer", resolvedCustomerId);
+    bodyParams.set("confirm", "true");
+  } else if (input.paymentMethod === "card") {
+    bodyParams.set("payment_method_types[0]", "card");
+  } else {
+    // apple_pay / google_pay vía PaymentIntent automatic_payment_methods (sin redirects)
+    bodyParams.set("automatic_payment_methods[enabled]", "true");
+    bodyParams.set("automatic_payment_methods[allow_redirects]", "never");
+    bodyParams.set("metadata[wallet_hint]", input.paymentMethod);
+  }
 
   let response: Response;
   try {

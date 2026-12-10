@@ -53,8 +53,8 @@ export function isAllowedOrigin(
   if (ALLOWED_PROD_ORIGINS.has(origin)) return true;
   if (extraAllowedOrigins?.includes(origin)) return true;
 
-  // En producción jamás aceptar localhost ni 127.0.0.1
-  if (environment === "production") {
+  // Fuera de development/test jamás aceptar localhost ni 127.0.0.1 (fail-closed en prod/staging/preview)
+  if (environment !== "development" && environment !== "test") {
     return false;
   }
   return LOCAL_DEV_ORIGIN_RE.test(origin);
@@ -129,7 +129,7 @@ export function buildSetCookieHeader(input: {
 
 export function resolveCookieDomain(environment: string, explicitDomain?: string): string | undefined {
   if (explicitDomain) return explicitDomain;
-  return environment === "production" ? ".eventos.now" : undefined;
+  return environment === "development" || environment === "test" ? undefined : ".eventos.now";
 }
 
 async function signSessionToken(
@@ -262,7 +262,7 @@ export function buildClearSessionCookieHeader(config: SessionConfig): string {
 export function extractClientIp(request: Request, environment: string): string {
   const cfIp = request.headers.get("CF-Connecting-IP")?.trim();
   if (cfIp) return cfIp;
-  if (environment === "production") {
+  if (environment !== "development" && environment !== "test") {
     return "unknown";
   }
   const xff = request.headers.get("X-Forwarded-For")?.split(",")[0]?.trim();

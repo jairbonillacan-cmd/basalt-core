@@ -140,6 +140,10 @@ const CANONICAL_CITY_LABELS: Readonly<Record<string, string>> = {
   guadalajara: "Guadalajara",
   oaxaca: "Oaxaca",
   cancun: "Cancún",
+  tulum: "Tulum",
+  merida: "Mérida",
+  "playa-del-carmen": "Playa del Carmen",
+  tijuana: "Tijuana",
 };
 
 export const CANONICAL_CATEGORY_LABELS: Readonly<Record<string, string>> = {
@@ -148,6 +152,8 @@ export const CANONICAL_CATEGORY_LABELS: Readonly<Record<string, string>> = {
   comedia: "Comedia",
   experiencias: "Experiencias",
   networking: "Networking",
+  teatro: "Teatro",
+  congresos: "Congresos",
 };
 
 export const CANONICAL_WINDOW_LABELS: Readonly<Record<string, string>> = {
@@ -182,6 +188,17 @@ const MX_CITY_SLUG_ALIASES: Readonly<Record<string, string>> = {
   cancun: "cancun",
   qroo: "cancun",
   "quintana roo": "cancun",
+  tulum: "tulum",
+  mer: "merida",
+  mid: "merida",
+  merida: "merida",
+  yucatan: "merida",
+  "playa del carmen": "playa-del-carmen",
+  "playa-del-carmen": "playa-del-carmen",
+  pdc: "playa-del-carmen",
+  tij: "tijuana",
+  tj: "tijuana",
+  tijuana: "tijuana",
 };
 
 /** Grupos bidireccionales de sinónimos MX (ADR-008 §3.3). */
@@ -880,7 +897,10 @@ export async function executeSearchWithFallback(
 
     try {
       const result = await adapter.search({ ...input, limit, offset });
-      const nextCursor = offset + result.hits.length < result.total ? encodeSearchCursor(offset + limit) : null;
+      const nextCursor =
+        result.hits.length > 0 && offset + result.hits.length < result.total
+          ? encodeSearchCursor(offset + result.hits.length)
+          : null;
       return {
         hits: result.hits,
         facets: result.facets,
@@ -903,7 +923,10 @@ export async function executeSearchWithFallback(
 
   const fallback = new SqlCatalogFallbackAdapter(options.fallbackSource);
   const result = await fallback.search({ ...input, limit, offset });
-  const nextCursor = offset + result.hits.length < result.total ? encodeSearchCursor(offset + limit) : null;
+  const nextCursor =
+    result.hits.length > 0 && offset + result.hits.length < result.total
+      ? encodeSearchCursor(offset + result.hits.length)
+      : null;
 
   return {
     hits: result.hits,

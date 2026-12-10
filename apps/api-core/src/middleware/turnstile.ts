@@ -58,6 +58,7 @@ export type TurnstileAppEnv = {
 
 export interface TurnstileReplayStore {
   consumeIfUnused(tokenDigest: string, nowMs: number, ttlMs: number): boolean;
+  release?(tokenDigest: string): void;
 }
 
 export class InMemoryTurnstileReplayStore implements TurnstileReplayStore {
@@ -90,6 +91,10 @@ export class InMemoryTurnstileReplayStore implements TurnstileReplayStore {
 
     this.entries.set(tokenDigest, nowMs + ttlMs);
     return true;
+  }
+
+  release(tokenDigest: string): void {
+    this.entries.delete(tokenDigest);
   }
 }
 
@@ -292,6 +297,11 @@ export async function verifyTurnstileAssertion(
   }
 
   let response: Response;
+  const denyAndRelease = (code: TurnstileErrorCode, reason: string): TurnstileVerificationResult => {
+    input.replayStore.release?.(tokenDigest);
+    return deny(code, reason);
+  };
+
   try {
     response = await fetchFn(TURNSTILE_SITEVERIFY_URL, {
       method: "POST",
@@ -300,36 +310,36 @@ export async function verifyTurnstileAssertion(
       signal: AbortSignal.timeout(boundedTimeoutMs),
     });
   } catch {
-    return deny("TURNSTILE_VERIFICATION_FAILED", "siteverify_network_or_timeout");
+    return denyAndRelease("TURNSTILE_VERIFICATION_FAILED", "siteverify_network_or_timeout");
   }
 
   if (response.status !== 200) {
-    return deny("TURNSTILE_VERIFICATION_FAILED", "siteverify_non_200");
+    return denyAndRelease("TURNSTILE_VERIFICATION_FAILED", "siteverify_non_200");
   }
 
   let parsedJson: unknown;
   try {
     parsedJson = await response.json();
   } catch {
-    return deny("TURNSTILE_VERIFICATION_FAILED", "siteverify_invalid_json");
+    return denyAndRelease("TURNSTILE_VERIFICATION_FAILED", "siteverify_invalid_json");
   }
 
   const payload = parseSiteverifyPayload(parsedJson);
   if (!payload) {
-    return deny("TURNSTILE_VERIFICATION_FAILED", "siteverify_malformed_payload");
+    return denyAndRelease("TURNSTILE_VERIFICATION_FAILED", "siteverify_malformed_payload");
   }
 
   if (payload.success !== true) {
-    return deny("TURNSTILE_VERIFICATION_FAILED", "siteverify_rejected");
+    return denyAndRelease("TURNSTILE_VERIFICATION_FAILED", "siteverify_rejected");
   }
 
   if (payload.action !== expectedAction) {
-    return deny("TURNSTILE_VERIFICATION_FAILED", "action_mismatch");
+    return denyAndRelease("TURNSTILE_VERIFICATION_FAILED", "action_mismatch");
   }
 
   const hostname = payload.hostname?.trim().toLowerCase() ?? "";
   if (!hostname || !allowedHostnames.has(hostname)) {
-    return deny("TURNSTILE_VERIFICATION_FAILED", "hostname_not_allowed");
+    return denyAndRelease("TURNSTILE_VERIFICATION_FAILED", "hostname_not_allowed");
   }
 
   emitTurnstileAuditLog({

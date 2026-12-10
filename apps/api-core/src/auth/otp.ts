@@ -60,8 +60,12 @@ export type RequestOtpResult =
     }
   | {
       readonly ok: false;
-      readonly status: 400 | 403 | 429;
-      readonly code: "VALIDATION_ERROR" | "TURNSTILE_VERIFICATION_FAILED" | "RATE_LIMITED";
+      readonly status: 400 | 403 | 429 | 503;
+      readonly code:
+        | "VALIDATION_ERROR"
+        | "TURNSTILE_VERIFICATION_FAILED"
+        | "RATE_LIMITED"
+        | "OTP_DELIVERY_UNAVAILABLE";
       readonly message: string;
       readonly retryable: boolean;
       readonly retryAfterSeconds?: number | undefined;
@@ -210,12 +214,31 @@ export async function requestEmailOtp(input: {
   });
 
   const originDomain = input.policy?.originDomain ?? "eventos.now";
-  await input.delivery.sendEmailOtp({
-    email: normalizedEmail,
-    code,
-    expiresInSeconds: Math.floor(ttlMs / 1000),
-    originBoundLine: `@${originDomain} #${code}`,
-  });
+  try {
+    await input.delivery.sendEmailOtp({
+      email: normalizedEmail,
+      code,
+      expiresInSeconds: Math.floor(ttlMs / 1000),
+      originBoundLine: `@${originDomain} #${code}`,
+    });
+  } catch {
+    // Invalidar desafío no entregado para evitar retos huérfanos en memoria
+    input.store.consumeOtpChallengeAtomically(challengeId, nowMs);
+    emitSafeAuditLog({
+      event: "otp.delivery.failed",
+      outcome: "deny",
+      code: "OTP_DELIVERY_UNAVAILABLE",
+      requestId: input.requestId,
+      timestamp: new Date(nowMs).toISOString(),
+    });
+    return {
+      ok: false,
+      status: 503,
+      code: "OTP_DELIVERY_UNAVAILABLE",
+      message: "No fue posible enviar el código de verificación en este momento. Intenta de nuevo.",
+      retryable: true,
+    };
+  }
 
   emitSafeAuditLog({
     event: "otp.request.issued",
@@ -286,14 +309,25 @@ export async function verifyEmailOtp(input: {
     };
   }
 
-  if (record.attempts >= record.maxAttempts) {
+  // Reserva atómica ANTES de cualquier `await` criptográfico: elimina TOCTOU en ráfagas concurrentes
+  const reserved = input.store.reserveOtpAttemptAtomically(record.id, nowMs);
+  if (!reserved.ok) {
+    if (reserved.reason === "max_attempts_reached") {
+      return {
+        ok: false,
+        status: 429,
+        code: "RATE_LIMITED",
+        message: "Excediste el límite de intentos para este código. Solicita uno nuevo.",
+        retryable: true,
+        retryAfterSeconds: Math.max(1, Math.ceil((reserved.expiresAtMs - nowMs) / 1000)),
+      };
+    }
     return {
       ok: false,
-      status: 429,
-      code: "RATE_LIMITED",
-      message: "Excediste el límite de intentos para este código. Solicita uno nuevo.",
-      retryable: true,
-      retryAfterSeconds: Math.max(1, Math.ceil((record.expiresAtMs - nowMs) / 1000)),
+      status: 401,
+      code: "INVALID_OR_EXPIRED_OTP",
+      message: "El código es inválido o ha expirado. Solicita uno nuevo.",
+      retryable: false,
     };
   }
 
@@ -304,17 +338,16 @@ export async function verifyEmailOtp(input: {
   const matched = await timingSafeEqualString(candidateMac, record.codeMacB64Url);
 
   if (!matched) {
-    const updated = input.store.incrementOtpAttempts(record.id);
-    const attempts = updated?.attempts ?? record.attempts + 1;
+    const attempts = reserved.attempts;
     emitSafeAuditLog({
       event: "otp.verify.mismatch",
       outcome: "deny",
-      code: attempts >= record.maxAttempts ? "RATE_LIMITED" : "INVALID_OR_EXPIRED_OTP",
+      code: attempts >= reserved.maxAttempts ? "RATE_LIMITED" : "INVALID_OR_EXPIRED_OTP",
       requestId: input.requestId,
       timestamp: new Date(nowMs).toISOString(),
     });
 
-    if (attempts >= record.maxAttempts) {
+    if (attempts >= reserved.maxAttempts) {
       // Invalidar desafío tras alcanzar el tope de intentos fallidos
       input.store.consumeOtpChallengeAtomically(record.id, nowMs);
       return {

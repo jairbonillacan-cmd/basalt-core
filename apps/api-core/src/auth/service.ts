@@ -5,6 +5,7 @@
  * en desarrollo/pruebas genera un secreto efímero CSPRNG de 256 bits por instancia.
  */
 
+import type { TurnstileReplayStore } from "../middleware/turnstile";
 import { emitSafeAuditLog, randomBase64Url } from "./crypto";
 import {
   createFailClosedOAuthAdapter,
@@ -31,6 +32,7 @@ import {
 export interface AuthServiceOptions {
   readonly store?: AuthStore | undefined;
   readonly turnstileVerifier?: TurnstileVerifier | undefined;
+  readonly turnstileReplayStore?: TurnstileReplayStore | undefined;
   readonly otpDelivery?: OtpDeliveryAdapter | undefined;
   readonly oauthAdapter?: OAuthProviderAdapter | undefined;
   readonly otpPolicy?: OtpPolicyConfig | undefined;
@@ -95,7 +97,12 @@ function createNoopOtpDelivery(): OtpDeliveryAdapter {
 
 export function createAuthService(options: AuthServiceOptions = {}): AuthService {
   const store = options.store ?? new InMemoryAuthStore();
-  const turnstile = options.turnstileVerifier ?? createCloudflareTurnstileVerifier({ store });
+  const turnstile =
+    options.turnstileVerifier ??
+    createCloudflareTurnstileVerifier({
+      store,
+      replayStore: options.turnstileReplayStore,
+    });
   const otpDelivery = options.otpDelivery ?? createNoopOtpDelivery();
   const oauthAdapter = options.oauthAdapter ?? createFailClosedOAuthAdapter();
   const nowFn = options.now ?? (() => Date.now());
@@ -111,14 +118,16 @@ export function createAuthService(options: AuthServiceOptions = {}): AuthService
   };
 
   const resolveConfig = (env?: Env): ResolvedRuntimeAuthConfig => {
+    // Fail-closed: si ENVIRONMENT falta o es staging/preview/production, NO operar como dev local
     const environment =
-      options.environmentOverride ?? readOptionalEnvValue(env, "ENVIRONMENT") ?? "development";
+      options.environmentOverride ?? readOptionalEnvValue(env, "ENVIRONMENT") ?? "production";
+    const isLocalDev = environment === "development" || environment === "test";
     const configuredSecret =
       options.authSecretOverride ?? readOptionalEnvValue(env, "BETTER_AUTH_SECRET");
 
-    // Fail-closed en producción si falta BETTER_AUTH_SECRET
+    // Fail-closed fuera de development/test si falta BETTER_AUTH_SECRET
     const authSecret =
-      configuredSecret ?? (environment === "production" ? null : getDevEphemeralSecret());
+      configuredSecret ?? (isLocalDev ? getDevEphemeralSecret() : null);
 
     const turnstileSecret =
       options.turnstileSecretOverride ?? readOptionalEnvValue(env, "TURNSTILE_SECRET");
@@ -128,11 +137,11 @@ export function createAuthService(options: AuthServiceOptions = {}): AuthService
       "eventos.now,studio.eventos.now";
     const baseUrl =
       readOptionalEnvValue(env, "BETTER_AUTH_URL") ??
-      (environment === "production" ? "https://api.eventos.now" : "http://127.0.0.1:8787");
+      (isLocalDev ? "http://127.0.0.1:8787" : "https://api.eventos.now");
     const rpId =
       options.rpIdOverride ??
       readOptionalEnvValue(env, "WEBAUTHN_RP_ID") ??
-      (environment === "production" ? "eventos.now" : "localhost");
+      (isLocalDev ? "localhost" : "eventos.now");
 
     return {
       environment,

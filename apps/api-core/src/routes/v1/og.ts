@@ -24,7 +24,7 @@ import {
 } from "@eventos/ticketing-domain";
 import { Hono, type Context } from "hono";
 import { queryCatalog } from "./catalog";
-import { createRpsStore } from "./rps";
+import { createRpsStore, type RpsStore } from "./rps";
 
 export const OG_CARD_WIDTH = 1200;
 export const OG_CARD_HEIGHT = 630;
@@ -92,6 +92,7 @@ export interface OgDataProvider {
 
 interface OgRoutesOptions {
   readonly dataProvider?: OgDataProvider | undefined;
+  readonly rpsStore?: RpsStore | undefined;
 }
 
 type OgAppEnv = {
@@ -220,7 +221,10 @@ function buildBrandLockupSvg(x: number, y: number, scale: number): string {
 export function renderEventOgSvg(event: OgEventRecord): string {
   const accent = sanitizeAccentHex(event.accentColor);
   const { month, day } = extractMonthDay(event.startsAt);
-  const priceLabel = formatMxnCents(cents(Math.max(0, Math.trunc(event.minPriceCents))));
+  const safePrice = Number.isFinite(event.minPriceCents)
+    ? Math.max(0, Math.trunc(event.minPriceCents))
+    : 0;
+  const priceLabel = formatMxnCents(cents(safePrice));
   const isPast = event.status === "past";
   const pillLabel = isPast
     ? "EVENTO FINALIZADO"
@@ -355,8 +359,8 @@ export function renderOrgOgSvg(org: OgOrgRecord): string {
   ].join("");
 }
 
-function createDefaultOgDataProvider(): OgDataProvider {
-  const rpsStore = createRpsStore();
+function createDefaultOgDataProvider(sharedRpsStore?: RpsStore): OgDataProvider {
+  const rpsStore = sharedRpsStore ?? createRpsStore();
 
   return {
     getEventBySlug(slug: string): OgEventRecord | null {
@@ -436,7 +440,7 @@ function ogSvgResponse(svg: string, cacheTag: string, requestId: string): Respon
 }
 
 export function createOgRoutes(options: OgRoutesOptions = {}): Hono<OgAppEnv> {
-  const provider = options.dataProvider ?? createDefaultOgDataProvider();
+  const provider = options.dataProvider ?? createDefaultOgDataProvider(options.rpsStore);
   const router = new Hono<OgAppEnv>();
 
   router.get("/event/:slug", (c) => {

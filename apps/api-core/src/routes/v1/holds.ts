@@ -43,6 +43,7 @@ import {
   type TurnstileReplayStore,
 } from "../../middleware/turnstile";
 import { queryCatalog } from "./catalog";
+import type { CheckoutStore } from "./checkout";
 
 export const HOLD_TTL_SECONDS = 600;
 export const HOLD_TTL_MS = HOLD_TTL_SECONDS * 1_000;
@@ -189,6 +190,11 @@ export interface InventoryCoordinatorAdapter {
     eventId: string,
     holdToken: string,
   ): Promise<{ readonly released: boolean; readonly seq: number }>;
+  markHoldSold?(
+    eventId: string,
+    holdToken: string,
+    orderId: string,
+  ): Promise<{ readonly finalized: boolean; readonly seq: number }>;
   getAvailability(eventId: string): Promise<InventoryAvailabilitySnapshot>;
   runAlarm?(
     eventId: string,
@@ -211,6 +217,11 @@ interface RealtimeServiceBindingLike {
     eventId: string,
     holdToken: string,
   ): Promise<{ readonly released: boolean; readonly seq: number }>;
+  markHoldSold?(
+    eventId: string,
+    holdToken: string,
+    orderId: string,
+  ): Promise<{ readonly finalized: boolean; readonly seq: number }>;
   getEventSnapshot(eventId: string): Promise<{
     readonly seq: number;
     readonly activeHoldsCount: number;
@@ -236,7 +247,9 @@ interface StoredDoEventState {
   nextAlarmAtMs: number | null;
   readonly releases: Map<string, StoredDoRelease>;
   readonly unitHolds: Map<string, string>;
+  readonly soldUnits: Set<string>;
   readonly activeHolds: Map<string, StoredDoActiveHold>;
+  readonly finalizedHolds: Map<string, { readonly orderId: string; readonly seq: number }>;
 }
 
 /**
@@ -261,6 +274,25 @@ export class InMemoryInventoryCoordinatorAdapter implements InventoryCoordinator
   }
 
   private seedEvent(event: EventCatalogDefinition): void {
+    const existing = this.events.get(event.id);
+    if (existing) {
+      for (const tt of event.ticketTypes) {
+        for (const rel of tt.releases) {
+          const prev = existing.releases.get(rel.id);
+          if (prev) {
+            prev.capacity = Math.max(rel.capacity, prev.soldCount + prev.heldCount);
+          } else {
+            existing.releases.set(rel.id, {
+              capacity: rel.capacity,
+              soldCount: rel.initialSoldCount,
+              heldCount: 0,
+            });
+          }
+        }
+      }
+      return;
+    }
+
     const releases = new Map<string, StoredDoRelease>();
     for (const tt of event.ticketTypes) {
       for (const rel of tt.releases) {
@@ -276,8 +308,14 @@ export class InMemoryInventoryCoordinatorAdapter implements InventoryCoordinator
       nextAlarmAtMs: null,
       releases,
       unitHolds: new Map(),
+      soldUnits: new Set(),
       activeHolds: new Map(),
+      finalizedHolds: new Map(),
     });
+  }
+
+  upsertEvent(event: EventCatalogDefinition): void {
+    this.seedEvent(event);
   }
 
   private recomputeNextAlarm(state: StoredDoEventState): void {
@@ -355,6 +393,11 @@ export class InMemoryInventoryCoordinatorAdapter implements InventoryCoordinator
     // Sección crítica 100 % síncrona (cero await entre verificación y mutación)
     this.expireDueHoldsSync(input.eventId, state);
 
+    // Prohibir reutilizar un holdToken ya vendido/finalizado (paridad con InventoryCoordinatorDO)
+    if (state.finalizedHolds.has(input.holdToken)) {
+      return { ok: false, code: "INVALID_HOLD_REQUEST" };
+    }
+
     const existing = state.activeHolds.get(input.holdToken);
     if (existing) {
       if (existing.sessionId !== input.sessionId) {
@@ -400,9 +443,9 @@ export class InMemoryInventoryCoordinatorAdapter implements InventoryCoordinator
       }
     }
 
-    // 2. Verificar TODOS los asientos/mesas antes de mutar
+    // 2. Verificar TODOS los asientos/mesas antes de mutar (ni retenidos ni vendidos)
     for (const unitId of uniqueUnits) {
-      if (state.unitHolds.has(unitId)) {
+      if (state.unitHolds.has(unitId) || state.soldUnits.has(unitId)) {
         return { ok: false, code: "SEAT_ALREADY_HELD", conflictUnitId: unitId };
       }
     }
@@ -440,6 +483,9 @@ export class InMemoryInventoryCoordinatorAdapter implements InventoryCoordinator
   ): Promise<{ readonly released: boolean; readonly seq: number }> {
     const state = this.events.get(eventId);
     if (!state) return { released: false, seq: 0 };
+    if (state.finalizedHolds.has(holdToken)) {
+      return { released: false, seq: state.seq };
+    }
 
     this.expireDueHoldsSync(eventId, state);
     const released = this.releaseHoldSync(state, holdToken);
@@ -447,6 +493,47 @@ export class InMemoryInventoryCoordinatorAdapter implements InventoryCoordinator
       this.recomputeNextAlarm(state);
     }
     return { released, seq: state.seq };
+  }
+
+  async markHoldSold(
+    eventId: string,
+    holdToken: string,
+    orderId: string,
+  ): Promise<{ readonly finalized: boolean; readonly seq: number }> {
+    const state = this.events.get(eventId);
+    if (!state) return { finalized: false, seq: 0 };
+
+    const already = state.finalizedHolds.get(holdToken);
+    if (already) {
+      return { finalized: already.orderId === orderId, seq: already.seq };
+    }
+
+    const hold = state.activeHolds.get(holdToken);
+    if (!hold) {
+      return { finalized: false, seq: state.seq };
+    }
+
+    for (const item of hold.items) {
+      const rel = state.releases.get(item.releaseId);
+      if (rel) {
+        rel.heldCount = Math.max(0, rel.heldCount - item.qty);
+        rel.soldCount += item.qty;
+      }
+      if (item.unitIds) {
+        for (const unitId of item.unitIds) {
+          if (state.unitHolds.get(unitId) === holdToken) {
+            state.unitHolds.delete(unitId);
+          }
+          state.soldUnits.add(unitId);
+        }
+      }
+    }
+
+    state.activeHolds.delete(holdToken);
+    state.seq += 1;
+    state.finalizedHolds.set(holdToken, { orderId, seq: state.seq });
+    this.recomputeNextAlarm(state);
+    return { finalized: true, seq: state.seq };
   }
 
   async getAvailability(eventId: string): Promise<InventoryAvailabilitySnapshot> {
@@ -491,6 +578,7 @@ function readRealtimeBinding(env: Env | undefined): RealtimeServiceBindingLike |
   if (!candidate || typeof candidate !== "object") return null;
   const createHoldFn: unknown = Reflect.get(candidate, "createHold");
   const releaseHoldFn: unknown = Reflect.get(candidate, "releaseHold");
+  const markHoldSoldFn: unknown = Reflect.get(candidate, "markHoldSold");
   const getSnapshotFn: unknown = Reflect.get(candidate, "getEventSnapshot");
   if (
     typeof createHoldFn !== "function" ||
@@ -506,6 +594,15 @@ function readRealtimeBinding(env: Env | undefined): RealtimeServiceBindingLike |
         readonly released: boolean;
         readonly seq: number;
       }>,
+    ...(typeof markHoldSoldFn === "function"
+      ? {
+          markHoldSold: (eventId: string, holdToken: string, orderId: string) =>
+            markHoldSoldFn.call(candidate, eventId, holdToken, orderId) as Promise<{
+              readonly finalized: boolean;
+              readonly seq: number;
+            }>,
+        }
+      : {}),
     getEventSnapshot: (eventId) =>
       getSnapshotFn.call(candidate, eventId) as Promise<{
         readonly seq: number;
@@ -532,6 +629,12 @@ function createRealtimeBindingAdapter(
         ttlSeconds: input.ttlSeconds,
       }),
     releaseHold: (eventId, holdToken) => binding.releaseHold(eventId, holdToken),
+    ...(binding.markHoldSold
+      ? {
+          markHoldSold: (eventId: string, holdToken: string, orderId: string) =>
+            binding.markHoldSold!(eventId, holdToken, orderId),
+        }
+      : {}),
     getAvailability: async (eventId) => {
       const snap = await binding.getEventSnapshot(eventId);
       return {
@@ -1180,7 +1283,8 @@ export interface HoldResponseDto {
   readonly orderCode: string;
   readonly eventId: string;
   readonly eventSlug: string;
-  readonly status: "active" | "released" | "expired";
+  readonly status: "active" | "converted" | "released" | "expired";
+  readonly rpCode?: string | null | undefined;
   readonly createdAt: string;
   readonly expiresAt: string;
   readonly ttlSeconds: number;
@@ -1211,7 +1315,8 @@ interface StoredHoldRecord {
   readonly orderCode: string;
   readonly eventId: string;
   readonly eventSlug: string;
-  status: "active" | "released" | "expired";
+  status: "active" | "converted" | "released" | "expired";
+  readonly rpCode: string | null;
   readonly createdAtMs: number;
   readonly expiresAtMs: number;
   readonly seq: number;
@@ -1246,9 +1351,22 @@ interface InFlightIdempotencyEntry {
   readonly promise: Promise<InFlightHoldOutcome>;
 }
 
+export interface HoldsRuntimeController {
+  markHoldSold(
+    holdId: string,
+    orderId: string,
+    env?: Env,
+  ): Promise<{ readonly finalized: boolean; readonly seq: number }>;
+  upsertEvent(event: EventCatalogDefinition): void;
+  setEventStatus(eventId: string, status: EventCatalogDefinition["status"]): void;
+  getEventById(eventId: string): EventCatalogDefinition | null;
+}
+
 interface CreateHoldsRoutesOptions {
   readonly events?: readonly EventCatalogDefinition[] | undefined;
   readonly inventoryAdapter?: InventoryCoordinatorAdapter | undefined;
+  readonly checkoutStore?: CheckoutStore | undefined;
+  readonly onControllerReady?: ((controller: HoldsRuntimeController) => void) | undefined;
   readonly turnstileFetchImpl?: TurnstileFetchLike | undefined;
   readonly turnstileReplayStore?: TurnstileReplayStore | undefined;
   readonly turnstileSecretOverride?: string | undefined;
@@ -1578,6 +1696,9 @@ export function createHoldsRoutes(options: CreateHoldsRoutesOptions = {}): Hono<
       if (hold && hold.status === "active") {
         hold.status = "expired";
         releasePromoUsage(hold);
+        if (options.checkoutStore?.getHold(holdId)?.status === "active") {
+          options.checkoutStore.markHoldStatus(holdId, "expired");
+        }
       }
     }
   };
@@ -1587,6 +1708,9 @@ export function createHoldsRoutes(options: CreateHoldsRoutesOptions = {}): Hono<
       if (hold.status === "active" && nowMs >= hold.expiresAtMs) {
         hold.status = "expired";
         releasePromoUsage(hold);
+        if (options.checkoutStore?.getHold(hold.holdId)?.status === "active") {
+          options.checkoutStore.markHoldStatus(hold.holdId, "expired");
+        }
       }
     }
   };
@@ -1617,6 +1741,50 @@ export function createHoldsRoutes(options: CreateHoldsRoutesOptions = {}): Hono<
     if (binding) return createRealtimeBindingAdapter(binding);
     return defaultAdapter;
   };
+
+  const controller: HoldsRuntimeController = {
+    async markHoldSold(holdId: string, orderId: string, env?: Env) {
+      const hold = holdsById.get(holdId);
+      if (hold) {
+        hold.status = "converted";
+      }
+      const eventId = hold?.eventId ?? options.checkoutStore?.getHold(holdId)?.eventId;
+      if (!eventId) {
+        return { finalized: false, seq: 0 };
+      }
+      const adapter = resolveInventoryAdapter(env);
+      if (adapter.markHoldSold) {
+        return adapter.markHoldSold(eventId, holdId, orderId);
+      }
+      return { finalized: true, seq: 0 };
+    },
+    upsertEvent(event: EventCatalogDefinition) {
+      const prev = eventsById.get(event.id);
+      if (prev && prev.slug !== event.slug) {
+        eventsBySlug.delete(prev.slug);
+      }
+      eventsById.set(event.id, event);
+      eventsBySlug.set(event.slug, event);
+      for (const promo of event.promoCodes) {
+        const key = `${event.id}:${promo.code.toUpperCase()}`;
+        if (!promoRedemptions.has(key)) {
+          promoRedemptions.set(key, promo.initialRedemptions ?? 0);
+        }
+      }
+      defaultAdapter.upsertEvent(event);
+    },
+    setEventStatus(eventId: string, status: EventCatalogDefinition["status"]) {
+      const existing = eventsById.get(eventId);
+      if (!existing) return;
+      const updated: EventCatalogDefinition = { ...existing, status };
+      eventsById.set(eventId, updated);
+      eventsBySlug.set(updated.slug, updated);
+    },
+    getEventById(eventId: string) {
+      return eventsById.get(eventId) ?? null;
+    },
+  };
+  options.onControllerReady?.(controller);
 
   const syncSingleHoldExpiration = async (
     adapter: InventoryCoordinatorAdapter,
@@ -1712,9 +1880,9 @@ export function createHoldsRoutes(options: CreateHoldsRoutesOptions = {}): Hono<
     );
   });
 
-  // 2. POST /holds — Protegido con Turnstile fail-closed (`create_hold`) + Idempotency-Key + Zod
+  // 2. POST /holds — Protegido con Turnstile fail-closed (`hold_create`) + Idempotency-Key + Zod
   const turnstileMiddleware = requireTurnstile({
-    expectedAction: "create_hold",
+    expectedAction: "hold_create",
     replayStore: options.turnstileReplayStore ?? new InMemoryTurnstileReplayStore(),
     fetchImpl: options.turnstileFetchImpl,
     secretOverride: options.turnstileSecretOverride,
@@ -2404,6 +2572,7 @@ export function createHoldsRoutes(options: CreateHoldsRoutesOptions = {}): Hono<
         totalDiscountCents: toSafeNumber(totalDiscountCents),
       };
 
+      const normalizedRpCode = reqData.rpCode ? reqData.rpCode.trim().toLowerCase() : null;
       const record: StoredHoldRecord = {
         holdId,
         holdTokenHash,
@@ -2413,6 +2582,7 @@ export function createHoldsRoutes(options: CreateHoldsRoutesOptions = {}): Hono<
         eventId: event.id,
         eventSlug: event.slug,
         status: "active",
+        rpCode: normalizedRpCode,
         createdAtMs: nowMs,
         expiresAtMs: Number.isNaN(expiresAtMs) ? nowMs + HOLD_TTL_MS : expiresAtMs,
         seq: doResult.seq,
@@ -2428,9 +2598,43 @@ export function createHoldsRoutes(options: CreateHoldsRoutesOptions = {}): Hono<
             holdsById.delete(k);
           }
         }
+        while (holdsById.size >= MAX_STORED_HOLDS) {
+          const oldestHoldId = holdsById.keys().next().value;
+          if (oldestHoldId === undefined) break;
+          holdsById.delete(oldestHoldId);
+        }
       }
       holdsById.set(holdId, record);
       promoCommitted = true;
+
+      if (options.checkoutStore) {
+        await options.checkoutStore.registerHold({
+          holdId,
+          holdToken,
+          sessionId,
+          orderCode,
+          eventId: event.id,
+          eventSlug: event.slug,
+          eventTitle: event.title,
+          organizationId: event.organizer.id,
+          status: "active",
+          expiresAtMs: record.expiresAtMs,
+          feeBearer: event.feeBearer,
+          ...(event.feeSplitBuyerBps !== undefined
+            ? { splitBuyerBps: event.feeSplitBuyerBps }
+            : {}),
+          discountCents: totalDiscountCents,
+          rpCode: normalizedRpCode,
+          items: holdItemsDto.map((item) => ({
+            releaseId: item.releaseId,
+            ticketTypeId: item.ticketTypeId,
+            name: item.name,
+            kind: item.kind,
+            qty: item.qty,
+            unitPriceCents: cents(item.unitPriceCents),
+          })),
+        });
+      }
 
       const responseBody: HoldResponseDto = {
         holdId,
@@ -2440,6 +2644,7 @@ export function createHoldsRoutes(options: CreateHoldsRoutesOptions = {}): Hono<
         eventId: event.id,
         eventSlug: event.slug,
         status: "active",
+        ...(normalizedRpCode !== null ? { rpCode: normalizedRpCode } : {}),
         createdAt: new Date(record.createdAtMs).toISOString(),
         expiresAt: new Date(record.expiresAtMs).toISOString(),
         ttlSeconds: HOLD_TTL_SECONDS,
@@ -2595,7 +2800,11 @@ export function createHoldsRoutes(options: CreateHoldsRoutesOptions = {}): Hono<
       orderCode: auth.hold.orderCode,
       eventId: auth.hold.eventId,
       eventSlug: auth.hold.eventSlug,
-      status: auth.hold.status,
+      status:
+        options.checkoutStore?.getHold(auth.hold.holdId)?.status === "converted"
+          ? "converted"
+          : auth.hold.status,
+      ...(auth.hold.rpCode !== null ? { rpCode: auth.hold.rpCode } : {}),
       createdAt: new Date(auth.hold.createdAtMs).toISOString(),
       expiresAt: new Date(auth.hold.expiresAtMs).toISOString(),
       ttlSeconds: HOLD_TTL_SECONDS,
@@ -2618,6 +2827,19 @@ export function createHoldsRoutes(options: CreateHoldsRoutesOptions = {}): Hono<
     const auth = await authenticateHoldOwner(c);
     if (!auth.ok) return auth.response;
 
+    const checkoutHold = options.checkoutStore?.getHold(auth.hold.holdId);
+    if (auth.hold.status === "converted" || checkoutHold?.status === "converted") {
+      auth.hold.status = "converted";
+      return holdsErrorResponse(
+        c,
+        409,
+        "HOLD_ALREADY_CONVERTED",
+        "Esta reserva ya fue convertida en orden y no puede liberarse.",
+        false,
+        checkoutHold?.convertedOrderId ? { order_id: checkoutHold.convertedOrderId } : undefined,
+      );
+    }
+
     const nowMs = nowFn();
     const adapter = resolveInventoryAdapter(c.env);
     await syncSingleHoldExpiration(adapter, auth.hold, nowMs);
@@ -2625,6 +2847,9 @@ export function createHoldsRoutes(options: CreateHoldsRoutesOptions = {}): Hono<
     if (auth.hold.status === "active") {
       await adapter.releaseHold(auth.hold.eventId, auth.hold.holdId);
       auth.hold.status = "released";
+      if (checkoutHold && checkoutHold.status === "active") {
+        options.checkoutStore?.markHoldStatus(auth.hold.holdId, "released");
+      }
       releasePromoUsage(auth.hold);
 
       console.info(

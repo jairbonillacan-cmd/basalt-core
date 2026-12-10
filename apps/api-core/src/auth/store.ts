@@ -54,6 +54,16 @@ export interface AuthStore {
   saveOtpChallenge(record: OtpChallengeRecord): void;
   getActiveOtpChallengeByEmail(email: string): OtpChallengeRecord | null;
   incrementOtpAttempts(challengeId: string): OtpChallengeRecord | null;
+  reserveOtpAttemptAtomically(
+    challengeId: string,
+    nowMs: number,
+  ):
+    | { readonly ok: true; readonly attempts: number; readonly maxAttempts: number }
+    | {
+        readonly ok: false;
+        readonly reason: "not_found" | "expired_or_consumed" | "max_attempts_reached";
+        readonly expiresAtMs: number;
+      };
   consumeOtpChallengeAtomically(challengeId: string, nowMs: number): boolean;
 
   savePasskeyChallenge(record: PasskeyChallengeRecord): void;
@@ -64,6 +74,7 @@ export interface AuthStore {
 
   // Turnstile single-use replay guard (SHA-256 token hash -> expiry)
   markTurnstileTokenUsedIfAbsent(tokenHash: string, nowMs: number, ttlMs: number): boolean;
+  releaseTurnstileToken?(tokenHash: string): void;
 
   // Sliding-window rate limiting
   consumeRateLimitSlot(
@@ -94,6 +105,30 @@ export interface AuthStore {
   // Audit log
   appendAuditLog(entry: AuthAuditLogRecord): AuthAuditLogRecord;
   listAuditLogs(): readonly AuthAuditLogRecord[];
+}
+
+const MAX_EPHEMERAL_CHALLENGES = 5_000;
+const MAX_TURNSTILE_HASHES = 10_000;
+const MAX_RATE_BUCKETS = 20_000;
+const MAX_AUDIT_LOGS = 5_000;
+const MAX_SESSIONS = 20_000;
+
+function pruneMapByPredicateOrFifo<V>(
+  map: Map<string, V>,
+  maxSize: number,
+  isEvictable: (value: V) => boolean,
+): void {
+  if (map.size < maxSize) return;
+  for (const [key, value] of map.entries()) {
+    if (isEvictable(value)) {
+      map.delete(key);
+    }
+  }
+  while (map.size >= maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
 }
 
 export class InMemoryAuthStore implements AuthStore {
@@ -172,6 +207,21 @@ export class InMemoryAuthStore implements AuthStore {
   }
 
   createSession(session: AuthSessionRecord): AuthSessionRecord {
+    const nowMs = Date.now();
+    if (this.sessionsById.size >= MAX_SESSIONS) {
+      for (const [id, existing] of this.sessionsById.entries()) {
+        if (existing.revokedAt !== null || Date.parse(existing.expiresAt) <= nowMs) {
+          this.sessionsById.delete(id);
+          this.sessionsByHash.delete(existing.tokenHash);
+        }
+      }
+      while (this.sessionsById.size >= MAX_SESSIONS) {
+        const oldest = this.sessionsById.entries().next().value;
+        if (!oldest) break;
+        this.sessionsById.delete(oldest[0]);
+        this.sessionsByHash.delete(oldest[1].tokenHash);
+      }
+    }
     this.sessionsById.set(session.id, session);
     this.sessionsByHash.set(session.tokenHash, session);
     return session;
@@ -252,6 +302,16 @@ export class InMemoryAuthStore implements AuthStore {
       // Invalidar cualquier OTP previo del mismo correo para evitar apilamiento paralelo
       this.otpById.set(previous.id, { ...previous, consumedAtMs: record.createdAtMs });
     }
+    pruneMapByPredicateOrFifo(
+      this.otpById,
+      MAX_EPHEMERAL_CHALLENGES,
+      (entry) => entry.consumedAtMs !== null || entry.expiresAtMs <= record.createdAtMs,
+    );
+    pruneMapByPredicateOrFifo(
+      this.otpByEmail,
+      MAX_EPHEMERAL_CHALLENGES,
+      (entry) => entry.consumedAtMs !== null || entry.expiresAtMs <= record.createdAtMs,
+    );
     const normalizedRecord: OtpChallengeRecord = { ...record, email: emailKey };
     this.otpByEmail.set(emailKey, normalizedRecord);
     this.otpById.set(normalizedRecord.id, normalizedRecord);
@@ -274,10 +334,43 @@ export class InMemoryAuthStore implements AuthStore {
     return updated;
   }
 
+  reserveOtpAttemptAtomically(
+    challengeId: string,
+    nowMs: number,
+  ):
+    | { readonly ok: true; readonly attempts: number; readonly maxAttempts: number }
+    | {
+        readonly ok: false;
+        readonly reason: "not_found" | "expired_or_consumed" | "max_attempts_reached";
+        readonly expiresAtMs: number;
+      } {
+    const existing = this.otpById.get(challengeId);
+    if (!existing) {
+      return { ok: false, reason: "not_found", expiresAtMs: nowMs };
+    }
+    if (existing.consumedAtMs !== null || nowMs > existing.expiresAtMs) {
+      return { ok: false, reason: "expired_or_consumed", expiresAtMs: existing.expiresAtMs };
+    }
+    if (existing.attempts >= existing.maxAttempts) {
+      return { ok: false, reason: "max_attempts_reached", expiresAtMs: existing.expiresAtMs };
+    }
+    const nextAttempts = existing.attempts + 1;
+    const updated: OtpChallengeRecord = { ...existing, attempts: nextAttempts };
+    this.otpById.set(challengeId, updated);
+    if (this.otpByEmail.get(existing.email)?.id === challengeId) {
+      this.otpByEmail.set(existing.email, updated);
+    }
+    return { ok: true, attempts: nextAttempts, maxAttempts: existing.maxAttempts };
+  }
+
   consumeOtpChallengeAtomically(challengeId: string, nowMs: number): boolean {
     const existing = this.otpById.get(challengeId);
     if (!existing) return false;
-    if (existing.consumedAtMs !== null || nowMs > existing.expiresAtMs) {
+    if (
+      existing.consumedAtMs !== null ||
+      nowMs > existing.expiresAtMs ||
+      existing.attempts > existing.maxAttempts
+    ) {
       return false;
     }
     const updated: OtpChallengeRecord = { ...existing, consumedAtMs: nowMs };
@@ -289,6 +382,12 @@ export class InMemoryAuthStore implements AuthStore {
   }
 
   savePasskeyChallenge(record: PasskeyChallengeRecord): void {
+    const nowMs = Date.now();
+    pruneMapByPredicateOrFifo(
+      this.passkeyChallenges,
+      MAX_EPHEMERAL_CHALLENGES,
+      (entry) => entry.consumedAtMs !== null || entry.expiresAtMs <= nowMs,
+    );
     this.passkeyChallenges.set(record.challenge, record);
   }
 
@@ -307,6 +406,12 @@ export class InMemoryAuthStore implements AuthStore {
   }
 
   saveOAuthTransaction(record: OAuthTransactionRecord): void {
+    const nowMs = Date.now();
+    pruneMapByPredicateOrFifo(
+      this.oauthTransactions,
+      MAX_EPHEMERAL_CHALLENGES,
+      (entry) => entry.consumedAtMs !== null || entry.expiresAtMs <= nowMs,
+    );
     this.oauthTransactions.set(record.state, record);
   }
 
@@ -322,16 +427,21 @@ export class InMemoryAuthStore implements AuthStore {
   }
 
   markTurnstileTokenUsedIfAbsent(tokenHash: string, nowMs: number, ttlMs: number): boolean {
-    // Limpieza perezosa de hashes expirados
-    for (const [hash, exp] of this.usedTurnstileHashes.entries()) {
-      if (exp <= nowMs) this.usedTurnstileHashes.delete(hash);
-    }
     const existingExp = this.usedTurnstileHashes.get(tokenHash);
     if (existingExp !== undefined && existingExp > nowMs) {
       return false;
     }
+    pruneMapByPredicateOrFifo(
+      this.usedTurnstileHashes,
+      MAX_TURNSTILE_HASHES,
+      (exp) => exp <= nowMs,
+    );
     this.usedTurnstileHashes.set(tokenHash, nowMs + ttlMs);
     return true;
+  }
+
+  releaseTurnstileToken(tokenHash: string): void {
+    this.usedTurnstileHashes.delete(tokenHash);
   }
 
   consumeRateLimitSlot(
@@ -353,6 +463,14 @@ export class InMemoryAuthStore implements AuthStore {
         remaining: 0,
         retryAfterSeconds: Math.ceil(retryAfterMs / 1000),
       };
+    }
+
+    if (!this.rateBuckets.has(bucketKey) && this.rateBuckets.size >= MAX_RATE_BUCKETS) {
+      pruneMapByPredicateOrFifo(
+        this.rateBuckets,
+        MAX_RATE_BUCKETS,
+        (timestamps) => timestamps.length === 0 || (timestamps[timestamps.length - 1] ?? 0) <= cutoff,
+      );
     }
 
     active.push(nowMs);
@@ -449,6 +567,9 @@ export class InMemoryAuthStore implements AuthStore {
   }
 
   appendAuditLog(entry: AuthAuditLogRecord): AuthAuditLogRecord {
+    if (this.auditLogs.length >= MAX_AUDIT_LOGS) {
+      this.auditLogs.splice(0, this.auditLogs.length - MAX_AUDIT_LOGS + 1);
+    }
     this.auditLogs.push(entry);
     return entry;
   }

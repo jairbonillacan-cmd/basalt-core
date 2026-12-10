@@ -7,6 +7,7 @@
 
 import { generateUuidV7 } from "@eventos/ticketing-domain";
 import { Hono, type Context } from "hono";
+import { sha256Base64Url } from "./crypto";
 import { completeOAuthCallback, startOAuthAuthorization } from "./oauth";
 import { requestEmailOtp, verifyEmailOtp } from "./otp";
 import {
@@ -435,6 +436,10 @@ export function createAuthRoutes(existingService?: AuthService): Hono<AuthAppEnv
     );
   });
 
+const PASSKEY_OPTIONS_IP_LIMIT = 60;
+const OAUTH_START_IP_LIMIT = 60;
+const PUBLIC_AUTH_START_WINDOW_MS = 15 * 60 * 1000;
+
   // 6. Passkeys WebAuthn — Generación de opciones (Conditional / Modal / Immediate / Step-Up Reauth)
   router.post("/passkey/login/options", async (c) => {
     const cfg = service.resolveConfig(c.env);
@@ -449,28 +454,49 @@ export function createAuthRoutes(existingService?: AuthService): Hono<AuthAppEnv
       );
     }
 
+    const remoteIp = extractClientIp(c.req.raw, cfg.environment);
+    const ipHash = await sha256Base64Url(`passkey-opt-ip:${remoteIp}`);
+    const slot = service.store.consumeRateLimitSlot(
+      `passkey:opt:ip:${ipHash}`,
+      PASSKEY_OPTIONS_IP_LIMIT,
+      PUBLIC_AUTH_START_WINDOW_MS,
+      service.nowMs(),
+    );
+    if (!slot.allowed) {
+      c.header("Retry-After", String(slot.retryAfterSeconds));
+      return authErrorResponse(
+        c,
+        429,
+        "RATE_LIMITED",
+        "Demasiadas solicitudes de Passkey. Intenta nuevamente en unos minutos.",
+        true,
+        { retry_after_seconds: slot.retryAfterSeconds },
+      );
+    }
+
     let mode: Exclude<PasskeyChallengeMode, "register"> = "conditional";
-    const contentLength = c.req.header("Content-Length");
-    if (contentLength !== "0") {
+    const rawText = await c.req.text();
+    if (rawText.trim().length > 0) {
+      let rawBody: unknown;
       try {
-        const rawBody: unknown = await c.req.json();
-        const body = parseStrictJsonObject(rawBody, PASSKEY_OPTIONS_KEYS);
-        if (!body) {
-          return authErrorResponse(c, 400, "VALIDATION_ERROR", "Payload inválido para Passkey.", false);
-        }
-        if (body.mode !== undefined) {
-          if (
-            body.mode !== "conditional" &&
-            body.mode !== "modal" &&
-            body.mode !== "immediate" &&
-            body.mode !== "reauth"
-          ) {
-            return authErrorResponse(c, 400, "VALIDATION_ERROR", "Modo de Passkey inválido.", false);
-          }
-          mode = body.mode;
-        }
+        rawBody = JSON.parse(rawText);
       } catch {
-        // Permite POST sin cuerpo usando el modo por defecto `conditional`
+        return authErrorResponse(c, 400, "VALIDATION_ERROR", "Cuerpo JSON malformado.", false);
+      }
+      const body = parseStrictJsonObject(rawBody, PASSKEY_OPTIONS_KEYS);
+      if (!body) {
+        return authErrorResponse(c, 400, "VALIDATION_ERROR", "Payload inválido para Passkey.", false);
+      }
+      if (body.mode !== undefined) {
+        if (
+          body.mode !== "conditional" &&
+          body.mode !== "modal" &&
+          body.mode !== "immediate" &&
+          body.mode !== "reauth"
+        ) {
+          return authErrorResponse(c, 400, "VALIDATION_ERROR", "Modo de Passkey inválido.", false);
+        }
+        mode = body.mode;
       }
     }
 
@@ -562,7 +588,16 @@ export function createAuthRoutes(existingService?: AuthService): Hono<AuthAppEnv
         );
       }
       const stepUpAt = new Date(service.nowMs()).toISOString();
-      service.store.stampSessionStepUp(activeAuth.session.id, stepUpAt);
+      const stamped = service.store.stampSessionStepUp(activeAuth.session.id, stepUpAt);
+      if (!stamped) {
+        return authErrorResponse(
+          c,
+          401,
+          "AUTH_REQUIRED",
+          "La sesión fue revocada antes de completar el step-up.",
+          false,
+        );
+      }
       return c.json(
         {
           authenticated: true,
@@ -717,6 +752,26 @@ export function createAuthRoutes(existingService?: AuthService): Hono<AuthAppEnv
         "AUTH_CONFIG_INVALID",
         "Configuración OAuth no disponible.",
         false,
+      );
+    }
+
+    const remoteIp = extractClientIp(c.req.raw, cfg.environment);
+    const ipHash = await sha256Base64Url(`oauth-start-ip:${remoteIp}`);
+    const slot = service.store.consumeRateLimitSlot(
+      `oauth:start:ip:${ipHash}`,
+      OAUTH_START_IP_LIMIT,
+      PUBLIC_AUTH_START_WINDOW_MS,
+      service.nowMs(),
+    );
+    if (!slot.allowed) {
+      c.header("Retry-After", String(slot.retryAfterSeconds));
+      return authErrorResponse(
+        c,
+        429,
+        "RATE_LIMITED",
+        "Demasiadas solicitudes de inicio OAuth. Intenta nuevamente en unos minutos.",
+        true,
+        { retry_after_seconds: slot.retryAfterSeconds },
       );
     }
 
