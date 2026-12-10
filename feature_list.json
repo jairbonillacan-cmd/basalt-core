@@ -310,7 +310,7 @@
       "depends_on": ["F1-009"],
       "verification_command": "pnpm --filter @eventos/web-storefront test -- custom-host",
       "artifacts_required": ["Host header -> org slug routing test", "Turnstile dynamic hostname allowlist test", "SiteFooter showPoweredBy verified"],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F3-001",

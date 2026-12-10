@@ -12,6 +12,7 @@ export default {
       traces: { enabled: true, headSamplingRate: 0.05 },
     },
     env: {
+      ENVIRONMENT: { type: "text", value: "development" },
       PUBLIC_APP_URL: { type: "text", value: "http://localhost:3000" },
       PUBLIC_API_URL: { type: "text", value: "http://127.0.0.1:8787" },
       PUBLIC_RT_URL: { type: "text", value: "ws://127.0.0.1:8788" },

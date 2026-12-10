@@ -52,6 +52,11 @@ import {
 } from "./routes/v1/checkout";
 import { createCrmRoutes, createCrmStore, type CrmStore } from "./routes/v1/crm";
 import {
+  createCustomDomainsStore,
+  createDomainsRoutes,
+  type CustomDomainsStore,
+} from "./routes/v1/domains";
+import {
   createHoldsRoutes,
   type EventCatalogDefinition,
   type HoldsRuntimeController,
@@ -445,6 +450,7 @@ export interface ApiCoreAppBundle {
   readonly onboardingStore: OnboardingStore;
   readonly checkoutStore: CheckoutStore;
   readonly crmStore: CrmStore;
+  readonly customDomainsStore: CustomDomainsStore;
   readonly rpsStore: RpsStore;
   readonly seatLocksStore: SeatLocksStore;
   readonly studioEventsStore: StudioEventsStore;
@@ -462,6 +468,7 @@ export function createApiCoreApp(): ApiCoreAppBundle {
   const onboardingStore = createOnboardingStore();
   const checkoutStore = createCheckoutStore();
   const crmStore = createCrmStore({ seedDemoData: true });
+  const customDomainsStore = createCustomDomainsStore();
   const rpsStore = createRpsStore();
   const seatLocksStore = createSeatLocksStore({ seedDemoData: true });
   const studioEventsStore = createStudioEventsStore({ seedDemoData: true });
@@ -1053,6 +1060,15 @@ export function createApiCoreApp(): ApiCoreAppBundle {
   );
   apiApp.route(
     "/api/v1",
+    createDomainsRoutes({
+      authService,
+      store: customDomainsStore,
+      resolveOrganization: (orgId) =>
+        onboardingStore.getOrganizationById(orgId) ?? authService.store.getOrganizationById(orgId),
+    }),
+  );
+  apiApp.route(
+    "/api/v1",
     createWaitlistResaleRoutes({
       authService,
       store: waitlistResaleStore,
@@ -1139,6 +1155,7 @@ export function createApiCoreApp(): ApiCoreAppBundle {
     onboardingStore,
     checkoutStore,
     crmStore,
+    customDomainsStore,
     rpsStore,
     seatLocksStore,
     studioEventsStore,

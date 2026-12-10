@@ -5,7 +5,8 @@
  */
 
 const ALLOWED_PUBLIC_QUERY_PARAMS = new Set(["page"]);
-const CACHE_TAG_RE = /^(feed|static|sitemap|(city|cat|org|event):[a-z0-9-]+|og:(event|org):[a-z0-9-]+)$/;
+const CACHE_TAG_RE =
+  /^(feed|static|sitemap|(city|cat|org|event):[a-z0-9-]+|og:(event|org):[a-z0-9-]+|custom-host:[a-z0-9.-]+)$/;
 const MAX_TRACKED_URLS_PER_TAG = 1024;
 
 export interface StorefrontCacheEnv {

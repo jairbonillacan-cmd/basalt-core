@@ -11,8 +11,18 @@
 
 import handler from "@tanstack/react-start/server-entry";
 import { resolveStorefrontEventDetail } from "./features/event-detail/event-pricing";
-import { buildRpRedirectResponse, resolvePublicOrganizer } from "./features/org-profile/org-data";
+import {
+  buildRpRedirectResponse,
+  resolvePublicOrganizer,
+  resolveRpShortLink,
+} from "./features/org-profile/org-data";
 import { renderOgCardResponse } from "./features/share-canvas/og-edge";
+import {
+  applyCustomHostResponseHeaders,
+  buildCustomHostRpRedirectResponse,
+  createCustomHostRegistry,
+  resolveCustomHostRequest,
+} from "./middleware/custom-host";
 import { resolveTaxonomyPath } from "./routes/taxonomy/-resolver";
 import { buildSitemapResponse } from "./routes/taxonomy/-sitemaps";
 import {
@@ -25,6 +35,18 @@ import {
 } from "./server/edge-cache";
 
 const edgeCache = new EdgeTagCache("eventos-storefront-html");
+const customHostRegistry = createCustomHostRegistry({
+  records: [
+    {
+      hostname: "boletos.solaris.mx",
+      organizationId: "019b04a2-8c1e-7a21-b410-9f4a20260011",
+      orgSlug: "solaris-mx",
+      status: "active",
+      sslStatus: "active",
+      trustTier: 3,
+    },
+  ],
+});
 
 const PUBLIC_FEED_CACHE = "public, max-age=60, s-maxage=300, stale-while-revalidate=3600";
 const STATIC_EDGE_CACHE = "public, max-age=300, s-maxage=3600, stale-while-revalidate=7200";
@@ -91,6 +113,150 @@ export default {
     }
 
     const isHead = request.method === "HEAD";
+
+    // 1b. Resolución de dominios personalizados Tier 3 (Cloudflare for SaaS custom.eventos.now)
+    const hostRoute = resolveCustomHostRequest(request, customHostRegistry, {
+      environment: env?.ENVIRONMENT,
+    });
+    if (hostRoute.kind === "invalid_host") {
+      return Response.json(
+        { ok: false, error: { code: hostRoute.code, message: hostRoute.message } },
+        {
+          status: 400,
+          headers: {
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+          },
+        },
+      );
+    }
+    if (hostRoute.kind === "unknown_host") {
+      return new Response(isHead ? null : "Not Found", {
+        status: 404,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    }
+    if (hostRoute.kind === "custom_host_static") {
+      return handler.fetch(request);
+    }
+    if (hostRoute.kind === "custom_host_seo") {
+      const { response } = await edgeCache.matchOrFill({
+        request,
+        cacheControl: STATIC_EDGE_CACHE,
+        cacheTags: hostRoute.cacheTags,
+        htmlSecurityHeaders: false,
+        allowedQueryParams: NO_QUERY_ALLOWLIST,
+        renderInner: async () => {
+          const seoHeaders = new Headers({ "Content-Type": hostRoute.contentType });
+          applyCustomHostResponseHeaders(seoHeaders, {
+            hostname: hostRoute.hostname,
+            orgSlug: hostRoute.orgSlug,
+            canonicalOrigin: hostRoute.canonicalOrigin,
+            canonicalPath: hostRoute.pathname,
+          });
+          return new Response(hostRoute.body, { status: 200, headers: seoHeaders });
+        },
+      });
+      return response;
+    }
+    if (hostRoute.kind === "custom_host_rp") {
+      const rpTarget = resolveRpShortLink(hostRoute.rpCode);
+      if (rpTarget && rpTarget.orgSlug === hostRoute.orgSlug) {
+        const rpRes = buildCustomHostRpRedirectResponse(hostRoute, rpTarget.redirectPath);
+        if (rpRes) return rpRes;
+      }
+      const nfHeaders = new Headers({
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      applyCustomHostResponseHeaders(nfHeaders, {
+        hostname: hostRoute.hostname,
+        orgSlug: hostRoute.orgSlug,
+        canonicalOrigin: hostRoute.canonicalOrigin,
+      });
+      return new Response(isHead ? null : "Not Found", { status: 404, headers: nfHeaders });
+    }
+    if (hostRoute.kind === "custom_host_rewrite") {
+      const { response } = await edgeCache.matchOrFill({
+        request,
+        cacheControl: PUBLIC_FEED_CACHE,
+        cacheTags: hostRoute.cacheTags,
+        allowedQueryParams: NO_QUERY_ALLOWLIST,
+        renderInner: async (innerReq) => {
+          const rewritten = new Request(hostRoute.rewrittenUrl, innerReq);
+          const rendered = await handler.fetch(rewritten);
+          const headers = new Headers(rendered.headers);
+          applyCustomHostResponseHeaders(headers, {
+            hostname: hostRoute.hostname,
+            orgSlug: hostRoute.orgSlug,
+            canonicalOrigin: hostRoute.canonicalOrigin,
+            canonicalPath: hostRoute.originalPathname,
+          });
+          return new Response(rendered.body, {
+            status: rendered.status,
+            statusText: rendered.statusText,
+            headers,
+          });
+        },
+      });
+      return response;
+    }
+    if (hostRoute.kind === "custom_host_platform_route") {
+      if (hostRoute.cachePolicy === "public") {
+        const { response } = await edgeCache.matchOrFill({
+          request,
+          cacheControl: STATIC_EDGE_CACHE,
+          cacheTags: hostRoute.cacheTags,
+          allowedQueryParams: NO_QUERY_ALLOWLIST,
+          renderInner: async (innerReq) => {
+            const rendered = await handler.fetch(innerReq);
+            const headers = new Headers(rendered.headers);
+            applyCustomHostResponseHeaders(headers, {
+              hostname: hostRoute.hostname,
+              orgSlug: hostRoute.orgSlug,
+              canonicalOrigin: hostRoute.canonicalOrigin,
+              canonicalPath: hostRoute.pathname,
+            });
+            return new Response(rendered.body, {
+              status: rendered.status,
+              statusText: rendered.statusText,
+              headers,
+            });
+          },
+        });
+        return response;
+      }
+      const privRes = await handler.fetch(request);
+      const privHeaders = new Headers(privRes.headers);
+      privHeaders.delete("set-cookie");
+      privHeaders.set("Cache-Control", "private, no-store");
+      applyCustomHostResponseHeaders(privHeaders, {
+        hostname: hostRoute.hostname,
+        orgSlug: hostRoute.orgSlug,
+        canonicalOrigin: hostRoute.canonicalOrigin,
+      });
+      if (isHead) void privRes.body?.cancel();
+      return new Response(isHead ? null : privRes.body, {
+        status: privRes.status,
+        headers: privHeaders,
+      });
+    }
+    if (hostRoute.kind === "not_found") {
+      const nfHeaders = new Headers({
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      applyCustomHostResponseHeaders(nfHeaders, {
+        hostname: hostRoute.hostname,
+        orgSlug: hostRoute.orgSlug,
+        canonicalOrigin: hostRoute.canonicalOrigin,
+      });
+      return new Response(isHead ? null : "Not Found", { status: 404, headers: nfHeaders });
+    }
 
     // 2. Assets estáticos (Vite/Cloudflare Static Assets) pasan sin envolver
     if (isStaticAssetPath(pathname)) {
