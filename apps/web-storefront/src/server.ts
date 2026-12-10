@@ -11,6 +11,7 @@
 import handler from "@tanstack/react-start/server-entry";
 import { resolveStorefrontEventDetail } from "./features/event-detail/event-pricing";
 import { buildRpRedirectResponse, resolvePublicOrganizer } from "./features/org-profile/org-data";
+import { renderOgCardResponse } from "./features/share-canvas/og-edge";
 import { resolveTaxonomyPath } from "./routes/taxonomy/-resolver";
 import { buildSitemapResponse } from "./routes/taxonomy/-sitemaps";
 import { EdgeTagCache, parsePurgeTagsPayload } from "./server/edge-cache";
@@ -161,6 +162,14 @@ export default {
         if (rpRedirect) {
           return rpRedirect;
         }
+      }
+    }
+
+    // 5f. Tarjetas OG dinámicas 1200x630 `/og/event/:slug` y `/og/org/:slug`
+    if (pathname.startsWith("/og/")) {
+      const ogRes = renderOgCardResponse(pathname);
+      if (ogRes) {
+        return ogRes;
       }
     }
 

@@ -41,6 +41,7 @@ import { createHoldsRoutes } from "./routes/v1/holds";
 import { createRpsRoutes } from "./routes/v1/rps";
 import { createCheckoutRoutes, createCheckoutStore } from "./routes/v1/checkout";
 import { createStudioEventsRoutes } from "./routes/v1/studio-events";
+import { createOgRoutes } from "./routes/v1/og";
 import { createWebhookRoutes } from "./routes/webhooks";
 
 type AppEnv = {
@@ -234,6 +235,7 @@ app.route("/api/webhooks", createWebhookRoutes({ store: checkoutStore }));
 
 app.route("/api/v1/catalog", createCatalogRoutes());
 app.route("/api/v1/search", createSearchRoutes());
+app.route("/api/v1/og", createOgRoutes());
 
 app.post("/api/v1/fees/simulate", async (c) => {
   let body: unknown;

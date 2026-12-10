@@ -10,8 +10,9 @@
 import { cents, formatMxnCents } from "@eventos/ticketing-domain/money";
 import { Button, Chip, CopyButton, Surface, Tabs, TicketPass } from "@eventos/ui";
 import { Link } from "@tanstack/react-router";
-import { ShieldCheck, Sun, Ticket } from "lucide-react";
+import { Share2, ShieldCheck, Sun, Ticket } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ShareTicketInput } from "../share-canvas/brand-draw";
 import { encodeQrSvgData } from "./qr-svg";
 import {
   DEMO_WALLET_TICKETS,
@@ -22,6 +23,26 @@ import {
 } from "./wallet-data";
 
 const TicketsEmptyState = lazy(() => import("./TicketsEmptyState"));
+const ShareTicketDrawer = lazy(() => import("../share-canvas/ShareTicketDrawer"));
+
+/** Proyecta únicamente metadatos públicos seguros hacia ShareTicketDrawer (jamás `qrPayload` ni `shortCode`). */
+function toPublicShareInput(ticket: WalletTicketPass): ShareTicketInput {
+  return {
+    orderCode: ticket.orderCode,
+    eventSlug: ticket.eventSlug,
+    eventTitle: ticket.eventTitle,
+    organizerName: ticket.organizerName,
+    tierLabel: ticket.tierLabel,
+    venue: ticket.venue,
+    city: ticket.city,
+    month: ticket.month,
+    day: ticket.day,
+    dateLabel: ticket.dateLabel,
+    seatLabel: ticket.seatLabel,
+    status: ticket.status,
+    stampSublabel: ticket.stampSublabel,
+  };
+}
 
 interface WakeLockSentinelLike {
   release(): Promise<void>;
@@ -77,8 +98,10 @@ export default function TicketsWalletView({
   const [gateBrightness, setGateBrightness] = useState(false);
   const [forceEmpty, setForceEmpty] = useState(false);
   const [focusedTicketId, setFocusedTicketId] = useState<string | null>(null);
+  const [shareTicket, setShareTicket] = useState<ShareTicketInput | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
+  const shareTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   // Permite probar el estado vacío accesible vía `/tickets?empty=1` sin desajuste de hidratación SSR
   useEffect(() => {
@@ -165,6 +188,20 @@ export default function TicketsWalletView({
       `Mostrando pase ${ticket.shortCode} de ${ticket.eventTitle} en modo brillo de puerta.`,
     );
   };
+
+  const handleOpenShareDrawer = (ticket: WalletTicketPass, trigger: HTMLButtonElement) => {
+    shareTriggerRef.current = trigger;
+    setShareTicket(toPublicShareInput(ticket));
+  };
+
+  const handleCloseShareDrawer = useCallback(() => {
+    setShareTicket(null);
+    const trigger = shareTriggerRef.current;
+    shareTriggerRef.current = null;
+    if (trigger && trigger.isConnected) {
+      trigger.focus();
+    }
+  }, []);
 
   const tabItems = useMemo(
     () => [
@@ -467,6 +504,23 @@ export default function TicketsWalletView({
                           size="sm"
                         />
 
+                        <Button
+                          variant="surface"
+                          size="sm"
+                          shape="pill"
+                          data-testid={`share-ticket-btn-${ticket.shortCode}`}
+                          leftIcon={<Share2 className="size-3.5" aria-hidden="true" />}
+                          onClick={(event) =>
+                            handleOpenShareDrawer(ticket, event.currentTarget)
+                          }
+                        >
+                          Compartir
+                          <span className="ev-sr-only">
+                            {" "}
+                            entrada / Story · {ticket.eventTitle}
+                          </span>
+                        </Button>
+
                         <Link
                           to="/e/$slug"
                           params={{ slug: ticket.eventSlug }}
@@ -492,6 +546,27 @@ export default function TicketsWalletView({
           </ul>
         )}
       </div>
+
+      {/* Drawer lazy-loaded estrictamente al pulsar "Compartir" (0 bytes en carga inicial de /tickets) */}
+      {shareTicket ? (
+        <Suspense
+          fallback={
+            <div
+              role="status"
+              aria-live="polite"
+              className="fixed top-4 right-4 z-50 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] px-4 py-2 text-xs font-medium text-[var(--ev-on-bg)] shadow-[var(--ev-shadow-md)]"
+            >
+              Preparando tarjeta compartible…
+            </div>
+          }
+        >
+          <ShareTicketDrawer
+            open
+            ticket={shareTicket}
+            onClose={handleCloseShareDrawer}
+          />
+        </Suspense>
+      ) : null}
     </section>
   );
 }

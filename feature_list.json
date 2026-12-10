@@ -178,7 +178,7 @@
       "depends_on": ["F1-007"],
       "verification_command": "pnpm test:e2e -- --grep @rf06-share",
       "artifacts_required": ["Canvas PNG render <600ms client-side proof", "OG card 1200x630 visual check", "lazy-load verified by size-limit"],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F1-009",
