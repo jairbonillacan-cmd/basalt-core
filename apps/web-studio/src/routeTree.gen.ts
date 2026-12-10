@@ -11,9 +11,11 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as OnboardingRouteImport } from './routes/onboarding'
+import { Route as BoxOfficeIndexRouteImport } from './routes/box-office/index'
 import { Route as CrmIndexRouteImport } from './routes/crm/index'
 import { Route as EventsIndexRouteImport } from './routes/events/index'
 import { Route as EventsEventIdRouteImport } from './routes/events/$eventId'
+import { Route as EventsFlyerCopilotRouteImport } from './routes/events/flyer-copilot'
 import { Route as EventsNewRouteImport } from './routes/events/new'
 import { Route as EventsVenueMapRouteImport } from './routes/events/venue-map'
 
@@ -25,6 +27,11 @@ const IndexRoute = IndexRouteImport.update({
 const OnboardingRoute = OnboardingRouteImport.update({
   id: '/onboarding',
   path: '/onboarding',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const BoxOfficeIndexRoute = BoxOfficeIndexRouteImport.update({
+  id: '/box-office/',
+  path: '/box-office/',
   getParentRoute: () => rootRouteImport,
 } as any)
 const CrmIndexRoute = CrmIndexRouteImport.update({
@@ -42,6 +49,11 @@ const EventsEventIdRoute = EventsEventIdRouteImport.update({
   path: '/events/$eventId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const EventsFlyerCopilotRoute = EventsFlyerCopilotRouteImport.update({
+  id: '/events/flyer-copilot',
+  path: '/events/flyer-copilot',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const EventsNewRoute = EventsNewRouteImport.update({
   id: '/events/new',
   path: '/events/new',
@@ -57,8 +69,10 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/onboarding': typeof OnboardingRoute
   '/events/$eventId': typeof EventsEventIdRoute
+  '/events/flyer-copilot': typeof EventsFlyerCopilotRoute
   '/events/new': typeof EventsNewRoute
   '/events/venue-map': typeof EventsVenueMapRoute
+  '/box-office/': typeof BoxOfficeIndexRoute
   '/crm/': typeof CrmIndexRoute
   '/events/': typeof EventsIndexRoute
 }
@@ -66,8 +80,10 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/onboarding': typeof OnboardingRoute
   '/events/$eventId': typeof EventsEventIdRoute
+  '/events/flyer-copilot': typeof EventsFlyerCopilotRoute
   '/events/new': typeof EventsNewRoute
   '/events/venue-map': typeof EventsVenueMapRoute
+  '/box-office': typeof BoxOfficeIndexRoute
   '/crm': typeof CrmIndexRoute
   '/events': typeof EventsIndexRoute
 }
@@ -76,8 +92,10 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/onboarding': typeof OnboardingRoute
   '/events/$eventId': typeof EventsEventIdRoute
+  '/events/flyer-copilot': typeof EventsFlyerCopilotRoute
   '/events/new': typeof EventsNewRoute
   '/events/venue-map': typeof EventsVenueMapRoute
+  '/box-office/': typeof BoxOfficeIndexRoute
   '/crm/': typeof CrmIndexRoute
   '/events/': typeof EventsIndexRoute
 }
@@ -87,8 +105,10 @@ export interface FileRouteTypes {
     | '/'
     | '/onboarding'
     | '/events/$eventId'
+    | '/events/flyer-copilot'
     | '/events/new'
     | '/events/venue-map'
+    | '/box-office/'
     | '/crm/'
     | '/events/'
   fileRoutesByTo: FileRoutesByTo
@@ -96,8 +116,10 @@ export interface FileRouteTypes {
     | '/'
     | '/onboarding'
     | '/events/$eventId'
+    | '/events/flyer-copilot'
     | '/events/new'
     | '/events/venue-map'
+    | '/box-office'
     | '/crm'
     | '/events'
   id:
@@ -105,8 +127,10 @@ export interface FileRouteTypes {
     | '/'
     | '/onboarding'
     | '/events/$eventId'
+    | '/events/flyer-copilot'
     | '/events/new'
     | '/events/venue-map'
+    | '/box-office/'
     | '/crm/'
     | '/events/'
   fileRoutesById: FileRoutesById
@@ -115,8 +139,10 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   OnboardingRoute: typeof OnboardingRoute
   EventsEventIdRoute: typeof EventsEventIdRoute
+  EventsFlyerCopilotRoute: typeof EventsFlyerCopilotRoute
   EventsNewRoute: typeof EventsNewRoute
   EventsVenueMapRoute: typeof EventsVenueMapRoute
+  BoxOfficeIndexRoute: typeof BoxOfficeIndexRoute
   CrmIndexRoute: typeof CrmIndexRoute
   EventsIndexRoute: typeof EventsIndexRoute
 }
@@ -135,6 +161,13 @@ declare module '@tanstack/react-router' {
       path: '/onboarding'
       fullPath: '/onboarding'
       preLoaderRoute: typeof OnboardingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/box-office/': {
+      id: '/box-office/'
+      path: '/box-office'
+      fullPath: '/box-office/'
+      preLoaderRoute: typeof BoxOfficeIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/crm/': {
@@ -158,6 +191,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof EventsEventIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/events/flyer-copilot': {
+      id: '/events/flyer-copilot'
+      path: '/events/flyer-copilot'
+      fullPath: '/events/flyer-copilot'
+      preLoaderRoute: typeof EventsFlyerCopilotRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/events/new': {
       id: '/events/new'
       path: '/events/new'
@@ -179,8 +219,10 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   OnboardingRoute: OnboardingRoute,
   EventsEventIdRoute: EventsEventIdRoute,
+  EventsFlyerCopilotRoute: EventsFlyerCopilotRoute,
   EventsNewRoute: EventsNewRoute,
   EventsVenueMapRoute: EventsVenueMapRoute,
+  BoxOfficeIndexRoute: BoxOfficeIndexRoute,
   CrmIndexRoute: CrmIndexRoute,
   EventsIndexRoute: EventsIndexRoute,
 }

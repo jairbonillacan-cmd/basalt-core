@@ -74,3 +74,4 @@ export {
 } from "./scanner/vision-camera-scanner";
 
 export * from "./cashless-pos/index";
+export * from "./box-office/index";

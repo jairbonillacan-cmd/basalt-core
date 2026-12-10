@@ -334,7 +334,7 @@
       "depends_on": ["F1-010", "F1-012"],
       "verification_command": "pnpm test:e2e -- --grep @rf10-box-office",
       "artifacts_required": ["cash order instant Ed25519 issuance pass", "shift reconciliation report check"],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F3-003",
