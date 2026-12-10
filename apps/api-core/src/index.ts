@@ -41,6 +41,7 @@ import { createHoldsRoutes } from "./routes/v1/holds";
 import { createRpsRoutes } from "./routes/v1/rps";
 import { createCheckoutRoutes, createCheckoutStore } from "./routes/v1/checkout";
 import { createStudioEventsRoutes } from "./routes/v1/studio-events";
+import { createStudioFinanceRoutes } from "./routes/v1/studio-finance";
 import { createOgRoutes } from "./routes/v1/og";
 import { createWebhookRoutes } from "./routes/webhooks";
 
@@ -231,6 +232,7 @@ app.route("/api/v1/orgs", createOrgsOnboardingRoutes({ authService, store: onboa
 app.route("/api/v1", createHoldsRoutes());
 app.route("/api/v1", createCheckoutRoutes({ store: checkoutStore, onboardingStore }));
 app.route("/api/v1/studio", createStudioEventsRoutes({ authService, onboardingStore }));
+app.route("/api/v1/studio", createStudioFinanceRoutes({ authService }));
 app.route("/api/webhooks", createWebhookRoutes({ store: checkoutStore }));
 
 app.route("/api/v1/catalog", createCatalogRoutes());

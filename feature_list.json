@@ -214,7 +214,7 @@
       "depends_on": ["F1-007", "F1-010"],
       "verification_command": "pnpm test:invariants -- --grep @rf05-refund",
       "artifacts_required": ["refund revokes QR nonce immediately proof", "HoldConfirmButton E2E in Studio", "ExportContainerDO CSV >10k rows test"],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F1-012",

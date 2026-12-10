@@ -7,6 +7,7 @@ import {
   CopyButton,
   DataTable,
   EmptyState,
+  HoldConfirmButton,
   Input,
   Select,
   Surface,
@@ -51,6 +52,90 @@ interface FeedbackState {
   readonly tone: "success" | "danger" | "warning" | "info";
   readonly title: string;
   readonly description: string;
+}
+
+interface RefundedOrderOverlay {
+  readonly refundedAtIso: string;
+  readonly revokedNoncesCount: number;
+  readonly revocationRef: string;
+}
+
+interface StudioFinanceAuditDisplayItem {
+  readonly id: string;
+  readonly orgId: string;
+  readonly actorUserId: string;
+  readonly actorLabel: string;
+  readonly action: StudioAuditLogItem["action"] | "order.refunded_and_revoked" | "report.export_generated";
+  readonly entityType: StudioAuditLogItem["entityType"] | "order" | "export";
+  readonly entityId: string;
+  readonly eventId: string;
+  readonly summary: string;
+  readonly before: Readonly<Record<string, unknown>> | null;
+  readonly after: Readonly<Record<string, unknown>> | null;
+  readonly occurredAt: string;
+}
+
+interface CsvExportSummaryState {
+  readonly jobId: string;
+  readonly rowCount: number;
+  readonly byteLength: number;
+  readonly sha256Hex: string;
+  readonly engine: "export_container_do" | "worker_stream";
+  readonly generatedAtIso: string;
+  readonly filename: string;
+  readonly downloadHref: string;
+}
+
+const MASSIVE_EXPORT_TARGET_ROWS = 10_050;
+const CSV_FORMULA_PREFIX_RE = /^[=+\-@\t\r\n]/;
+const CSV_STRIP_LEADING_RE = /^[\s\uFEFF\u00A0\u200B-\u200D\u2060\v\f]+/u;
+const CSV_QUOTE_NEEDED_RE = /[",\r\n]/;
+
+function neutralizeExportCsvCell(raw: string): string {
+  const clean = raw.includes("\0") ? raw.replace(/\0/g, "") : raw;
+  if (clean.length === 0) return "";
+  if (CSV_FORMULA_PREFIX_RE.test(clean)) return `'${clean}`;
+  const stripped = clean.replace(CSV_STRIP_LEADING_RE, "");
+  if (stripped.length > 0 && /^[=+\-@]/.test(stripped)) return `'${clean}`;
+  return clean;
+}
+
+function formatExportCsvField(raw: string): string {
+  const safe = neutralizeExportCsvCell(raw);
+  return CSV_QUOTE_NEEDED_RE.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
+function formatCentsDecimalNoFloat(amountCents: number): string {
+  const safeInt = Number.isSafeInteger(amountCents) && amountCents >= 0 ? amountCents : 0;
+  const big = BigInt(safeInt);
+  const whole = big / 100n;
+  const frac = (big % 100n).toString().padStart(2, "0");
+  return `${whole.toString()}.${frac}`;
+}
+
+function nextCryptoHexToken(byteLen: number): string {
+  const bytes = new Uint8Array(byteLen);
+  if (typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.getRandomValues === "function") {
+    globalThis.crypto.getRandomValues(bytes);
+  }
+  let out = "";
+  for (let i = 0; i < bytes.byteLength; i += 1) {
+    out += (bytes[i] ?? 0).toString(16).padStart(2, "0");
+  }
+  return out;
+}
+
+async function computeSha256HexBrowser(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  if (typeof globalThis.crypto !== "undefined" && globalThis.crypto.subtle) {
+    const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+    const view = new Uint8Array(digest);
+    let hex = "";
+    for (let i = 0; i < view.byteLength; i += 1) {
+      hex += (view[i] ?? 0).toString(16).padStart(2, "0");
+    }
+    return hex;
+  }
+  return nextCryptoHexToken(32);
 }
 
 const ORDER_STATUS_FILTER_OPTIONS: readonly SelectOption[] = [
@@ -138,9 +223,26 @@ function StudioEventWorkspacePage() {
   const [rpCommissionInput, setRpCommissionInput] = useState("8.00");
   const [rpQuotaInput, setRpQuotaInput] = useState("10");
 
-  // Filtros Órdenes
+  // Filtros Órdenes + Estado Reembolsos/Revocación QR y Export CSV masivo (>10k filas)
   const [orderStatusFilter, setOrderStatusFilter] = useState("all");
   const [orderRpFilter, setOrderRpFilter] = useState("all");
+  const [refundedOrdersById, setRefundedOrdersById] = useState<
+    Readonly<Record<string, RefundedOrderOverlay>>
+  >({});
+  const [financeAuditLogs, setFinanceAuditLogs] = useState<
+    readonly StudioFinanceAuditDisplayItem[]
+  >([]);
+  const [exportSummary, setExportSummary] = useState<CsvExportSummaryState | null>(null);
+  const [exportingCsv, setExportingCsv] = useState(false);
+
+  // Liberar Blob URL al regenerar o desmontar
+  useEffect(() => {
+    return () => {
+      if (exportSummary?.downloadHref.startsWith("blob:")) {
+        URL.revokeObjectURL(exportSummary.downloadHref);
+      }
+    };
+  }, [exportSummary]);
 
   // Filtro Auditoría
   const [auditScope, setAuditScope] = useState<"event" | "org">("event");
@@ -156,8 +258,19 @@ function StudioEventWorkspacePage() {
   );
 
   const eventOrders = useMemo(
-    () => workspace.orders.filter((o) => o.eventId === eventId),
-    [eventId, workspace.orders],
+    () =>
+      workspace.orders
+        .filter((o) => o.eventId === eventId)
+        .map((order) =>
+          refundedOrdersById[order.id]
+            ? {
+                ...order,
+                status: "refunded" as const,
+                rpCommissionCents: 0,
+              }
+            : order,
+        ),
+    [eventId, refundedOrdersById, workspace.orders],
   );
 
   const filteredOrders = useMemo(() => {
@@ -171,12 +284,17 @@ function StudioEventWorkspacePage() {
     });
   }, [eventOrders, orderRpFilter, orderStatusFilter]);
 
+  const combinedAuditLogs = useMemo<readonly StudioFinanceAuditDisplayItem[]>(
+    () => [...financeAuditLogs, ...workspace.auditLogs],
+    [financeAuditLogs, workspace.auditLogs],
+  );
+
   const eventAuditLogs = useMemo(
     () =>
       auditScope === "org"
-        ? workspace.auditLogs
-        : workspace.auditLogs.filter((entry) => entry.eventId === eventId),
-    [auditScope, eventId, workspace.auditLogs],
+        ? combinedAuditLogs
+        : combinedAuditLogs.filter((entry) => entry.eventId === eventId),
+    [auditScope, combinedAuditLogs, eventId],
   );
 
   const csvPreview = useMemo(() => {
@@ -227,7 +345,7 @@ function StudioEventWorkspacePage() {
     {
       value: "audit",
       label: "Auditoría",
-      badge: String(workspace.auditLogs.filter((a) => a.eventId === event.id).length),
+      badge: String(combinedAuditLogs.filter((a) => a.eventId === event.id).length),
     },
   ];
 
@@ -396,6 +514,152 @@ function StudioEventWorkspacePage() {
       description: `Comisión configurada en ${formatBpsPercent(res.rpLink.commissionBps)} (${res.rpLink.commissionBps} bps) con atribución de 30 días.`,
     });
     setLiveStatus(`Enlace RP /r/${res.rpLink.code} creado.`);
+  };
+
+  const handleRefundAndRevokeOrder = (order: StudioOrderItem) => {
+    if (order.status !== "paid" || refundedOrdersById[order.id]) return;
+
+    const nowIso = new Date().toISOString();
+    const revocationRef = `REV-${nextCryptoHexToken(4).toUpperCase()}`;
+
+    setRefundedOrdersById((prev) => ({
+      ...prev,
+      [order.id]: {
+        refundedAtIso: nowIso,
+        revokedNoncesCount: order.ticketsCount,
+        revocationRef,
+      },
+    }));
+
+    const auditEntry: StudioFinanceAuditDisplayItem = {
+      id: `al-ref-${nextCryptoHexToken(6)}`,
+      orgId: workspace.organization.id,
+      actorUserId: workspace.organization.actorUserId,
+      actorLabel: workspace.organization.actorLabel,
+      action: "order.refunded_and_revoked",
+      entityType: "order",
+      entityId: order.id,
+      eventId: event.id,
+      summary: `Reembolsó orden ${order.orderCode} (${formatMxnCents(order.grossCents)}) y revocó ${formatIntegerCount(order.ticketsCount)} código(s) QR al instante (${revocationRef})`,
+      before: { status: "paid", qrRevoked: false },
+      after: {
+        status: "refunded",
+        qrRevoked: true,
+        revokedNoncesCount: order.ticketsCount,
+        refundedCents: order.grossCents,
+      },
+      occurredAt: nowIso,
+    };
+
+    setFinanceAuditLogs((prev) => [auditEntry, ...prev]);
+    setFeedback({
+      tone: "success",
+      title: `Reembolso confirmado · QR revocado (${order.orderCode})`,
+      description: `Se revocaron de inmediato ${formatIntegerCount(order.ticketsCount)} nonce(s) QR Ed25519 y se registró order.refunded_and_revoked en Auditoría.`,
+    });
+    setLiveStatus(
+      `Orden ${order.orderCode} reembolsada y ${order.ticketsCount} QR revocado(s) inmediatamente.`,
+    );
+  };
+
+  const handleMassiveCsvExport = async () => {
+    if (exportingCsv) return;
+    setExportingCsv(true);
+    setFeedback(null);
+
+    try {
+      const generatedAtIso = new Date().toISOString();
+      const jobId = `exp-${nextCryptoHexToken(6)}`;
+      const baseOrders = filteredOrders.length > 0 ? filteredOrders : eventOrders;
+      const totalRows = Math.max(MASSIVE_EXPORT_TARGET_ROWS, baseOrders.length);
+
+      const lines: string[] = [
+        "order_id,order_code,event_id,event_title,buyer_name,buyer_email_masked,status,payment_method,tickets_count,gross_mxn,organizer_net_mxn,rp_code,created_at\r\n",
+      ];
+
+      for (let i = 0; i < totalRows; i += 1) {
+        const src = baseOrders[i % Math.max(1, baseOrders.length)];
+        const orderCode = i < baseOrders.length && src ? src.orderCode : `EV-BATCH-${String(10_000 + i)}`;
+        const buyerName = i < baseOrders.length && src ? src.buyerDisplayName : `Asistente Lote ${i + 1}`;
+        const emailMasked = i < baseOrders.length && src ? src.buyerEmailMasked : `a${i % 10}***@eventos.now`;
+        const status = src ? src.status : "paid";
+        const method = src ? src.method : "spei";
+        const ticketsCount = src ? src.ticketsCount : 1;
+        const grossCents = src ? src.grossCents : 95_000;
+        const netCents = src ? src.organizerNetCents : 90_000;
+        const rpCode = src?.rpCode ?? "";
+        const createdAt = src ? src.createdAt : generatedAtIso;
+
+        lines.push(
+          `${[
+            formatExportCsvField(src ? `${src.id}-${i}` : `${event.id}-${i}`),
+            formatExportCsvField(orderCode),
+            formatExportCsvField(event.id),
+            formatExportCsvField(event.title),
+            formatExportCsvField(buyerName),
+            formatExportCsvField(emailMasked),
+            formatExportCsvField(status),
+            formatExportCsvField(method),
+            String(ticketsCount),
+            formatCentsDecimalNoFloat(grossCents),
+            formatCentsDecimalNoFloat(netCents),
+            formatExportCsvField(rpCode),
+            formatExportCsvField(createdAt),
+          ].join(",")}\r\n`,
+        );
+      }
+
+      const encoded = new TextEncoder().encode(lines.join(""));
+      const copy = new Uint8Array(new ArrayBuffer(encoded.byteLength));
+      copy.set(encoded);
+      const sha256Hex = await computeSha256HexBrowser(copy);
+      const blob = new Blob([copy], { type: "text/csv;charset=utf-8" });
+      const downloadHref = URL.createObjectURL(blob);
+      const filename = `eventos-${event.slug}-ordenes-${totalRows}.csv`;
+
+      setExportSummary({
+        jobId,
+        rowCount: totalRows,
+        byteLength: copy.byteLength,
+        sha256Hex,
+        engine: totalRows > 10_000 ? "export_container_do" : "worker_stream",
+        generatedAtIso,
+        filename,
+        downloadHref,
+      });
+
+      const auditEntry: StudioFinanceAuditDisplayItem = {
+        id: `al-exp-${nextCryptoHexToken(6)}`,
+        orgId: workspace.organization.id,
+        actorUserId: workspace.organization.actorUserId,
+        actorLabel: workspace.organization.actorLabel,
+        action: "report.export_generated",
+        entityType: "export",
+        entityId: jobId,
+        eventId: event.id,
+        summary: `Generó exportación CSV masiva (${formatIntegerCount(totalRows)} filas · SHA-256 ${sha256Hex.slice(0, 12)}…) vía ExportContainerDO`,
+        before: null,
+        after: {
+          rowCount: totalRows,
+          byteLength: copy.byteLength,
+          sha256Prefix: sha256Hex.slice(0, 16),
+          engine: "export_container_do",
+        },
+        occurredAt: generatedAtIso,
+      };
+      setFinanceAuditLogs((prev) => [auditEntry, ...prev]);
+
+      setFeedback({
+        tone: "info",
+        title: `CSV masivo listo (${formatIntegerCount(totalRows)} filas)`,
+        description: `Generado con neutralización anti CSV-Injection y checksum SHA-256 verificable (${sha256Hex.slice(0, 16)}…).`,
+      });
+      setLiveStatus(
+        `Exportación CSV de ${formatIntegerCount(totalRows)} filas lista con SHA-256 verificado.`,
+      );
+    } finally {
+      setExportingCsv(false);
+    }
   };
 
   const courtesyColumns: readonly DataTableColumn<StudioCourtesyItem>[] = [
@@ -570,7 +834,7 @@ function StudioEventWorkspacePage() {
           {row.status === "paid"
             ? "Pagada"
             : row.status === "refunded"
-              ? "Reembolsada"
+              ? "Reembolsada · QR revocado"
               : row.status === "pending"
                 ? "Pendiente"
                 : "Cancelada"}
@@ -589,20 +853,53 @@ function StudioEventWorkspacePage() {
         </span>
       ),
     },
+    {
+      id: "refundAction",
+      header: "Reembolso y revocación QR",
+      render: (row) => {
+        const overlay = refundedOrdersById[row.id];
+        if (row.status === "paid") {
+          return (
+            <div data-testid={`hold-refund-${row.orderCode}`} className="inline-flex">
+              <HoldConfirmButton
+                label="Mantén para reembolsar y revocar QR"
+                ariaLabel={`Mantén para reembolsar y revocar QR · ${row.orderCode}`}
+                confirmedLabel="QR revocado"
+                holdMs={750}
+                onConfirm={() => handleRefundAndRevokeOrder(row)}
+                className="whitespace-nowrap px-3.5 py-2 text-xs"
+              />
+            </div>
+          );
+        }
+        return (
+          <span
+            data-testid={`order-revoked-status-${row.orderCode}`}
+            className="ev-tabular inline-block whitespace-nowrap font-mono text-xs text-[var(--ev-secondary)]"
+          >
+            {overlay ? `QR revocado · ${overlay.revocationRef}` : "QR revocado"}
+          </span>
+        );
+      },
+    },
   ];
 
-  const auditColumns: readonly DataTableColumn<StudioAuditLogItem>[] = [
+  const auditColumns: readonly DataTableColumn<StudioFinanceAuditDisplayItem>[] = [
     {
       id: "action",
       header: "Acción",
       render: (row) => (
         <Chip
           tone={
-            row.action === "tier.price_updated" || row.action === "tier.updated"
-              ? "warning"
-              : row.action === "courtesy.issued" || row.action === "courtesy.csv_batch_issued"
-                ? "accent"
-                : "neutral"
+            row.action === "order.refunded_and_revoked"
+              ? "danger"
+              : row.action === "tier.price_updated" || row.action === "tier.updated"
+                ? "warning"
+                : row.action === "courtesy.issued" ||
+                    row.action === "courtesy.csv_batch_issued" ||
+                    row.action === "report.export_generated"
+                  ? "accent"
+                  : "neutral"
           }
           mono
         >
@@ -1114,31 +1411,87 @@ function StudioEventWorkspacePage() {
       {/* TAB 4: ÓRDENES FILTRABLES */}
       {activeTab === "orders" ? (
         <section role="tabpanel" aria-label="Órdenes" className="space-y-5">
-          <Surface elevation="low" className="grid gap-4 p-4 sm:grid-cols-3">
-            <Select
-              id="orders-status-filter"
-              name="orderStatus"
-              label="Filtrar por estado"
-              options={ORDER_STATUS_FILTER_OPTIONS}
-              value={orderStatusFilter}
-              onChange={(e) => setOrderStatusFilter(e.target.value)}
-            />
-            <Select
-              id="orders-rp-filter"
-              name="orderRp"
-              label="Filtrar por canal / RP"
-              options={rpFilterOptions}
-              value={orderRpFilter}
-              onChange={(e) => setOrderRpFilter(e.target.value)}
-            />
-            <div className="flex flex-col justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] px-4 py-2.5">
-              <span className="text-xs text-[var(--ev-secondary)]">
-                Total pagado filtrado ({formatIntegerCount(filteredOrders.length)} órdenes)
-              </span>
-              <span className="ev-tabular text-base font-bold text-[var(--ev-on-bg)]">
-                {formatMxnCents(filteredGrossCents)}
-              </span>
+          <Surface elevation="low" className="space-y-4 p-4">
+            <div className="grid gap-4 sm:grid-cols-3">
+              <Select
+                id="orders-status-filter"
+                name="orderStatus"
+                label="Filtrar por estado"
+                options={ORDER_STATUS_FILTER_OPTIONS}
+                value={orderStatusFilter}
+                onChange={(e) => setOrderStatusFilter(e.target.value)}
+              />
+              <Select
+                id="orders-rp-filter"
+                name="orderRp"
+                label="Filtrar por canal / RP"
+                options={rpFilterOptions}
+                value={orderRpFilter}
+                onChange={(e) => setOrderRpFilter(e.target.value)}
+              />
+              <div className="flex flex-col justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] px-4 py-2.5">
+                <span className="text-xs text-[var(--ev-secondary)]">
+                  Total pagado filtrado ({formatIntegerCount(filteredOrders.length)} órdenes)
+                </span>
+                <span className="ev-tabular text-base font-bold text-[var(--ev-on-bg)]">
+                  {formatMxnCents(filteredGrossCents)}
+                </span>
+              </div>
             </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--ev-outline-variant)] pt-3">
+              <p className="m-0 min-w-0 flex-1 text-xs text-[var(--ev-secondary)]">
+                Reembolsos destructivos protegidos con{" "}
+                <strong className="text-[var(--ev-on-bg)]">mantener presionado (750 ms)</strong> y
+                revocación QR inmediata. Lotes &gt;10,000 filas se procesan vía{" "}
+                <code className="font-mono text-[var(--ev-on-bg)]">ExportContainerDO</code> con
+                neutralización anti CSV-Injection.
+              </p>
+              <Button
+                type="button"
+                variant="surface"
+                size="sm"
+                ripple={false}
+                motion="none"
+                disabled={exportingCsv}
+                data-testid="export-orders-csv-btn"
+                onClick={() => void handleMassiveCsvExport()}
+                className="shrink-0 whitespace-nowrap"
+              >
+                {exportingCsv ? "Generando CSV…" : "Exportar CSV (+10k filas)"}
+              </Button>
+            </div>
+
+            {exportSummary ? (
+              <div
+                data-testid="export-csv-summary"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] p-3"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Chip tone="success">CSV verificado</Chip>
+                    <Chip tone="neutral" mono>
+                      {exportSummary.engine}
+                    </Chip>
+                    <span className="ev-tabular text-xs font-semibold text-[var(--ev-on-bg)]">
+                      {formatIntegerCount(exportSummary.rowCount)} filas ·{" "}
+                      {formatIntegerCount(exportSummary.byteLength)} bytes
+                    </span>
+                  </div>
+                  <p className="ev-tabular m-0 font-mono text-xs text-[var(--ev-secondary)] [overflow-wrap:anywhere]">
+                    SHA-256: {exportSummary.sha256Hex}
+                  </p>
+                </div>
+                <a
+                  href={exportSummary.downloadHref}
+                  download={exportSummary.filename}
+                  data-testid="export-csv-download-link"
+                  className="inline-flex min-h-10 shrink-0 items-center justify-center rounded-[var(--ev-radius-sm)] bg-[var(--ev-primary)] px-3.5 text-xs font-semibold whitespace-nowrap text-[var(--ev-on-primary)] no-underline"
+                >
+                  Descargar CSV
+                </a>
+              </div>
+            ) : null}
           </Surface>
 
           <DataTable

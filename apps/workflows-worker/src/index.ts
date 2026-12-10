@@ -16,34 +16,23 @@ import {
   OrderFulfillmentWorkflow,
   type OrderFulfillmentParams,
 } from "./workflows/order-fulfillment";
+import {
+  RefundAndRevokeWorkflow,
+  type RefundRevokeParams,
+} from "./workflows/refund-revoke";
+import { ExportContainerDO } from "../containers/export/export-container.do";
 
-export { OrderFulfillmentWorkflow, type OrderFulfillmentParams };
-
-export interface RefundRevokeParams {
-  readonly orderId: string;
-  readonly reason: string;
-  readonly actorUserId: string;
-}
+export {
+  ExportContainerDO,
+  OrderFulfillmentWorkflow,
+  RefundAndRevokeWorkflow,
+  type OrderFulfillmentParams,
+  type RefundRevokeParams,
+};
 
 export interface CashlessCloseoutParams {
   readonly eventId: string;
   readonly initiatedBy: string;
-}
-
-export class RefundAndRevokeWorkflow extends WorkflowEntrypoint<Env, RefundRevokeParams> {
-  override async run(
-    event: WorkflowEvent<RefundRevokeParams>,
-    step: WorkflowStep,
-  ): Promise<{ readonly orderId: string; readonly status: "revoked_skeleton" }> {
-    const validated = await step.do("validate-refund-payload", async () => {
-      if (!isValidUuid(event.payload.orderId) || !isValidUuid(event.payload.actorUserId)) {
-        throw new Error("Parámetros UUID inválidos en RefundAndRevokeWorkflow.");
-      }
-      return { orderId: event.payload.orderId };
-    });
-
-    return { orderId: validated.orderId, status: "revoked_skeleton" };
-  }
 }
 
 export class CashlessCloseoutWorkflow extends WorkflowEntrypoint<Env, CashlessCloseoutParams> {

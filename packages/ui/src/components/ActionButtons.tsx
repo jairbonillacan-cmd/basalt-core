@@ -14,6 +14,7 @@ import { PopoverMenu, type PopoverMenuItem } from "./PopoverMenu";
 
 export interface HoldConfirmButtonProps {
   label: string;
+  ariaLabel?: string | undefined;
   confirmedLabel?: string;
   /** Duración en ms que el usuario debe mantener presionado (default 900ms) */
   holdMs?: number;
@@ -29,6 +30,7 @@ export interface HoldConfirmButtonProps {
  */
 export function HoldConfirmButton({
   label,
+  ariaLabel,
   confirmedLabel = "Confirmado",
   holdMs = 900,
   onConfirm,
@@ -100,6 +102,7 @@ export function HoldConfirmButton({
   return (
     <button
       type="button"
+      aria-label={ariaLabel}
       disabled={disabled}
       data-holding={holding ? "true" : undefined}
       data-confirmed={confirmed ? "true" : undefined}
