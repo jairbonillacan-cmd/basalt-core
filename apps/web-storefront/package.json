@@ -1,0 +1,33 @@
+{
+  "name": "@eventos/web-storefront",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite dev --port 3000",
+    "build": "vite build",
+    "preview": "vite preview --port 3000",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "cf-typegen": "wrangler types"
+  },
+  "dependencies": {
+    "@eventos/ticketing-domain": "workspace:*",
+    "@eventos/ui": "workspace:*",
+    "@tanstack/react-router": "^1.171.0",
+    "@tanstack/react-start": "^1.170.1",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.1.8",
+    "@types/react-dom": "^19.1.6",
+    "@vitejs/plugin-react": "^6.3.1",
+    "tailwindcss": "^4.3.5",
+    "vite": "^8.4.2",
+    "wrangler": "^4.172.1"
+  }
+}

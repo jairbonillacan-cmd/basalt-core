@@ -1,0 +1,17 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "ignore": ["packages/config/eslint-plugin-eventos.mjs"],
+  "ignoreBinaries": ["gitleaks"],
+  "ignoreDependencies": ["tailwindcss"],
+  "workspaces": {
+    ".": {
+      "entry": ["scripts/*.mjs", "tests/e2e/**/*.spec.ts"]
+    },
+    "apps/web-storefront": {
+      "entry": ["src/routes/**/*.tsx", "cloudflare.config.ts"]
+    },
+    "apps/web-studio": {
+      "entry": ["src/routes/**/*.tsx", "cloudflare.config.ts"]
+    }
+  }
+}

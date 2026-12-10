@@ -1,0 +1,925 @@
+import { PGlite } from "@electric-sql/pglite";
+import { citext } from "@electric-sql/pglite/contrib/citext";
+import {
+  calculateOrderBreakdown,
+  cents,
+  generateEventSigningKeyPair,
+  generateUuidV7,
+  signTicketQr,
+} from "@eventos/ticketing-domain";
+import { eq, sql } from "drizzle-orm";
+import { drizzle as drizzlePglite, type PgliteDatabase } from "drizzle-orm/pglite";
+import { migrate as migratePglite } from "drizzle-orm/pglite/migrator";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { withRlsContext } from "./client";
+import { MIGRATIONS_DIR, readMigrationJournal } from "./migrate";
+import * as schema from "./schema/index";
+
+type TestDb = PgliteDatabase<typeof schema>;
+
+function extractPgErrorCode(err: unknown): string | undefined {
+  if (!err || typeof err !== "object") return undefined;
+  const obj = err as { code?: unknown; cause?: unknown };
+  if (typeof obj.code === "string") return obj.code;
+  if (obj.cause) return extractPgErrorCode(obj.cause);
+  return undefined;
+}
+
+async function expectPgErrorCode(promise: Promise<unknown>, expectedCode: string): Promise<void> {
+  try {
+    await promise;
+    expect.unreachable(`Se esperaba error PostgreSQL SQLSTATE ${expectedCode}, pero la operación tuvo éxito.`);
+  } catch (err) {
+    expect(extractPgErrorCode(err)).toBe(expectedCode);
+  }
+}
+
+describe("packages/db — Real PostgreSQL 17 Migrations, Anti-Oversell & Multi-Tenant RLS Proof", () => {
+  let pglite: PGlite;
+  let db: TestDb;
+  let pgVersion = "";
+
+  // Fixture IDs compartidos entre pruebas
+  const ownerA = generateUuidV7();
+  const adminA = generateUuidV7();
+  const financeA = generateUuidV7();
+  const gateSupA = generateUuidV7();
+  const ownerB = generateUuidV7();
+  const dualUser = generateUuidV7();
+  const buyerUser = generateUuidV7();
+
+  const orgA = generateUuidV7();
+  const orgB = generateUuidV7();
+  const venueA = generateUuidV7();
+  const venueB = generateUuidV7();
+  const seatMapA = generateUuidV7();
+  const eventAPublished = generateUuidV7();
+  const eventADraft = generateUuidV7();
+  const eventBPublished = generateUuidV7();
+  const eventBDraft = generateUuidV7();
+
+  const typeAGeneral = generateUuidV7();
+  const typeATable = generateUuidV7();
+  const typeBGeneral = generateUuidV7();
+  const releaseA = generateUuidV7();
+  const releaseB = generateUuidV7();
+
+  const orderA = generateUuidV7();
+  const orderB = generateUuidV7();
+  const orderItemA = generateUuidV7();
+  const orderItemB = generateUuidV7();
+  const ticketA = generateUuidV7();
+  const ticketB = generateUuidV7();
+  const walletA = generateUuidV7();
+  const walletB = generateUuidV7();
+  const ledgerEntryA = generateUuidV7();
+  const ledgerEntryB = generateUuidV7();
+
+  beforeAll(async () => {
+    pglite = new PGlite({ extensions: { citext } });
+    db = drizzlePglite(pglite, { schema });
+
+    const verRes = await pglite.query<{ version: string }>("SELECT version()");
+    pgVersion = verRes.rows[0]?.version ?? "";
+
+    // 1. Aplicar migraciones oficiales de Drizzle (0000_initial_schema + 0001_rls_and_roles)
+    await migratePglite(db, { migrationsFolder: MIGRATIONS_DIR });
+
+    // Sembrar fixture realista multi-tenant con llaves Ed25519 reales y cálculo financiero exacto
+    const kpA = await generateEventSigningKeyPair();
+    const kpB = await generateEventSigningKeyPair();
+    const signedA = await signTicketQr({
+      ticketId: ticketA,
+      eventId: eventAPublished,
+      keyVersion: 1,
+      privateKey: kpA.privateKey,
+    });
+    const signedB = await signTicketQr({
+      ticketId: ticketB,
+      eventId: eventBPublished,
+      keyVersion: 1,
+      privateKey: kpB.privateKey,
+    });
+    const breakdownA = calculateOrderBreakdown({
+      items: [{ kind: "general", unitPriceCents: cents(100_000), quantity: 1 }],
+      method: "spei",
+    });
+    const breakdownB = calculateOrderBreakdown({
+      items: [{ kind: "general", unitPriceCents: cents(50_000), quantity: 1 }],
+      method: "card",
+    });
+
+    await db.insert(schema.users).values([
+      { id: ownerA, email: "owner-a@eventos.now", emailVerified: true, fullName: "Owner Org A" },
+      { id: adminA, email: "admin-a@eventos.now", emailVerified: true, fullName: "Admin Org A" },
+      { id: financeA, email: "finance-a@eventos.now", emailVerified: true, fullName: "Finance Org A" },
+      { id: gateSupA, email: "gate-a@eventos.now", emailVerified: true, fullName: "Gate Sup Org A" },
+      { id: ownerB, email: "owner-b@eventos.now", emailVerified: true, fullName: "Owner Org B" },
+      { id: dualUser, email: "dual@eventos.now", emailVerified: true, fullName: "Dual Org Member" },
+      { id: buyerUser, email: "sofia@eventos.now", emailVerified: true, fullName: "Sofía Mendoza" },
+    ]);
+
+    await db.insert(schema.organizations).values([
+      { id: orgA, slug: "productora-alfa", displayName: "Productora Alfa", trustTier: "tier_2", kycStatus: "verified" },
+      { id: orgB, slug: "productora-beta", displayName: "Productora Beta", trustTier: "tier_2", kycStatus: "verified" },
+    ]);
+
+    await db.insert(schema.organizationMembers).values([
+      { id: generateUuidV7(), organizationId: orgA, userId: ownerA, role: "owner" },
+      { id: generateUuidV7(), organizationId: orgA, userId: adminA, role: "admin" },
+      { id: generateUuidV7(), organizationId: orgA, userId: financeA, role: "finance" },
+      { id: generateUuidV7(), organizationId: orgA, userId: gateSupA, role: "gate_supervisor" },
+      { id: generateUuidV7(), organizationId: orgB, userId: ownerB, role: "owner" },
+      { id: generateUuidV7(), organizationId: orgA, userId: dualUser, role: "owner" },
+      { id: generateUuidV7(), organizationId: orgB, userId: dualUser, role: "owner" },
+    ]);
+
+    await db.insert(schema.paymentAccounts).values([
+      {
+        id: generateUuidV7(),
+        organizationId: orgA,
+        provider: "stripe_connect",
+        externalAccountId: "acct_test_org_a",
+        chargesEnabled: true,
+        payoutsEnabled: true,
+        speiEnabled: true,
+      },
+      {
+        id: generateUuidV7(),
+        organizationId: orgB,
+        provider: "stripe_connect",
+        externalAccountId: "acct_test_org_b",
+        chargesEnabled: true,
+        payoutsEnabled: true,
+        speiEnabled: true,
+      },
+    ]);
+
+    await db.insert(schema.venues).values([
+      {
+        id: venueA,
+        organizationId: orgA,
+        name: "Foro Alfa CDMX",
+        citySlug: "cdmx",
+        cityLabel: "Ciudad de México",
+        addressLine: "Av. Reforma 100",
+      },
+      {
+        id: venueB,
+        organizationId: orgB,
+        name: "Terraza Beta MTY",
+        citySlug: "monterrey",
+        cityLabel: "Monterrey",
+        addressLine: "Av. San Pedro 200",
+      },
+    ]);
+
+    await db.insert(schema.seatMaps).values([
+      {
+        id: seatMapA,
+        organizationId: orgA,
+        venueId: venueA,
+        name: "Layout VIP Principal",
+        canvasWidth: 1200,
+        canvasHeight: 800,
+      },
+    ]);
+
+    const startsAt = new Date("2027-02-15T03:00:00.000Z");
+    const endsAt = new Date("2027-02-15T09:00:00.000Z");
+
+    await db.insert(schema.events).values([
+      {
+        id: eventAPublished,
+        organizationId: orgA,
+        venueId: venueA,
+        seatMapId: seatMapA,
+        slug: "alfa-live-cdmx",
+        title: "Alfa Live CDMX",
+        categorySlug: "musica",
+        citySlug: "cdmx",
+        startsAt,
+        endsAt,
+        status: "published",
+        qrPublicKeyB64: kpA.publicKeySpkiB64Url,
+        qrPrivateKeyEnc: kpA.privateKeyPkcs8Bytes,
+      },
+      {
+        id: eventADraft,
+        organizationId: orgA,
+        venueId: venueA,
+        slug: "alfa-secret-draft",
+        title: "Alfa Secret Draft",
+        categorySlug: "musica",
+        citySlug: "cdmx",
+        startsAt,
+        endsAt,
+        status: "draft",
+        qrPublicKeyB64: kpA.publicKeySpkiB64Url,
+        qrPrivateKeyEnc: kpA.privateKeyPkcs8Bytes,
+      },
+      {
+        id: eventBPublished,
+        organizationId: orgB,
+        venueId: venueB,
+        slug: "beta-live-mty",
+        title: "Beta Live Monterrey",
+        categorySlug: "festivales",
+        citySlug: "monterrey",
+        startsAt,
+        endsAt,
+        status: "published",
+        qrPublicKeyB64: kpB.publicKeySpkiB64Url,
+        qrPrivateKeyEnc: kpB.privateKeyPkcs8Bytes,
+      },
+      {
+        id: eventBDraft,
+        organizationId: orgB,
+        venueId: venueB,
+        slug: "beta-secret-draft",
+        title: "Beta Secret Draft",
+        categorySlug: "festivales",
+        citySlug: "monterrey",
+        startsAt,
+        endsAt,
+        status: "draft",
+        qrPublicKeyB64: kpB.publicKeySpkiB64Url,
+        qrPrivateKeyEnc: kpB.privateKeyPkcs8Bytes,
+      },
+    ]);
+
+    await db.insert(schema.ticketTypes).values([
+      { id: typeAGeneral, eventId: eventAPublished, organizationId: orgA, kind: "general", name: "General Fase 1" },
+      { id: typeATable, eventId: eventAPublished, organizationId: orgA, kind: "table", name: "Mesa VIP" },
+      { id: typeBGeneral, eventId: eventBPublished, organizationId: orgB, kind: "general", name: "General Beta" },
+    ]);
+
+    await db.insert(schema.ticketReleases).values([
+      {
+        id: releaseA,
+        ticketTypeId: typeAGeneral,
+        eventId: eventAPublished,
+        organizationId: orgA,
+        name: "Early Bird",
+        priceCents: 100_000n,
+        capacity: 10,
+        soldCount: 7,
+        heldCount: 3,
+      },
+      {
+        id: releaseB,
+        ticketTypeId: typeBGeneral,
+        eventId: eventBPublished,
+        organizationId: orgB,
+        name: "Fase 1 Beta",
+        priceCents: 50_000n,
+        capacity: 50,
+        soldCount: 1,
+        heldCount: 0,
+      },
+    ]);
+
+    await db.insert(schema.promoCodes).values([
+      {
+        id: generateUuidV7(),
+        eventId: eventAPublished,
+        organizationId: orgA,
+        code: "ALFA10",
+        discountType: "percent_bps",
+        discountValue: 1000n,
+        maxRedemptions: 5,
+      },
+      {
+        id: generateUuidV7(),
+        eventId: eventBPublished,
+        organizationId: orgB,
+        code: "BETA10",
+        discountType: "percent_bps",
+        discountValue: 1000n,
+        maxRedemptions: 5,
+      },
+    ]);
+
+    await db.insert(schema.staffAccessCodes).values([
+      {
+        id: generateUuidV7(),
+        eventId: eventAPublished,
+        organizationId: orgA,
+        codeHash: "hash_staff_a",
+        label: "Puerta Principal A",
+        scope: "door_only",
+        validFrom: startsAt,
+        validUntil: endsAt,
+        createdBy: ownerA,
+      },
+      {
+        id: generateUuidV7(),
+        eventId: eventBPublished,
+        organizationId: orgB,
+        codeHash: "hash_staff_b",
+        label: "Puerta Principal B",
+        scope: "door_only",
+        validFrom: startsAt,
+        validUntil: endsAt,
+        createdBy: ownerB,
+      },
+    ]);
+
+    await db.insert(schema.orders).values([
+      {
+        id: orderA,
+        orderCode: "EVN-ALFA-0001",
+        eventId: eventAPublished,
+        organizationId: orgA,
+        buyerUserId: buyerUser,
+        buyerName: "Sofía Mendoza",
+        buyerEmail: "sofia@eventos.now",
+        status: "paid",
+        gateway: "stripe_connect",
+        paymentMethod: "spei",
+        ticketSubtotalCents: breakdownA.ticketSubtotalCents,
+        discountCents: breakdownA.discountCents,
+        platformFeeCents: breakdownA.platformFeeCents,
+        platformVatCents: breakdownA.platformVatCents,
+        gatewayFeeCents: breakdownA.gatewayFeeCents,
+        gatewayVatCents: breakdownA.gatewayVatCents,
+        buyerTotalCents: breakdownA.buyerTotalCents,
+        organizerNetCents: breakdownA.organizerNetCents,
+        analyticsEventId: generateUuidV7(),
+      },
+      {
+        id: orderB,
+        orderCode: "EVN-BETA-0001",
+        eventId: eventBPublished,
+        organizationId: orgB,
+        buyerUserId: ownerB,
+        buyerName: "Owner Org B",
+        buyerEmail: "owner-b@eventos.now",
+        status: "paid",
+        gateway: "stripe_connect",
+        paymentMethod: "card",
+        ticketSubtotalCents: breakdownB.ticketSubtotalCents,
+        discountCents: breakdownB.discountCents,
+        platformFeeCents: breakdownB.platformFeeCents,
+        platformVatCents: breakdownB.platformVatCents,
+        gatewayFeeCents: breakdownB.gatewayFeeCents,
+        gatewayVatCents: breakdownB.gatewayVatCents,
+        buyerTotalCents: breakdownB.buyerTotalCents,
+        organizerNetCents: breakdownB.organizerNetCents,
+        analyticsEventId: generateUuidV7(),
+      },
+    ]);
+
+    await db.insert(schema.orderItems).values([
+      {
+        id: orderItemA,
+        orderId: orderA,
+        ticketTypeId: typeAGeneral,
+        ticketReleaseId: releaseA,
+        quantity: 1,
+        unitPriceCents: 100_000n,
+        lineSubtotalCents: 100_000n,
+        lineFeeCents: breakdownA.platformFeeCents,
+      },
+      {
+        id: orderItemB,
+        orderId: orderB,
+        ticketTypeId: typeBGeneral,
+        ticketReleaseId: releaseB,
+        quantity: 1,
+        unitPriceCents: 50_000n,
+        lineSubtotalCents: 50_000n,
+        lineFeeCents: breakdownB.platformFeeCents,
+      },
+    ]);
+
+    await db.insert(schema.tickets).values([
+      {
+        id: ticketA,
+        orderId: orderA,
+        orderItemId: orderItemA,
+        eventId: eventAPublished,
+        organizationId: orgA,
+        ticketTypeId: typeAGeneral,
+        ownerUserId: buyerUser,
+        serialCode: "EVN-TKT-A1",
+        holderName: "Sofía Mendoza",
+        qrKeyVersion: 1,
+        qrNonce: signedA.nonceBytes,
+        qrSignature: signedA.signatureBytes,
+      },
+      {
+        id: ticketB,
+        orderId: orderB,
+        orderItemId: orderItemB,
+        eventId: eventBPublished,
+        organizationId: orgB,
+        ticketTypeId: typeBGeneral,
+        ownerUserId: ownerB,
+        serialCode: "EVN-TKT-B1",
+        holderName: "Owner Org B",
+        qrKeyVersion: 1,
+        qrNonce: signedB.nonceBytes,
+        qrSignature: signedB.signatureBytes,
+      },
+    ]);
+
+    await db.insert(schema.payoutRecords).values([
+      {
+        id: generateUuidV7(),
+        orderId: orderA,
+        organizationId: orgA,
+        provider: "stripe_connect",
+        grossCents: breakdownA.buyerTotalCents,
+        platformFeeCents: breakdownA.platformFeeCents,
+        taxVatCents: breakdownA.platformVatCents,
+        netOrganizerCents: breakdownA.organizerNetCents,
+        status: "settled_direct",
+      },
+      {
+        id: generateUuidV7(),
+        orderId: orderB,
+        organizationId: orgB,
+        provider: "stripe_connect",
+        grossCents: breakdownB.buyerTotalCents,
+        platformFeeCents: breakdownB.platformFeeCents,
+        taxVatCents: breakdownB.platformVatCents,
+        netOrganizerCents: breakdownB.organizerNetCents,
+        status: "settled_direct",
+      },
+    ]);
+
+    await db.insert(schema.cashlessWallets).values([
+      {
+        id: walletA,
+        ticketId: ticketA,
+        eventId: eventAPublished,
+        organizationId: orgA,
+        cachedBalanceCents: 50_000n,
+      },
+      {
+        id: walletB,
+        ticketId: ticketB,
+        eventId: eventBPublished,
+        organizationId: orgB,
+        cachedBalanceCents: 30_000n,
+      },
+    ]);
+
+    await db.insert(schema.cashlessLedgerEntries).values([
+      {
+        id: ledgerEntryA,
+        walletId: walletA,
+        eventId: eventAPublished,
+        entryType: "topup_online",
+        amountCents: 50_000n,
+        idempotencyKey: "topup-a-1",
+      },
+      {
+        id: ledgerEntryB,
+        walletId: walletB,
+        eventId: eventBPublished,
+        entryType: "topup_online",
+        amountCents: 30_000n,
+        idempotencyKey: "topup-b-1",
+      },
+    ]);
+
+    await db.insert(schema.waitlistEntries).values([
+      {
+        id: generateUuidV7(),
+        eventId: eventAPublished,
+        email: "waitlist-a@eventos.now",
+        claimTokenHash: "secret_claim_hash_a",
+      },
+      {
+        id: generateUuidV7(),
+        eventId: eventBPublished,
+        email: "waitlist-b@eventos.now",
+        claimTokenHash: "secret_claim_hash_b",
+      },
+    ]);
+
+    await db.insert(schema.auditLogs).values([
+      {
+        id: generateUuidV7(),
+        organizationId: orgA,
+        actorUserId: ownerA,
+        action: "event.published",
+        entityType: "event",
+        entityId: eventAPublished,
+      },
+      {
+        id: generateUuidV7(),
+        organizationId: orgB,
+        actorUserId: ownerB,
+        action: "event.published",
+        entityType: "event",
+        entityId: eventBPublished,
+      },
+    ]);
+  });
+
+  afterAll(async () => {
+    await pglite.close();
+  });
+
+  it("1. verifies real PostgreSQL 17 engine, all 29 tables, least-privilege role, and migration idempotency", async () => {
+    expect(pgVersion).toMatch(/^PostgreSQL 1[78]\./);
+
+    const tablesRes = await pglite.query<{ tablename: string; rowsecurity: boolean }>(
+      "SELECT tablename, rowsecurity FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename",
+    );
+    expect(tablesRes.rows.length).toBe(29);
+    // 100% (29/29) de las tablas en public tienen RLS habilitado (supabase skill #5)
+    expect(tablesRes.rows.every((r) => r.rowsecurity === true)).toBe(true);
+
+    const roleRes = await pglite.query<{ rolname: string; rolsuper: boolean; rolbypassrls: boolean }>(
+      "SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = 'app_runtime_role'",
+    );
+    expect(roleRes.rows).toEqual([
+      { rolname: "app_runtime_role", rolsuper: false, rolbypassrls: false },
+    ]);
+
+    // Re-running migrations is 100% idempotent
+    await migratePglite(db, { migrationsFolder: MIGRATIONS_DIR });
+    expect(readMigrationJournal().map((e) => e.tag)).toEqual([
+      "0000_initial_schema",
+      "0001_rls_and_roles",
+    ]);
+  });
+
+  it("2. enforces CHECK oversell rejection (SQLSTATE 23514) on ticket_releases", async () => {
+    // releaseA tiene capacity = 10, sold = 7, held = 3 -> +1 held DEBE fallar con 23514
+    await expectPgErrorCode(
+      db
+        .update(schema.ticketReleases)
+        .set({ heldCount: 4 })
+        .where(eq(schema.ticketReleases.id, releaseA)),
+      "23514",
+    );
+
+    // sold_count negativo DEBE fallar con 23514
+    await expectPgErrorCode(
+      db
+        .update(schema.ticketReleases)
+        .set({ soldCount: -1 })
+        .where(eq(schema.ticketReleases.id, releaseA)),
+      "23514",
+    );
+
+    const [current] = await db
+      .select()
+      .from(schema.ticketReleases)
+      .where(eq(schema.ticketReleases.id, releaseA));
+    expect(current?.soldCount).toBe(7);
+    expect(current?.heldCount).toBe(3);
+  });
+
+  it("3. enforces UNIQUE NULLS NOT DISTINCT (SQLSTATE 23505) for VIP tables with row_label IS NULL", async () => {
+    const unit1 = generateUuidV7();
+    const unit2 = generateUuidV7();
+    const unitDup = generateUuidV7();
+
+    await db.insert(schema.inventoryUnits).values({
+      id: unit1,
+      eventId: eventAPublished,
+      ticketTypeId: typeATable,
+      seatMapId: seatMapA,
+      unitKind: "table",
+      sectionCode: "VIP-TERRACE",
+      rowLabel: null,
+      unitLabel: "M-01",
+      posX: 120,
+      posY: 240,
+    });
+
+    // Duplicar mesa VIP con row_label = NULL DEBE fallar por UNIQUE NULLS NOT DISTINCT (23505)
+    await expectPgErrorCode(
+      db.insert(schema.inventoryUnits).values({
+        id: unitDup,
+        eventId: eventAPublished,
+        ticketTypeId: typeATable,
+        seatMapId: seatMapA,
+        unitKind: "table",
+        sectionCode: "VIP-TERRACE",
+        rowLabel: null,
+        unitLabel: "M-01",
+        posX: 140,
+        posY: 240,
+      }),
+      "23505",
+    );
+
+    // Mesa distinta con row_label = NULL sí entra
+    await db.insert(schema.inventoryUnits).values({
+      id: unit2,
+      eventId: eventAPublished,
+      ticketTypeId: typeATable,
+      seatMapId: seatMapA,
+      unitKind: "table",
+      sectionCode: "VIP-TERRACE",
+      rowLabel: null,
+      unitLabel: "M-02",
+      posX: 200,
+      posY: 240,
+    });
+
+    // 4. Invariante física parcial uniq_active_seat_lock (SQLSTATE 23505)
+    const lock1 = generateUuidV7();
+    const expiresAt = new Date(Date.now() + 600_000);
+    await db.insert(schema.seatLocks).values({
+      id: lock1,
+      eventId: eventAPublished,
+      inventoryUnitId: unit1,
+      holdToken: generateUuidV7(),
+      sessionId: "sess-1",
+      expiresAt,
+    });
+
+    // Segundo lock activo sobre el mismo unit1 DEBE fallar con 23505
+    await expectPgErrorCode(
+      db.insert(schema.seatLocks).values({
+        id: generateUuidV7(),
+        eventId: eventAPublished,
+        inventoryUnitId: unit1,
+        holdToken: generateUuidV7(),
+        sessionId: "sess-2",
+        expiresAt,
+      }),
+      "23505",
+    );
+
+    // Al liberar lock1 (`released_at IS NOT NULL`), nuevo lock sí se permite
+    await db
+      .update(schema.seatLocks)
+      .set({ releasedAt: new Date() })
+      .where(eq(schema.seatLocks.id, lock1));
+    await db.insert(schema.seatLocks).values({
+      id: generateUuidV7(),
+      eventId: eventAPublished,
+      inventoryUnitId: unit1,
+      holdToken: generateUuidV7(),
+      sessionId: "sess-2",
+      expiresAt,
+    });
+  });
+
+  it("4. enforces physical accounting conservation, resale cap, cashless non-negative, webhook idempotency & CITEXT", async () => {
+    // Orden con conservación monetaria rota (+1 centavo) DEBE fallar con 23514
+    await expectPgErrorCode(
+      db.insert(schema.orders).values({
+        id: generateUuidV7(),
+        orderCode: "EVN-BROKEN-01",
+        eventId: eventAPublished,
+        organizationId: orgA,
+        buyerUserId: buyerUser,
+        buyerName: "Bad Order",
+        buyerEmail: "bad@eventos.now",
+        status: "pending",
+        gateway: "stripe_connect",
+        paymentMethod: "card",
+        ticketSubtotalCents: 100_000n,
+        discountCents: 0n,
+        platformFeeCents: 5_500n,
+        platformVatCents: 880n,
+        gatewayFeeCents: 3_900n,
+        gatewayVatCents: 624n,
+        buyerTotalCents: 110_905n, // +1c desbalanceado
+        organizerNetCents: 100_000n,
+        analyticsEventId: generateUuidV7(),
+      }),
+      "23514",
+    );
+
+    // Reventa por encima de max_allowed_cents DEBE fallar con 23514
+    await expectPgErrorCode(
+      db.insert(schema.resaleListings).values({
+        id: generateUuidV7(),
+        ticketId: ticketA,
+        eventId: eventAPublished,
+        sellerUserId: buyerUser,
+        faceValueCents: 100_000n,
+        askingPriceCents: 115_000n,
+        maxAllowedCents: 110_000n,
+      }),
+      "23514",
+    );
+
+    // Cashless negativo DEBE fallar con 23514
+    await expectPgErrorCode(
+      db
+        .update(schema.cashlessWallets)
+        .set({ cachedBalanceCents: -1n })
+        .where(eq(schema.cashlessWallets.id, walletA)),
+      "23514",
+    );
+
+    // Idempotencia Cashless duplicada DEBE fallar con 23505
+    await expectPgErrorCode(
+      db.insert(schema.cashlessLedgerEntries).values({
+        id: generateUuidV7(),
+        walletId: walletA,
+        eventId: eventAPublished,
+        entryType: "topup_online",
+        amountCents: 50_000n,
+        idempotencyKey: "topup-a-1",
+      }),
+      "23505",
+    );
+
+    // Idempotencia Webhooks duplicada DEBE fallar con 23505
+    await db.insert(schema.webhookEvents).values({
+      id: generateUuidV7(),
+      provider: "stripe",
+      externalEventId: "evt_12345",
+      eventType: "payment_intent.succeeded",
+    });
+    await expectPgErrorCode(
+      db.insert(schema.webhookEvents).values({
+        id: generateUuidV7(),
+        provider: "stripe",
+        externalEventId: "evt_12345",
+        eventType: "payment_intent.succeeded",
+      }),
+      "23505",
+    );
+
+    // CITEXT unicidad case-insensitive en users.email DEBE fallar con 23505
+    await expectPgErrorCode(
+      db.insert(schema.users).values({
+        id: generateUuidV7(),
+        email: "SOFIA@EVENTOS.NOW",
+        fullName: "Duplicado Case",
+      }),
+      "23505",
+    );
+  });
+
+  it("5. proves strict orgA vs orgB 0-row RLS isolation across every multi-tenant table + blocks cross-org mutations", async () => {
+    await withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+      // orgA ve su draft y nunca ve el draft de orgB (0 filas)
+      const orgBDrafts = await tx
+        .select()
+        .from(schema.events)
+        .where(eq(schema.events.id, eventBDraft));
+      expect(orgBDrafts).toHaveLength(0);
+
+      const orgADrafts = await tx
+        .select()
+        .from(schema.events)
+        .where(eq(schema.events.id, eventADraft));
+      expect(orgADrafts).toHaveLength(1);
+
+      // 0 filas de orgB en TODAS las tablas sensibles multi-tenant (incl. order_items, waitlist, seat_locks)
+      expect(await tx.select().from(schema.orders).where(eq(schema.orders.organizationId, orgB))).toHaveLength(0);
+      expect(await tx.select().from(schema.orderItems).where(eq(schema.orderItems.orderId, orderB))).toHaveLength(0);
+      expect(await tx.select().from(schema.tickets).where(eq(schema.tickets.organizationId, orgB))).toHaveLength(0);
+      expect(await tx.select().from(schema.paymentAccounts).where(eq(schema.paymentAccounts.organizationId, orgB))).toHaveLength(0);
+      expect(await tx.select().from(schema.payoutRecords).where(eq(schema.payoutRecords.organizationId, orgB))).toHaveLength(0);
+      expect(await tx.select().from(schema.cashlessWallets).where(eq(schema.cashlessWallets.organizationId, orgB))).toHaveLength(0);
+      expect(await tx.select().from(schema.cashlessLedgerEntries).where(eq(schema.cashlessLedgerEntries.id, ledgerEntryB))).toHaveLength(0);
+      expect(await tx.select().from(schema.auditLogs).where(eq(schema.auditLogs.organizationId, orgB))).toHaveLength(0);
+      expect(await tx.select().from(schema.promoCodes).where(eq(schema.promoCodes.organizationId, orgB))).toHaveLength(0);
+      expect(await tx.select().from(schema.staffAccessCodes).where(eq(schema.staffAccessCodes.organizationId, orgB))).toHaveLength(0);
+      expect(await tx.select().from(schema.waitlistEntries).where(eq(schema.waitlistEntries.eventId, eventBPublished))).toHaveLength(0);
+      expect(await tx.select().from(schema.waitlistEntries).where(eq(schema.waitlistEntries.eventId, eventAPublished))).toHaveLength(1);
+      // users PII aislado al usuario actual (ownerA no puede dumpear otros usuarios)
+      expect(await tx.select().from(schema.users)).toHaveLength(1);
+
+      // orgA SÍ ve sus propias filas
+      expect(await tx.select().from(schema.orders).where(eq(schema.orders.organizationId, orgA))).toHaveLength(1);
+      expect(await tx.select().from(schema.paymentAccounts).where(eq(schema.paymentAccounts.organizationId, orgA))).toHaveLength(1);
+      expect(await tx.select().from(schema.auditLogs).where(eq(schema.auditLogs.organizationId, orgA))).toHaveLength(1);
+
+      // UPDATE sobre evento publicado de orgB afecta 0 filas
+      const updatedOrgB = await tx
+        .update(schema.events)
+        .set({ title: "Hijacked Title" })
+        .where(eq(schema.events.id, eventBPublished))
+        .returning({ id: schema.events.id });
+      expect(updatedOrgB).toHaveLength(0);
+    });
+
+    // Intentar reasignar organization_id de orgA -> orgB DEBE ser bloqueado por WITH CHECK (42501)
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+        await tx
+          .update(schema.events)
+          .set({ organizationId: orgB })
+          .where(eq(schema.events.id, eventADraft));
+      }),
+      "42501",
+    );
+
+    // Intentar insertar cuenta de pago en orgB siendo ownerA DEBE ser bloqueado (42501)
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+        await tx.insert(schema.paymentAccounts).values({
+          id: generateUuidV7(),
+          organizationId: orgB,
+          provider: "mercadopago",
+          externalAccountId: "mp_hijack",
+        });
+      }),
+      "42501",
+    );
+
+    // Suplantar app.current_org_id = orgB siendo ownerA sigue viendo 0 filas de orgB
+    await withRlsContext(db, { userId: ownerA, orgId: orgB }, async (tx) => {
+      expect(await tx.select().from(schema.paymentAccounts)).toHaveLength(0);
+      expect(await tx.select().from(schema.orders)).toHaveLength(0);
+    });
+  });
+
+  it("6. enforces intra-org RBAC (owner/finance/admin/gate), dual-org scoping, buyer wallet, anon storefront & append-only immutability", async () => {
+    // adminA NO puede ver payment_accounts (solo owner y finance)
+    await withRlsContext(db, { userId: adminA, orgId: orgA }, async (tx) => {
+      expect(await tx.select().from(schema.paymentAccounts)).toHaveLength(0);
+      expect(await tx.select().from(schema.payoutRecords)).toHaveLength(0);
+      expect(await tx.select().from(schema.auditLogs)).toHaveLength(1);
+    });
+
+    // financeA SÍ puede leer payment_accounts, pero UPDATE devuelve 0 filas (solo owner escribe)
+    await withRlsContext(db, { userId: financeA, orgId: orgA }, async (tx) => {
+      expect(await tx.select().from(schema.paymentAccounts)).toHaveLength(1);
+      const mutated = await tx
+        .update(schema.paymentAccounts)
+        .set({ speiEnabled: false })
+        .where(eq(schema.paymentAccounts.organizationId, orgA))
+        .returning({ id: schema.paymentAccounts.id });
+      expect(mutated).toHaveLength(0);
+    });
+
+    // gateSupA NO ve audit_logs ni payment_accounts, pero SÍ ve staff_access_codes
+    await withRlsContext(db, { userId: gateSupA, orgId: orgA }, async (tx) => {
+      expect(await tx.select().from(schema.auditLogs)).toHaveLength(0);
+      expect(await tx.select().from(schema.paymentAccounts)).toHaveLength(0);
+      expect(await tx.select().from(schema.staffAccessCodes)).toHaveLength(1);
+    });
+
+    // Usuario dual (miembro de orgA Y orgB) acotado a orgA solo ve orgA (0 filas de orgB)
+    await withRlsContext(db, { userId: dualUser, orgId: orgA }, async (tx) => {
+      const accts = await tx.select().from(schema.paymentAccounts);
+      expect(accts).toHaveLength(1);
+      expect(accts[0]?.organizationId).toBe(orgA);
+    });
+
+    // Comprador ve solo SU orden, SU boleto, SU wallet y SU ledger; 0 datos de orgB/drafts/pagos
+    await withRlsContext(db, { userId: buyerUser }, async (tx) => {
+      const myOrders = await tx.select().from(schema.orders);
+      expect(myOrders.map((o) => o.id)).toEqual([orderA]);
+      const myTickets = await tx.select().from(schema.tickets);
+      expect(myTickets.map((t) => t.id)).toEqual([ticketA]);
+      const myWallets = await tx.select().from(schema.cashlessWallets);
+      expect(myWallets.map((w) => w.id)).toEqual([walletA]);
+      const myLedger = await tx.select().from(schema.cashlessLedgerEntries);
+      expect(myLedger.map((l) => l.id)).toEqual([ledgerEntryA]);
+      expect(await tx.select().from(schema.paymentAccounts)).toHaveLength(0);
+      expect(await tx.select().from(schema.auditLogs)).toHaveLength(0);
+    });
+
+    // Storefront anónimo ve SOLO eventos publicados (2), 0 drafts, 0 órdenes, 0 pagos
+    await withRlsContext(db, {}, async (tx) => {
+      const visibleEvents = await tx.select({ id: schema.events.id, status: schema.events.status }).from(schema.events);
+      expect(visibleEvents).toHaveLength(2);
+      expect(visibleEvents.every((e) => e.status === "published")).toBe(true);
+      expect(await tx.select().from(schema.orders)).toHaveLength(0);
+      expect(await tx.select().from(schema.tickets)).toHaveLength(0);
+      expect(await tx.select().from(schema.paymentAccounts)).toHaveLength(0);
+      expect(await tx.select().from(schema.promoCodes)).toHaveLength(0);
+      expect(await tx.select().from(schema.staffAccessCodes)).toHaveLength(0);
+      expect(await tx.select().from(schema.waitlistEntries)).toHaveLength(0);
+      expect(await tx.select().from(schema.seatLocks)).toHaveLength(0);
+      expect(await tx.select().from(schema.users)).toHaveLength(0);
+    });
+
+    // webhook_events: denegado completamente a app_runtime_role (solo ingestión interna privilegiada)
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+        await tx.select().from(schema.webhookEvents);
+      }),
+      "42501",
+    );
+
+    // Inmutabilidad física append-only: ni siquiera ownerA puede UPDATE o DELETE audit_logs / cashless_ledger_entries
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+        await tx.execute(sql`DELETE FROM public.audit_logs`);
+      }),
+      "42501",
+    );
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+        await tx.execute(sql`UPDATE public.cashless_ledger_entries SET amount_cents = 1`);
+      }),
+      "42501",
+    );
+
+    // Garantía transaction-local (Hyperdrive pooling): el contexto RLS se resetea al terminar la tx
+    const leakedRes = await pglite.query<{ u: string | null }>(
+      "SELECT current_setting('app.current_user_id', true) AS u",
+    );
+    expect(leakedRes.rows[0]?.u ?? "").toBe("");
+  });
+});

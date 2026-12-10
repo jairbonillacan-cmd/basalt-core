@@ -1,0 +1,136 @@
+/**
+ * F1-001 — Outer Gateway Entrypoint de `apps/web-storefront` (ADR-008 §3.1).
+ * Envuelve `@tanstack/react-start/server-entry` (Cached Inner Entrypoint) con:
+ * 1) Workers Cache zero-cookie + normalización de parámetros de marketing (utm_*, fbclid, rp)
+ * 2) Cache-Tag granular (`feed`, `city:{slug}`, `cat:{slug}`, `sitemap`, `static`)
+ * 3) Purga quirúrgica <5s en `POST /_internal/cache/purge`
+ * 4) Sitemaps particionados XML y `robots.txt` desde el Edge
+ * 5) Redirección 301 en permutaciones no canónicas y HTTP 404 real en slugs inexistentes
+ */
+
+import handler from "@tanstack/react-start/server-entry";
+import { resolveTaxonomyPath } from "./routes/taxonomy/-resolver";
+import { buildSitemapResponse } from "./routes/taxonomy/-sitemaps";
+import { EdgeTagCache, parsePurgeTagsPayload } from "./server/edge-cache";
+
+const edgeCache = new EdgeTagCache("eventos-storefront-html");
+
+const PUBLIC_FEED_CACHE = "public, max-age=60, s-maxage=300, stale-while-revalidate=3600";
+const STATIC_EDGE_CACHE = "public, max-age=300, s-maxage=3600, stale-while-revalidate=7200";
+
+function isStaticAssetPath(pathname: string): boolean {
+  return (
+    pathname.startsWith("/assets/") ||
+    pathname.startsWith("/posters/") ||
+    pathname.startsWith("/cdn-cgi/") ||
+    pathname === "/favicon.ico"
+  );
+}
+
+export default {
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const { pathname } = url;
+
+    // 1. Endpoint interno de purga quirúrgica por Cache-Tag (<5s SLA)
+    if (pathname === "/_internal/cache/purge" && request.method === "POST") {
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return Response.json(
+          { ok: false, error: "INVALID_JSON" },
+          { status: 400, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+
+      const tags = parsePurgeTagsPayload(body);
+      if (!tags) {
+        return Response.json(
+          { ok: false, error: "INVALID_CACHE_TAGS" },
+          { status: 400, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+
+      const report = await edgeCache.purgeTags(tags);
+      return Response.json(
+        { ok: true, ...report },
+        { status: 200, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
+    // Solo GET/HEAD pasan por caché pública; el resto delega directo
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return handler.fetch(request);
+    }
+
+    // 2. Alias /sitemap.xml -> 301 /sitemap-index.xml
+    if (pathname === "/sitemap.xml") {
+      return Response.redirect(`${url.origin}/sitemap-index.xml`, 301);
+    }
+
+    // 3. Sitemaps XML particionados y robots.txt cacheados en Edge
+    const sitemap = buildSitemapResponse(pathname, url.origin);
+    if (sitemap) {
+      const { response } = await edgeCache.matchOrFill({
+        request,
+        cacheControl: STATIC_EDGE_CACHE,
+        cacheTags: sitemap.cacheTags,
+        renderInner: async () =>
+          new Response(sitemap.body, {
+            status: 200,
+            headers: {
+              "Content-Type": sitemap.contentType,
+              "X-Content-Type-Options": "nosniff",
+            },
+          }),
+      });
+      return response;
+    }
+
+    // 4. Assets estáticos (Vite/Cloudflare Static Assets) pasan sin envolver
+    if (isStaticAssetPath(pathname)) {
+      return handler.fetch(request);
+    }
+
+    // 5. Home `/` y Calculadora `/fees` — Outer/Inner Workers Cache zero-cookie
+    if (pathname === "/" || pathname === "/fees") {
+      const isFees = pathname === "/fees";
+      const { response } = await edgeCache.matchOrFill({
+        request,
+        cacheControl: isFees ? STATIC_EDGE_CACHE : PUBLIC_FEED_CACHE,
+        cacheTags: isFees ? ["static"] : ["feed"],
+        renderInner: async (innerReq) => handler.fetch(innerReq),
+      });
+      return response;
+    }
+
+    // 6. Taxonomía SEO programática (1, 2 y 3 niveles: /{city}, /{category}, /{window}, combos)
+    const resolved = resolveTaxonomyPath(pathname);
+    if (resolved) {
+      // Redirección 301 si el orden de segmentos no es canónico (ej. /musica/cdmx -> /cdmx/musica)
+      if (pathname !== resolved.canonicalPath) {
+        return Response.redirect(`${url.origin}${resolved.canonicalPath}`, 301);
+      }
+
+      const { response } = await edgeCache.matchOrFill({
+        request,
+        cacheControl: PUBLIC_FEED_CACHE,
+        cacheTags: resolved.cacheTags,
+        renderInner: async (innerReq) => handler.fetch(innerReq),
+      });
+      return response;
+    }
+
+    // 7. Ruta inexistente (ej. /jairbonilla) -> HTTP 404 real con UI EmptyState 404 (cero soft-404)
+    const notFoundRender = await handler.fetch(request);
+    const notFoundHeaders = new Headers(notFoundRender.headers);
+    notFoundHeaders.delete("set-cookie");
+    notFoundHeaders.set("Cache-Control", "public, max-age=30");
+    return new Response(notFoundRender.body, {
+      status: 404,
+      statusText: "Not Found",
+      headers: notFoundHeaders,
+    });
+  },
+};

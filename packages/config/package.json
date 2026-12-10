@@ -1,0 +1,13 @@
+{
+  "name": "@eventos/config",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./eslint-plugin": "./eslint-plugin-eventos.mjs"
+  },
+  "scripts": {
+    "typecheck": "node -e \"console.log('@eventos/config ok')\"",
+    "test": "vitest run"
+  }
+}

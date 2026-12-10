@@ -1,0 +1,203 @@
+import { type ReactNode } from "react";
+import { QrCode, ShieldCheck } from "lucide-react";
+import { cn } from "../utils/cn";
+import { useTiltGlare } from "../utils/motion";
+import { BrandLogo } from "./BrandLogo";
+import { Chip } from "./Chip";
+import { DateBadge } from "./DateBadge";
+import { Divider } from "./Divider";
+import { AmbientBackground } from "./FlowIn";
+
+export type TicketPassStatus =
+  | "valid"
+  | "scanned"
+  | "courtesy"
+  | "vip-table"
+  | "transferred"
+  | "revoked";
+
+export interface TicketPassProps {
+  eventTitle: string;
+  tierLabel: string;
+  holderName: string;
+  venue: string;
+  month: string;
+  day: string | number;
+  seatLabel?: string | undefined;
+  code: string;
+  status?: TicketPassStatus;
+  /** Subtítulo opcional del sello oficial (ej. "VALIDADO 22:41", "ZONA A · 6 PAX") */
+  stampSublabel?: string | undefined;
+  /** Habilita `anim.hover-tilt-glare` (3D sutil + reflejo solo en hover fino) */
+  interactive?: boolean;
+  /** Slot para renderizar el QR real Ed25519 */
+  qrSlot?: ReactNode;
+  actions?: ReactNode;
+  className?: string;
+}
+
+const STATUS_META: Record<
+  TicketPassStatus,
+  {
+    chipLabel: string;
+    tone: "live" | "neutral" | "warning" | "danger" | "accent";
+    stamp?: string;
+    defaultSub?: string;
+    stampClass?: string;
+    dimQr?: boolean;
+  }
+> = {
+  valid: { chipLabel: "Ed25519 Activo", tone: "live" },
+  scanned: {
+    chipLabel: "Escaneado",
+    tone: "live",
+    stamp: "ESCANEADO",
+    defaultSub: "VALIDADO 22:41",
+    stampClass: "border-[var(--ev-success)] bg-[var(--ev-success-bg)] text-[var(--ev-success)]",
+    dimQr: true,
+  },
+  courtesy: {
+    chipLabel: "Cortesía",
+    tone: "warning",
+    stamp: "CORTESÍA",
+    defaultSub: "INVITADO VIP",
+    stampClass: "border-[var(--ev-warning)] bg-[var(--ev-warning-bg)] text-[var(--ev-warning)]",
+  },
+  "vip-table": {
+    chipLabel: "Mesa VIP",
+    tone: "neutral",
+    stamp: "MESA VIP",
+    defaultSub: "ZONA A · 6 PAX",
+    stampClass: "border-[var(--ev-on-bg)] bg-[var(--ev-surface)] text-[var(--ev-on-bg)]",
+  },
+  transferred: {
+    chipLabel: "Transferido",
+    tone: "accent",
+    stamp: "TRANSFERIDO",
+    defaultSub: "NUEVO QR ACTIVO",
+    stampClass: "border-[#38bdf8] bg-[light-dark(#e0f2fe,#0a1e2b)] text-[light-dark(#0369a1,#38bdf8)]",
+    dimQr: true,
+  },
+  revoked: {
+    chipLabel: "Revocado",
+    tone: "danger",
+    stamp: "REVOCADO",
+    defaultSub: "ACCESO ANULADO",
+    stampClass: "border-[var(--ev-danger)] bg-[var(--ev-danger-bg)] text-[var(--ev-danger)]",
+    dimQr: true,
+  },
+};
+
+/**
+ * Pase Digital Ticket Stub oficial de eventos.now:
+ * muescas semicirculares, 5 sellos dinámicos de `ticket-stamps-set.svg`,
+ * `anim.hover-tilt-glare` (solo hover fino) y firma offline Ed25519.
+ */
+export function TicketPass({
+  eventTitle,
+  tierLabel,
+  holderName,
+  venue,
+  month,
+  day,
+  seatLabel,
+  code,
+  status = "valid",
+  stampSublabel,
+  interactive = true,
+  qrSlot,
+  actions,
+  className,
+}: TicketPassProps) {
+  const meta = STATUS_META[status];
+  const { ref, tiltProps } = useTiltGlare<HTMLElement>(interactive, 3.8);
+
+  return (
+    <article
+      ref={ref}
+      {...tiltProps}
+      className={cn(
+        "ev-ticket-notch relative overflow-hidden rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] p-5 shadow-[var(--ev-shadow-md)]",
+        interactive && "ev-tilt-card",
+        className,
+      )}
+    >
+      <AmbientBackground intensity={status === "valid" ? 0.2 : 0.08} />
+
+      <div className="relative z-1 space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex min-w-0 items-start gap-3">
+            <DateBadge month={month} day={day} size="sm" tone={status === "valid" ? "accent" : "surface"} />
+            <div className="min-w-0">
+              <p className="m-0 truncate text-xs font-semibold text-[var(--ev-accent)] uppercase">
+                {tierLabel}
+              </p>
+              <h3 className="m-0 line-clamp-2 text-base leading-snug font-bold tracking-[-0.02em] text-[var(--ev-on-bg)]">
+                {eventTitle}
+              </h3>
+              <p className="m-0 truncate text-xs text-[var(--ev-muted)]">{venue}</p>
+            </div>
+          </div>
+
+          <Chip tone={meta.tone} liveDot={status === "valid"}>
+            {meta.chipLabel}
+          </Chip>
+        </div>
+
+        <Divider variant="perforated" />
+
+        <div className="relative flex flex-wrap items-center justify-between gap-4">
+          <dl className="m-0 min-w-0 flex-1 space-y-2 text-[0.8125rem]">
+            <div>
+              <dt className="text-[0.6875rem] font-medium text-[var(--ev-muted)] uppercase">Titular</dt>
+              <dd className="m-0 truncate font-semibold text-[var(--ev-on-bg)]">{holderName}</dd>
+            </div>
+            {seatLabel ? (
+              <div>
+                <dt className="text-[0.6875rem] font-medium text-[var(--ev-muted)] uppercase">Ubicación</dt>
+                <dd className="ev-tabular m-0 truncate font-medium text-[var(--ev-on-bg)]">{seatLabel}</dd>
+              </div>
+            ) : null}
+            <div>
+              <dt className="text-[0.6875rem] font-medium text-[var(--ev-muted)] uppercase">Firma offline</dt>
+              <dd className="ev-tabular m-0 inline-flex items-center gap-1 text-xs text-[var(--ev-secondary)]">
+                <ShieldCheck className="size-3.5 text-[var(--ev-success)]" aria-hidden="true" />
+                {code}
+              </dd>
+            </div>
+          </dl>
+
+          <div
+            className={cn(
+              "relative flex size-24 shrink-0 items-center justify-center rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-white p-2 text-black",
+              meta.dimQr && "opacity-35 grayscale",
+            )}
+          >
+            {qrSlot ?? <QrCode className="size-16" aria-label={`Código QR ${code}`} />}
+
+            {meta.stamp ? (
+              <span
+                className={cn(
+                  "pointer-events-none absolute -rotate-10 rounded-[0.625rem] border-2 border-dashed px-2 py-1 text-center shadow-[var(--ev-shadow-xs)]",
+                  meta.stampClass,
+                )}
+              >
+                <span className="ev-display block text-[0.5625rem] leading-tight font-bold tracking-wider uppercase">
+                  {meta.stamp}
+                </span>
+                <span className="ev-tabular mt-0.5 block text-[0.5rem] leading-none opacity-85">
+                  {stampSublabel ?? meta.defaultSub}
+                </span>
+              </span>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ev-outline-variant)] pt-3">
+          <div className="flex flex-wrap items-center gap-2">{actions}</div>
+          <BrandLogo variant="mark" size="sm" decorative className="h-3.5 opacity-45" />
+        </div>
+      </div>
+    </article>
+  );
+}

@@ -1,0 +1,15 @@
+node_modules/
+dist/
+dist-playground/
+.turbo/
+.wrangler/
+.cloudflare/
+.vite/
+coverage/
+artifacts/
+test-results/
+playwright-report/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example

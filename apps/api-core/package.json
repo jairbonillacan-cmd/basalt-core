@@ -1,0 +1,21 @@
+{
+  "name": "@eventos/api-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --port 8787",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:invariants": "vitest run",
+    "cf-typegen": "wrangler types"
+  },
+  "dependencies": {
+    "@eventos/ticketing-domain": "workspace:*",
+    "hono": "^5.0.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "0.12.21",
+    "wrangler": "^4.172.1"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "@eventos/workflows-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --port 8789",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:invariants": "vitest run",
+    "cf-typegen": "wrangler types"
+  },
+  "dependencies": {
+    "@eventos/ticketing-domain": "workspace:*"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "0.12.21",
+    "wrangler": "^4.172.1"
+  }
+}

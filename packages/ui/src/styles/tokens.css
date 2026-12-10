@@ -1,0 +1,269 @@
+/* ============================================================================
+ * @eventos/ui — Official Brand & Design Tokens v2.2.0 (eventos.now)
+ * Fuente única de verdad: docs/brand/tokens/brand-tokens.json + DESIGN-SYSTEM.md
+ * Núcleo monocromo OLED (#000000 / #070708) + Alabastro Claro (#FBF9FC) vía light-dark()
+ * Signal Green (#00C853 / #00A846 / #008A38) para punto .now y señales en vivo
+ * ============================================================================ */
+
+:root {
+  /* Polaridad del sistema por defecto; sobreescribible vía <meta name="color-scheme"> */
+  color-scheme: light dark;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  /* Sistema Tipográfico Oficial (3 roles SIL OFL — escala 100% rem) */
+  --ev-font-display: "Unbounded", "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --ev-font-sans: "DM Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --ev-font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Superficies escalonadas M3 — Polaridad OLED Dark / Warm Alabaster Light */
+  --ev-bg: light-dark(#fbf9fc, #000000);
+  --ev-obsidian: #070708;
+  --ev-chalk: #f2f0ea;
+  --ev-on-bg: light-dark(#17171b, #ecebef);
+
+  --ev-surface-lowest: light-dark(#ffffff, #09090b);
+  --ev-surface-low: light-dark(#f5f3f6, #101012);
+  --ev-surface: light-dark(#eeecf1, #17171a);
+  --ev-surface-high: light-dark(#e5e3e9, #202024);
+  --ev-surface-highest: light-dark(#dbd8e0, #28282d);
+
+  /* Acción primaria monocroma invertida (negro en claro, blanco en OLED oscuro) */
+  --ev-primary: light-dark(#0a0a0c, #ffffff);
+  --ev-on-primary: light-dark(#ffffff, #0a0a0c);
+
+  /* Signal Green oficial v2.2.0: punto .now (rx=22%) y señales en vivo */
+  --ev-brand-signal: light-dark(#00a846, #00c853);
+  /* Signal Green invertido sobre tarjetas --ev-primary (negro en claro / blanco en oscuro, >= 6.6:1 AA) */
+  --ev-on-primary-signal: light-dark(#00c853, #006d2c);
+
+  /* Acento activo (default OLED Signal Green AA >=5.8:1 sobre tintes en claro, 9.3:1 en oscuro) */
+  --ev-accent: light-dark(#006d2c, #00c853);
+  --ev-on-accent: light-dark(#ffffff, #04130a);
+
+  /* Neutros y bordes */
+  --ev-secondary: light-dark(#585e6d, #aeb6c7);
+  --ev-muted: light-dark(#676b76, #8d919c);
+  --ev-outline: light-dark(#75777e, #7e8088);
+  --ev-outline-variant: light-dark(oklch(0 0 0 / 0.09), oklch(1 0 0 / 0.11));
+  --ev-outline-strong: light-dark(oklch(0 0 0 / 0.18), oklch(1 0 0 / 0.2));
+
+  /* Semánticos WCAG 2.2 AA (>= 4.5:1 incluso sobre tintes semánticos) */
+  --ev-success: light-dark(#006d2c, #00c853);
+  --ev-warning: light-dark(#b45309, #fbbf24);
+  --ev-danger: light-dark(#ba1a1a, #ff7b72);
+
+  /* Tintes semánticos calibrados */
+  --ev-accent-bg: color-mix(in oklab, var(--ev-accent) 14%, var(--ev-surface));
+  --ev-accent-bg-hover: color-mix(in oklab, var(--ev-accent) 22%, var(--ev-surface));
+  --ev-accent-bd: color-mix(in oklab, var(--ev-accent) 36%, transparent);
+  --ev-success-bg: light-dark(oklch(0.95 0.04 148), oklch(0.19 0.05 148));
+  --ev-success-bd: light-dark(oklch(0.56 0.16 148 / 0.35), oklch(0.74 0.2 148 / 0.36));
+  --ev-warning-bg: light-dark(oklch(0.95 0.05 80), oklch(0.22 0.05 78));
+  --ev-warning-bd: light-dark(oklch(0.65 0.15 76 / 0.38), oklch(0.82 0.16 84 / 0.36));
+  --ev-danger-bg: light-dark(oklch(0.95 0.04 24), oklch(0.21 0.06 24));
+  --ev-danger-bg-hover: light-dark(oklch(0.91 0.06 24), oklch(0.26 0.08 24));
+  --ev-danger-bd: light-dark(oklch(0.56 0.19 25 / 0.35), oklch(0.72 0.18 24 / 0.35));
+  --ev-subtle-bg: light-dark(oklch(0 0 0 / 0.06), oklch(1 0 0 / 0.08));
+  --ev-primary-hover: light-dark(#242429, #e5e4ea);
+  --ev-focus-shadow: light-dark(0 0 0 3px oklch(0 0 0 / 0.14), 0 0 0 3px oklch(1 0 0 / 0.18));
+  --ev-error-shadow: light-dark(0 0 0 3px oklch(0.55 0.2 25 / 0.22), 0 0 0 3px oklch(0.72 0.18 24 / 0.28));
+
+  /* Superficies translúcidas (frosted & inverted/translucent menu) */
+  --ev-glass-bg: light-dark(oklch(1 0 0 / 0.76), oklch(0.14 0.004 260 / 0.76));
+  --ev-translucent-bg: light-dark(oklch(0.98 0.003 280 / 0.82), oklch(0.12 0.004 260 / 0.82));
+  --ev-inverted-bg: light-dark(oklch(0.2 0.005 260 / 0.92), oklch(0.14 0.005 260 / 0.92));
+  --ev-inverted-fg: #f8f7fa;
+  --ev-scrim: light-dark(oklch(0 0 0 / 0.28), oklch(0 0 0 / 0.64));
+
+  /* Sombras calibradas (sutiles en light, hairline + profundidad en dark) */
+  --ev-shadow-xs: light-dark(
+    0 0 0 0.5px oklch(0 0 0 / 0.06), 0 1px 2.5px oklch(0 0 0 / 0.08),
+    0 0 0 1px oklch(1 0 0 / 0.09), 0 2px 6px oklch(0 0 0 / 0.45)
+  );
+  --ev-shadow-md: light-dark(
+    0 0 0 0.5px oklch(0 0 0 / 0.07), 0 8px 28px -8px oklch(0 0 0 / 0.14),
+    0 0 0 1px oklch(1 0 0 / 0.11), 0 12px 36px -8px oklch(0 0 0 / 0.7)
+  );
+  --ev-shadow-lg: light-dark(
+    0 0 0 0.5px oklch(0 0 0 / 0.08), 0 20px 56px -16px oklch(0 0 0 / 0.22),
+    0 0 0 1px oklch(1 0 0 / 0.14), 0 24px 64px -16px oklch(0 0 0 / 0.85)
+  );
+
+  /* Radios táctiles (escala rem — jamás .corner-cut a 45°) */
+  --ev-radius-xs: 0.5rem;
+  --ev-radius-sm: 0.75rem;
+  --ev-radius-md: 1rem;
+  --ev-radius-lg: 1.5rem;
+  --ev-radius-xl: 2rem;
+  --ev-radius-pill: 9999px;
+
+  /* Target táctil mínimo (WCAG 2.5.8 / 2.5.5) */
+  --ev-target-min: 2.25rem;
+
+  /* Anillo de foco accesible WCAG 2.2 AA (>= 3:1 en ambos modos) */
+  --ev-focus-ring: light-dark(#111115, #ffffff);
+
+  /* Escala global de movimiento (Dual Mode: Storefront = 1, Studio alta frecuencia / reduced = 0) */
+  --ev-motion-scale: 1;
+
+  /* Curvas de movimiento (Emil Kowalski + devand-ui / Stepbro Tasks) */
+  --ev-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ev-ease-soft: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --ev-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ev-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --ev-ease-choice: cubic-bezier(0.38, 0.49, 0, 1.5);
+  --ev-ease-slot: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --ev-ease-spring: linear(0, 0.45 15%, 1.09 36%, 0.97 58%, 1.01 78%, 1);
+
+  /* Duraciones UI escaladas por --ev-motion-scale (<300ms frecuentes; 360ms sheets) */
+  --ev-dur-press: calc(110ms * var(--ev-motion-scale, 1));
+  --ev-dur-fast: calc(150ms * var(--ev-motion-scale, 1));
+  --ev-dur-base: calc(220ms * var(--ev-motion-scale, 1));
+  --ev-dur-exit: calc(165ms * var(--ev-motion-scale, 1));
+  --ev-dur-slow: calc(280ms * var(--ev-motion-scale, 1));
+  --ev-dur-sheet: calc(360ms * var(--ev-motion-scale, 1));
+}
+
+[data-motion],
+[data-reduced-motion] {
+  --ev-dur-press: calc(110ms * var(--ev-motion-scale, 1));
+  --ev-dur-fast: calc(150ms * var(--ev-motion-scale, 1));
+  --ev-dur-base: calc(220ms * var(--ev-motion-scale, 1));
+  --ev-dur-exit: calc(165ms * var(--ev-motion-scale, 1));
+  --ev-dur-slow: calc(280ms * var(--ev-motion-scale, 1));
+  --ev-dur-sheet: calc(360ms * var(--ev-motion-scale, 1));
+}
+
+@media (pointer: coarse) {
+  :root {
+    --ev-target-min: 2.75rem; /* 44px touch targets */
+  }
+}
+
+/* Override explícito de polaridad y modo de movimiento (Dual Mode Storefront / Studio) */
+[data-theme="dark"] { color-scheme: dark; }
+[data-theme="light"] { color-scheme: light; }
+
+[data-motion="studio"],
+[data-reduced-motion="true"] {
+  --ev-motion-scale: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --ev-motion-scale: 0;
+  }
+}
+
+/* Presets calibrados de halo dinámico por flyer (<= 24% opacidad) — default OLED Signal Green */
+[data-accent="oled"] {
+  --ev-accent: light-dark(#006d2c, #00c853);
+  --ev-on-accent: light-dark(#ffffff, #04130a);
+}
+[data-accent="volt"] {
+  --ev-accent: light-dark(#b45309, #facc15);
+  --ev-on-accent: light-dark(#ffffff, #141004);
+}
+[data-accent="cyan"] {
+  --ev-accent: light-dark(#0284c7, #38bdf8);
+  --ev-on-accent: light-dark(#ffffff, #04131c);
+}
+[data-accent="coral"] {
+  --ev-accent: light-dark(#dc2626, #fb7185);
+  --ev-on-accent: light-dark(#ffffff, #1c0509);
+}
+[data-accent="emerald"] {
+  --ev-accent: light-dark(#047857, #34d399);
+  --ev-on-accent: light-dark(#ffffff, #041a12);
+}
+[data-accent="cobalt"] {
+  --ev-accent: light-dark(#2563eb, #60a5fa);
+  --ev-on-accent: light-dark(#ffffff, #051024);
+}
+[data-accent="pink"] {
+  --ev-accent: light-dark(#db2777, #f472b6);
+  --ev-on-accent: light-dark(#ffffff, #1c0512);
+}
+
+/* Base global — mobile-native + WCAG 2.2 AA */
+html {
+  font-family: var(--ev-font-sans);
+  background-color: var(--ev-bg);
+  color: var(--ev-on-bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  text-rendering: optimizeLegibility;
+  scroll-padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+  scroll-padding-top: 2rem;
+}
+
+@media (pointer: fine) {
+  html {
+    overscroll-behavior: none;
+  }
+}
+
+body {
+  margin: 0;
+  background-color: var(--ev-bg);
+  color: var(--ev-on-bg);
+  overflow-wrap: break-word;
+}
+
+h1, h2, h3 { text-wrap: balance; }
+p, li { text-wrap: pretty; }
+:where(a, code) { overflow-wrap: anywhere; }
+
+:where(button, a, [role="button"], [role="tab"], [role="radio"], [role="switch"], summary) {
+  touch-action: manipulation;
+}
+
+:where(button, [role="button"], [role="tab"], [role="radio"], [role="switch"], summary) {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+@layer base {
+  :where(a, button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"])):focus-visible {
+    outline: 2px solid var(--ev-focus-ring);
+    outline-offset: 3px;
+  }
+
+  @media (forced-colors: active) {
+    :where(a, button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"])):focus-visible {
+      outline: 3px solid Highlight;
+      outline-offset: 2px;
+    }
+  }
+}
+
+.ev-display {
+  font-family: var(--ev-font-display);
+}
+
+.ev-tabular {
+  font-family: var(--ev-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.ev-sr-only:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}

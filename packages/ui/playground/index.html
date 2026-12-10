@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="es" data-accent="oled">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="text-scale" content="scale" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#000000" />
+    <script>
+      try {
+        var savedScheme = localStorage.getItem("eventos:color-scheme");
+        if (savedScheme === "light" || savedScheme === "dark") {
+          document.querySelector('meta[name="color-scheme"]').content = savedScheme;
+          document.documentElement.setAttribute("data-theme", savedScheme);
+          document.querySelector('meta[name="theme-color"]').content =
+            savedScheme === "light" ? "#fbf9fc" : "#000000";
+        }
+        var savedAccent = localStorage.getItem("eventos:accent");
+        if (savedAccent) {
+          document.documentElement.setAttribute("data-accent", savedAccent);
+        }
+        var savedMotion = localStorage.getItem("eventos:motion-mode");
+        if (savedMotion === "studio") {
+          document.documentElement.setAttribute("data-motion", "studio");
+        } else if (savedMotion === "reduced") {
+          document.documentElement.setAttribute("data-reduced-motion", "true");
+        }
+      } catch (_) {}
+    </script>
+    <title>eventos.now — Design System v2.2 &amp; Motion Kit</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=Geist+Mono:wght@400;500;600;700&family=Unbounded:wght@400;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./main.tsx"></script>
+  </body>
+</html>

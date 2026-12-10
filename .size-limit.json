@@ -1,0 +1,17 @@
+[
+  {
+    "name": "@eventos/ui core CSS (ADR-012 < 15 kB gzip)",
+    "path": [
+      "packages/ui/src/styles/tokens.css",
+      "packages/ui/src/styles/motion.css"
+    ],
+    "limit": "15 kB",
+    "gzip": true
+  },
+  {
+    "name": "web-storefront CSS total (ADR-002 <= 25 kB gzip)",
+    "path": "apps/web-storefront/.cloudflare/output/v1/workers/default/assets/assets/app-*.css",
+    "limit": "25 kB",
+    "gzip": true
+  }
+]

@@ -1,0 +1,71 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { performance } from "node:perf_hooks";
+import { runWranglerAudit } from "./check-wrangler-configs.mjs";
+import { runBrandCssAudit } from "./check-css-and-brand.mjs";
+import { runSecretScan } from "./check-secrets.mjs";
+
+const started = performance.now();
+const isWin = process.platform === "win32";
+const binDir = path.resolve("node_modules/.bin");
+
+function runBin(label, binName, args) {
+  return new Promise((resolve) => {
+    const t0 = performance.now();
+    const binPath = path.join(binDir, isWin ? `${binName}.cmd` : binName);
+    const child = isWin
+      ? spawn("cmd.exe", ["/d", "/s", "/c", binPath, ...args], { stdio: ["ignore", "pipe", "pipe"] })
+      : spawn(binPath, args, { stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => { stdout += d.toString(); });
+    child.stderr.on("data", (d) => { stderr += d.toString(); });
+    child.on("close", (code) => {
+      resolve({
+        label,
+        ok: code === 0,
+        ms: Math.round(performance.now() - t0),
+        stdout: stdout.trim(),
+        stderr: stderr.trim(),
+      });
+    });
+  });
+}
+
+// 1. Sensores síncronos en memoria (<100ms total)
+const wrangler = runWranglerAudit();
+const brand = runBrandCssAudit();
+const secrets = runSecretScan();
+
+const inlineErrors = [...wrangler.errors, ...brand.errors, ...secrets.findings];
+if (inlineErrors.length > 0) {
+  for (const e of inlineErrors) console.error("FAIL:", e);
+  process.exit(1);
+}
+console.log(
+  `[inline] wrangler (${wrangler.checked.length} cfg) | brand (${(brand.gzBytes / 1000).toFixed(2)} kB gz < 15 kB) | secrets (${secrets.scannedFiles} files, 0 leaks) — PASS`,
+);
+
+// 2. Sensores paralelos: dependency-cruiser + ESLint AST + Turbo (typecheck + test)
+const depTargets = ["packages", ...(fs.existsSync("apps") ? ["apps"] : [])];
+const results = await Promise.all([
+  runBin("depcruise", "depcruise", ["--config", ".dependency-cruiser.cjs", ...depTargets]),
+  runBin("eslint", "eslint", ["."]),
+  runBin("turbo(typecheck+test)", "turbo", ["run", "typecheck", "test"]),
+]);
+
+let failed = false;
+for (const r of results) {
+  const status = r.ok ? "PASS" : "FAIL";
+  console.log(`[${r.label}] ${status} (${r.ms}ms)`);
+  if (!r.ok) {
+    failed = true;
+    if (r.stdout) console.error(r.stdout);
+    if (r.stderr) console.error(r.stderr);
+  }
+}
+
+const totalSec = ((performance.now() - started) / 1000).toFixed(2);
+console.log(`check:fast total: ${totalSec}s`);
+if (failed) process.exit(1);

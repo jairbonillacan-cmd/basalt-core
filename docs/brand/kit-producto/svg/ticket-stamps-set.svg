@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320">
+  <rect width="1200" height="320" fill="#070708"/>
+  <text x="48" y="54" font-family="'Geist Mono', monospace" font-size="14" letter-spacing="1.4" fill="#9E9EA8">SELLOS DINÁMICOS SOBRE BOLETO (GRA-21)</text>
+  
+        <g transform="translate(48 94)">
+          <rect width="204" height="164" rx="18" fill="#0B2315" stroke="#00C853" stroke-width="2" stroke-dasharray="6 4"/>
+          <rect x="16" y="16" width="172" height="132" rx="12" fill="none" stroke="#00C853" stroke-opacity="0.35" stroke-width="1"/>
+          <text x="102" y="88" text-anchor="middle" font-family="'Unbounded', sans-serif" font-size="18" font-weight="700" fill="#00C853">ESCANEADO</text>
+          <text x="102" y="118" text-anchor="middle" font-family="'Geist Mono', monospace" font-size="11" fill="#00C853" fill-opacity="0.85">VALIDADO 22:41</text>
+        </g>
+      
+        <g transform="translate(272 94)">
+          <rect width="204" height="164" rx="18" fill="#241C08" stroke="#FBBF24" stroke-width="2" stroke-dasharray="6 4"/>
+          <rect x="16" y="16" width="172" height="132" rx="12" fill="none" stroke="#FBBF24" stroke-opacity="0.35" stroke-width="1"/>
+          <text x="102" y="88" text-anchor="middle" font-family="'Unbounded', sans-serif" font-size="18" font-weight="700" fill="#FBBF24">CORTESÍA</text>
+          <text x="102" y="118" text-anchor="middle" font-family="'Geist Mono', monospace" font-size="11" fill="#FBBF24" fill-opacity="0.85">INVITADO VIP</text>
+        </g>
+      
+        <g transform="translate(496 94)">
+          <rect width="204" height="164" rx="18" fill="#18181F" stroke="#F2F0EA" stroke-width="2" stroke-dasharray="6 4"/>
+          <rect x="16" y="16" width="172" height="132" rx="12" fill="none" stroke="#F2F0EA" stroke-opacity="0.35" stroke-width="1"/>
+          <text x="102" y="88" text-anchor="middle" font-family="'Unbounded', sans-serif" font-size="18" font-weight="700" fill="#F2F0EA">MESA VIP</text>
+          <text x="102" y="118" text-anchor="middle" font-family="'Geist Mono', monospace" font-size="11" fill="#F2F0EA" fill-opacity="0.85">ZONA A · 6 PAX</text>
+        </g>
+      
+        <g transform="translate(720 94)">
+          <rect width="204" height="164" rx="18" fill="#0A1E2B" stroke="#38BDF8" stroke-width="2" stroke-dasharray="6 4"/>
+          <rect x="16" y="16" width="172" height="132" rx="12" fill="none" stroke="#38BDF8" stroke-opacity="0.35" stroke-width="1"/>
+          <text x="102" y="88" text-anchor="middle" font-family="'Unbounded', sans-serif" font-size="18" font-weight="700" fill="#38BDF8">TRANSFERIDO</text>
+          <text x="102" y="118" text-anchor="middle" font-family="'Geist Mono', monospace" font-size="11" fill="#38BDF8" fill-opacity="0.85">NUEVO QR ACTIVO</text>
+        </g>
+      
+        <g transform="translate(944 94)">
+          <rect width="204" height="164" rx="18" fill="#280F0F" stroke="#FF7B72" stroke-width="2" stroke-dasharray="6 4"/>
+          <rect x="16" y="16" width="172" height="132" rx="12" fill="none" stroke="#FF7B72" stroke-opacity="0.35" stroke-width="1"/>
+          <text x="102" y="88" text-anchor="middle" font-family="'Unbounded', sans-serif" font-size="18" font-weight="700" fill="#FF7B72">REVOCADO</text>
+          <text x="102" y="118" text-anchor="middle" font-family="'Geist Mono', monospace" font-size="11" fill="#FF7B72" fill-opacity="0.85">ACCESO ANULADO</text>
+        </g>
+      
+</svg>

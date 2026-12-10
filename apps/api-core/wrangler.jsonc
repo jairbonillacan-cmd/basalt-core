@@ -1,0 +1,18 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "eventos-api-core",
+  "main": "./src/index.ts",
+  "compatibility_date": "2026-03-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 0.1 }
+  },
+  "vars": {
+    "ENVIRONMENT": "development",
+    "BETTER_AUTH_URL": "http://127.0.0.1:8787",
+    "TURNSTILE_ALLOWED_HOSTNAMES": "eventos.now,studio.eventos.now",
+    "EMAIL_FROM_TRANSACTIONAL": "tickets@eventos.now"
+  }
+}

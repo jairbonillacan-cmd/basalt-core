@@ -1,0 +1,35 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "eventos-workflows-worker",
+  "main": "./src/index.ts",
+  "compatibility_date": "2026-03-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 0.1 }
+  },
+  "workflows": [
+    {
+      "name": "order-fulfillment-workflow",
+      "binding": "ORDER_FULFILLMENT_WF",
+      "class_name": "OrderFulfillmentWorkflow"
+    },
+    {
+      "name": "refund-revoke-workflow",
+      "binding": "REFUND_REVOKE_WF",
+      "class_name": "RefundAndRevokeWorkflow"
+    },
+    {
+      "name": "cashless-closeout-workflow",
+      "binding": "CASHLESS_CLOSEOUT_WF",
+      "class_name": "CashlessCloseoutWorkflow"
+    }
+  ],
+  "triggers": {
+    "crons": ["*/5 * * * *", "0 10 * * *"]
+  },
+  "vars": {
+    "ENVIRONMENT": "development"
+  }
+}

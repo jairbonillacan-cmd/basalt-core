@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Harness (fast + invariants + build + size + e2e)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Fast sensors (wrangler, brand, secrets, depcruise, eslint, typecheck, unit)
+        run: pnpm check:fast
+
+      - name: Domain, DB RLS & Workers invariants
+        run: pnpm test:invariants
+
+      - name: Build web apps
+        run: |
+          pnpm --filter @eventos/web-storefront build
+          pnpm --filter @eventos/web-studio build
+
+      - name: Bundle size & manifest budgets
+        run: pnpm check:size
+
+      - name: Dead code check (knip)
+        run: pnpm check:knip
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Playwright E2E + axe-core WCAG 2.2 AA
+        run: pnpm test:e2e
+        env:
+          CI: "true"
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-artifacts
+          path: test-results/
+          retention-days: 7

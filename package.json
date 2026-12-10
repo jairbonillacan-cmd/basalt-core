@@ -1,0 +1,44 @@
+{
+  "name": "eventos-now",
+  "private": true,
+  "packageManager": "pnpm@12.11.2",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "ui:dev": "pnpm --filter @eventos/ui dev",
+    "ui:build": "pnpm --filter @eventos/ui build",
+    "dev:storefront": "pnpm --filter @eventos/web-storefront dev",
+    "dev:studio": "pnpm --filter @eventos/web-studio dev",
+    "dev:smoke": "node scripts/dev-smoke.mjs",
+    "test:e2e": "playwright test",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "test:invariants": "turbo run test:invariants",
+    "cf-typegen": "turbo run cf-typegen",
+    "check:lint": "eslint .",
+    "check:deps": "depcruise --config .dependency-cruiser.cjs packages apps",
+    "check:wrangler": "node scripts/check-wrangler-configs.mjs",
+    "check:brand": "node scripts/check-css-and-brand.mjs",
+    "check:secrets": "node scripts/check-secrets.mjs",
+    "check:size": "size-limit && node scripts/check-storefront-budget.mjs",
+    "check:knip": "knip",
+    "check:fast": "node scripts/check-fast.mjs"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.65.2",
+    "@size-limit/file": "^14.3.0",
+    "@vitest/coverage-v8": "^3.2.7",
+    "dependency-cruiser": "^18.9.1",
+    "eslint": "^10.16.0",
+    "knip": "^6.54.0",
+    "size-limit": "^14.3.0",
+    "turbo": "^2.11.14",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.75.0",
+    "vitest": "^3.2.7"
+  }
+}

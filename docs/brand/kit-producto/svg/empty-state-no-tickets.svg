@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 160" width="240" height="160" fill="none" role="img" aria-label="Sin boletos activos">
+  <rect width="240" height="160" rx="18" fill="#070708"/>
+  <rect x="64" y="36" width="112" height="72" rx="14" stroke="#F2F0EA" stroke-width="2.5" stroke-dasharray="6 5"/>
+  <g transform="translate(95 56) scale(0.5)"><path d="M11.2 0 L47.7 0 L47.7 16.7 L41.43 16.7 A6.73 6.73 0 0 0 34.7 23.43 L34.7 40.57 A6.73 6.73 0 0 0 41.43 47.3 L47.7 47.3 L47.7 64 L11.2 64 A11.2 11.2 0 0 1 0 52.8 L0 43.2 A11.2 11.2 0 0 0 0 20.8 L0 11.2 A11.2 11.2 0 0 1 11.2 0 Z M52.3 0 L88.8 0 A11.2 11.2 0 0 1 100 11.2 L100 20.8 A11.2 11.2 0 0 0 100 43.2 L100 52.8 A11.2 11.2 0 0 1 88.8 64 L52.3 64 L52.3 47.3 L58.57 47.3 A6.73 6.73 0 0 0 65.3 40.57 L65.3 23.43 A6.73 6.73 0 0 0 58.57 16.7 L52.3 16.7 Z" fill="#52525B"/></g>
+  <rect x="158" y="92" width="12" height="12" rx="2.6" fill="#00C853"/>
+  <text x="120" y="144" text-anchor="middle" font-family="'Geist Mono', monospace" font-size="12" font-weight="600" fill="#9E9EA8">AÚN NO TIENES BOLETOS</text>
+</svg>

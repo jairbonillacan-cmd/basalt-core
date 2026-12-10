@@ -1,0 +1,106 @@
+{
+  "$schema_version": "1.0.0",
+  "project": "eventos.now",
+  "rules": {
+    "immutability": "Agents MUST NOT delete entries or weaken verification_command / artifacts_required. Flip passes to true ONLY after running verification_command with real runtime evidence.",
+    "parallelism_gate": "Keep max_parallel_agents = 1 until all S0-* slices pass and >= 15 consecutive F1 slices pass with < 5% revert rate (ADR-011)."
+  },
+  "slices": [
+    {
+      "id": "S0-001",
+      "phase": "fase-0",
+      "rf_ref": ["ADR-002", "ADR-011"],
+      "risk_tier": "yellow",
+      "title": "Bootstrap monorepo pnpm + Turborepo + packages/config + Harness sensors (<10s)",
+      "owned_paths": ["package.json", "pnpm-workspace.yaml", "turbo.json", "packages/config/", "scripts/"],
+      "depends_on": [],
+      "verification_command": "pnpm check:fast",
+      "artifacts_required": ["stdout:check:fast (<10s)", "dependency-cruiser graph pass", "check:wrangler pass"],
+      "passes": false
+    },
+    {
+      "id": "S0-002",
+      "phase": "fase-0",
+      "rf_ref": ["RF-05", "ADR-005", "ADR-011"],
+      "risk_tier": "red",
+      "title": "Golden Path GP-1: packages/ticketing-domain (money Cents + IVA 16% + Ed25519 + UUIDv7 + slugs)",
+      "owned_paths": ["packages/ticketing-domain/"],
+      "depends_on": ["S0-001"],
+      "verification_command": "pnpm --filter @eventos/ticketing-domain test:invariants",
+      "artifacts_required": ["fast-check 10000 iterations pass", "100% branch coverage report", "Ed25519 roundtrip <3ms"],
+      "passes": false
+    },
+    {
+      "id": "S0-003",
+      "phase": "fase-0",
+      "rf_ref": ["ADR-003", "ADR-006", "ADR-011"],
+      "risk_tier": "red",
+      "title": "packages/db: Esquema PostgreSQL 17/18 Drizzle + constraints + RLS cross-tenant test suite",
+      "owned_paths": ["packages/db/"],
+      "depends_on": ["S0-002"],
+      "verification_command": "pnpm --filter @eventos/db test:rls",
+      "artifacts_required": ["Postgres 17 migration log", "CHECK oversell rejection test", "UNIQUE NULLS NOT DISTINCT test", "cross-tenant orgA vs orgB 0-row proof"],
+      "passes": false
+    },
+    {
+      "id": "S0-004",
+      "phase": "fase-0",
+      "rf_ref": ["RF-04", "ADR-004", "ADR-011"],
+      "risk_tier": "red",
+      "title": "Golden Path GP-3: InventoryCoordinatorDO + FanOutShardDO + vitest-pool-workers state-machine invariants",
+      "owned_paths": ["apps/realtime-engine/"],
+      "depends_on": ["S0-002"],
+      "verification_command": "pnpm --filter @eventos/realtime-engine test",
+      "artifacts_required": ["vitest-pool-workers 100 concurrent holds 0 oversell", "DO alarm expiration test", "WebSocket hibernation restore test"],
+      "passes": false
+    },
+    {
+      "id": "S0-005",
+      "phase": "fase-0",
+      "rf_ref": ["ADR-002", "ADR-008", "ADR-010"],
+      "risk_tier": "yellow",
+      "title": "Golden Paths GP-2, GP-4, GP-5: api-core + workflows-worker + web-storefront skeletons + dev:smoke",
+      "owned_paths": ["apps/api-core/", "apps/workflows-worker/", "apps/web-storefront/", "apps/web-studio/", "packages/ui/"],
+      "depends_on": ["S0-003", "S0-004"],
+      "verification_command": "pnpm dev:smoke && pnpm test:e2e",
+      "artifacts_required": ["dev:smoke 0 JSON errors", "size-limit storefront <=60KB JS / <=25KB CSS / <=45KB HTML", "Playwright screenshot + axe-core 0 violations"],
+      "passes": false
+    },
+    {
+      "id": "F1-001",
+      "phase": "fase-1",
+      "rf_ref": ["RF-01", "ADR-008"],
+      "risk_tier": "yellow",
+      "title": "Storefront Home + taxonomía SEO programática cacheada (Outer/Inner Workers Cache) + JSON-LD",
+      "owned_paths": ["apps/web-storefront/src/routes/", "apps/api-core/src/routes/v1/catalog.ts"],
+      "depends_on": ["S0-005"],
+      "verification_command": "pnpm test:e2e -- --grep @rf01-seo",
+      "artifacts_required": ["HTML SSR <45KB gzip no-cookie proof", "JSON-LD Event/Organization validation", "desktop + mobile screenshots"],
+      "passes": false
+    },
+    {
+      "id": "F1-002",
+      "phase": "fase-1",
+      "rf_ref": ["RF-08", "ADR-006"],
+      "risk_tier": "red",
+      "title": "Better Auth (Apple, Google, Passkeys, Email OTP) + Guest Shadow Reconciliation + Organization RBAC",
+      "owned_paths": ["apps/api-core/src/auth/", "apps/api-core/src/middleware/rbac.ts"],
+      "depends_on": ["S0-005"],
+      "verification_command": "pnpm --filter @eventos/api-core test:auth",
+      "artifacts_required": ["guest->verified merge test", "unverified email merge rejection test", "RBAC 403 matrix pass"],
+      "passes": false
+    },
+    {
+      "id": "F1-003",
+      "phase": "fase-1",
+      "rf_ref": ["RF-05", "RF-06", "ADR-005", "ADR-009"],
+      "risk_tier": "red",
+      "title": "Checkout Multi-Pasarela (Stripe Connect + SPEI + Mercado Pago Split) + OrderFulfillmentWorkflow + QR Ed25519",
+      "owned_paths": ["apps/api-core/src/adapters/", "apps/api-core/src/routes/webhooks/", "apps/workflows-worker/src/workflows/order-fulfillment.ts"],
+      "depends_on": ["F1-002"],
+      "verification_command": "pnpm test:invariants -- --grep @rf05-checkout",
+      "artifacts_required": ["HMAC webhook verification & replay idempotency pass", "Stripe + MP contract tests pass", "CF Email Service + fallback Resend test"],
+      "passes": false
+    }
+  ]
+}

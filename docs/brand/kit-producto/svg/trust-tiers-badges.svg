@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 220" width="1080" height="220">
+  <rect width="1080" height="220" fill="#070708"/>
+  <text x="36" y="42" font-family="'Geist Mono', monospace" font-size="13" letter-spacing="1.2" fill="#9E9EA8">TRUST TIERS · SELF-SERVE ONBOARDING Y CONFIANZA AL COMPRADOR (GRA-40)</text>
+  <rect x="36" y="66" width="320" height="118" rx="18" fill="#131318" stroke="#2A2A34" stroke-width="1.5"/>
+  <circle cx="72" cy="112" r="11" fill="#52525B"/>
+  <text x="98" y="106" font-family="'Geist Mono', monospace" font-size="14" font-weight="700" fill="#F2F0EA">TIER 1 · ACTIVO</text>
+  <text x="98" y="132" font-family="'DM Sans', sans-serif" font-size="15" fill="#9E9EA8">Cuenta nueva · Publica hoy</text>
+  <text x="58" y="164" font-family="'Geist Mono', monospace" font-size="11" fill="#7A7A86">LÍMITE INICIAL · KYC BÁSICO</text>
+
+  <rect x="380" y="66" width="320" height="118" rx="18" fill="#0B2315" stroke="#185C37" stroke-width="1.5"/>
+  <rect x="404" y="101" width="22" height="22" rx="4.8" fill="#00C853"/>
+  <text x="440" y="106" font-family="'Geist Mono', monospace" font-size="14" font-weight="700" fill="#00C853">TIER 2 · VERIFICADO</text>
+  <text x="440" y="132" font-family="'DM Sans', sans-serif" font-size="15" fill="#C4EFD4">Stripe/MP + RFC validado</text>
+  <text x="404" y="164" font-family="'Geist Mono', monospace" font-size="11" fill="#00C853">BADGE PÚBLICO EN /o/SLUG</text>
+
+  <rect x="724" y="66" width="320" height="118" rx="18" fill="#F2F0EA"/>
+  <g transform="translate(748 100) scale(0.38)"><path d="M11.2 0 L47.7 0 L47.7 16.7 L41.43 16.7 A6.73 6.73 0 0 0 34.7 23.43 L34.7 40.57 A6.73 6.73 0 0 0 41.43 47.3 L47.7 47.3 L47.7 64 L11.2 64 A11.2 11.2 0 0 1 0 52.8 L0 43.2 A11.2 11.2 0 0 0 0 20.8 L0 11.2 A11.2 11.2 0 0 1 11.2 0 Z M52.3 0 L88.8 0 A11.2 11.2 0 0 1 100 11.2 L100 20.8 A11.2 11.2 0 0 0 100 43.2 L100 52.8 A11.2 11.2 0 0 1 88.8 64 L52.3 64 L52.3 47.3 L58.57 47.3 A6.73 6.73 0 0 0 65.3 40.57 L65.3 23.43 A6.73 6.73 0 0 0 58.57 16.7 L52.3 16.7 Z" fill="#070708"/></g>
+  <text x="802" y="106" font-family="'Geist Mono', monospace" font-size="14" font-weight="700" fill="#070708">TIER 3 · ESTABLECIDO</text>
+  <text x="802" y="132" font-family="'DM Sans', sans-serif" font-size="15" fill="#5B5B64">Dominio custom + CAPI Pro</text>
+  <text x="748" y="164" font-family="'Geist Mono', monospace" font-size="11" fill="#008A38">LIQUIDACIÓN DIRECTA SIN TOPE</text>
+</svg>

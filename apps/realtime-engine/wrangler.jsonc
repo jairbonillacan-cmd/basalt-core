@@ -1,0 +1,33 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "eventos-realtime-engine",
+  "main": "./src/index.ts",
+  "compatibility_date": "2026-03-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 0.05 }
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "INVENTORY_COORDINATOR", "class_name": "InventoryCoordinatorDO" },
+      { "name": "FANOUT_SHARD", "class_name": "FanOutShardDO" },
+      { "name": "CASHLESS_EVENT", "class_name": "CashlessEventDO" }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "InventoryCoordinatorDO",
+        "FanOutShardDO",
+        "CashlessEventDO"
+      ]
+    }
+  ],
+  "vars": {
+    "DEFAULT_FANOUT_SHARDS": "8",
+    "DROP_FANOUT_SHARDS": "64"
+  }
+}

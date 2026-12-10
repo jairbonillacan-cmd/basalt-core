@@ -1,0 +1,17 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "eventos-web-storefront",
+  "main": "./src/server.ts",
+  "compatibility_date": "2026-03-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 0.05 }
+  },
+  "vars": {
+    "PUBLIC_APP_URL": "http://localhost:3000",
+    "PUBLIC_API_URL": "http://127.0.0.1:8787",
+    "PUBLIC_RT_URL": "ws://127.0.0.1:8788"
+  }
+}
