@@ -24,6 +24,12 @@ import {
   type CatalogResponseDto,
   type TaxonomyManifestDto,
 } from "./routes/v1/catalog";
+import {
+  createSearchRoutes,
+  searchCatalogEvents,
+  type SearchQueryInput,
+  type SearchResponseDto,
+} from "./routes/v1/search";
 
 type AppEnv = {
   Bindings: Env;
@@ -211,6 +217,7 @@ app.get("/api/v1/me/summary", (c) => {
 });
 
 app.route("/api/v1/catalog", createCatalogRoutes());
+app.route("/api/v1/search", createSearchRoutes());
 
 app.post("/api/v1/fees/simulate", async (c) => {
   let body: unknown;
@@ -265,5 +272,9 @@ export default class ApiCoreEntrypoint extends WorkerEntrypoint<Env> {
     readonly durationMs: number;
   }> {
     return purgeCatalogCacheTags(tags);
+  }
+
+  async searchEvents(params: SearchQueryInput = {}): Promise<SearchResponseDto> {
+    return searchCatalogEvents(params, { env: this.env });
   }
 }

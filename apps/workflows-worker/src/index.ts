@@ -10,6 +10,7 @@ import {
   type WorkflowStep,
 } from "cloudflare:workers";
 import { isValidUuid } from "@eventos/ticketing-domain";
+import { handleSearchIndexBatch } from "./consumers/search";
 
 export interface OrderFulfillmentParams {
   readonly orderId: string;
@@ -108,6 +109,12 @@ export default class WorkflowsWorkerEntrypoint extends WorkerEntrypoint<Env> {
 
   override async scheduled(_controller: ScheduledController): Promise<void> {
     // Fase 1+: expiración de órdenes SPEI cada 5 min + reconciliación nocturna 04:00 AM CDMX
+  }
+
+  override async queue(batch: MessageBatch): Promise<void> {
+    if (batch.queue === "search-index-queue") {
+      await handleSearchIndexBatch(batch, this.env);
+    }
   }
 
   async triggerOrderFulfillment(

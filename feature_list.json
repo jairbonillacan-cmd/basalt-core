@@ -106,7 +106,7 @@
       "depends_on": ["F1-001"],
       "verification_command": "pnpm --filter @eventos/api-core test -- search",
       "artifacts_required": ["typo + MX synonym test (<25ms engine)", "Meilisearch down -> SQL fallback test", "Playwright search shortcut '/' pass"],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F1-003",

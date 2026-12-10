@@ -7,7 +7,6 @@ import {
   ScrollRail,
   SearchBar,
   Tabs,
-  matchSearchQuery,
   type SearchOption,
 } from "@eventos/ui";
 import { Calendar, ChevronRight, Ticket, TrendingUp } from "lucide-react";
@@ -18,9 +17,10 @@ import {
   QUICK_FILTER_PILLS,
   STOREFRONT_EVENTS,
   buildSeoDirectoryTabs,
-  matchesFilter,
   type StorefrontEvent,
 } from "../data/catalog";
+import { getMxCitySynonyms, getMxEventKeywords } from "../features/search/client";
+import { useInstantSearch } from "../features/search/useInstantSearch";
 import { buildHomeJsonLd } from "./taxonomy/-jsonld";
 
 const EventQuickPreview = lazy(() => import("../components/EventQuickPreview"));
@@ -78,7 +78,7 @@ function StorefrontHomePage() {
       title: ev.title,
       subtitle: `${ev.dateLabel} · ${ev.venue.name} · ${ev.city}`,
       group: "Próximos shows",
-      keywords: [ev.city, ev.venue.name, ev.organizer.name, ev.categoryLabel, ...ev.keywords],
+      keywords: getMxEventKeywords(ev),
       trailing: (
         <span className="ev-tabular text-xs text-[var(--ev-muted)]">
           {formatStartingPrice(ev.minPriceCents)}
@@ -93,7 +93,7 @@ function StorefrontHomePage() {
       title: pill.label,
       subtitle: `${pill.count ?? 0} ${pill.count === 1 ? "show próximo" : "shows próximos"}`,
       group: "Ciudades",
-      keywords: [pill.label],
+      keywords: [pill.label, ...getMxCitySynonyms(pill.id.slice(5))],
       filterId: pill.id,
     }));
     return [...showOpts, ...cityOpts];
@@ -101,20 +101,15 @@ function StorefrontHomePage() {
 
   const isFiltered = activeFilter !== "all" || query.trim().length > 0;
 
-  const filteredEvents = useMemo(() => {
-    return STOREFRONT_EVENTS.filter((ev) => {
-      if (!matchesFilter(ev, activeFilter)) return false;
-      if (!query.trim()) return true;
-      return matchSearchQuery(query, [
-        ev.title,
-        ev.venue.name,
-        ev.city,
-        ev.organizer.name,
-        ev.categoryLabel,
-        ...ev.keywords,
-      ]);
-    });
-  }, [activeFilter, query]);
+  const {
+    events: filteredEvents,
+    filterGroups,
+    engine: searchEngine,
+  } = useInstantSearch({
+    events: STOREFRONT_EVENTS,
+    query,
+    activeFilter,
+  });
 
   const trendingEvents = useMemo(
     () => upcomingEvents.filter((ev) => ev.trending),
@@ -132,13 +127,28 @@ function StorefrontHomePage() {
   );
 
   const activeFilterLabel = useMemo(() => {
-    if (query.trim()) return `Resultados para "${query.trim()}"`;
-    for (const group of FILTER_PANEL_GROUPS) {
-      const found = group.options.find((o) => o.id === activeFilter);
-      if (found) return found.label;
+    let filterName: string | null = null;
+    if (activeFilter !== "all") {
+      for (const group of FILTER_PANEL_GROUPS) {
+        const found = group.options.find((o) => o.id === activeFilter);
+        if (found) {
+          filterName = found.label;
+          break;
+        }
+      }
     }
+    const trimmed = query.trim();
+    if (trimmed && filterName) return `Resultados para "${trimmed}" · ${filterName}`;
+    if (trimmed) return `Resultados para "${trimmed}"`;
+    if (filterName) return filterName;
     return "Cartelera";
   }, [activeFilter, query]);
+
+  const liveSearchAnnouncement = useMemo(() => {
+    if (!isFiltered) return "";
+    if (filteredEvents.length === 0) return `Sin resultados para ${activeFilterLabel}.`;
+    return `${filteredEvents.length} ${filteredEvents.length === 1 ? "show encontrado" : "shows encontrados"} en ${activeFilterLabel}.`;
+  }, [activeFilterLabel, filteredEvents.length, isFiltered]);
 
   const directoryTabs = useMemo(() => buildSeoDirectoryTabs(), []);
   const currentDirectory =
@@ -170,6 +180,7 @@ function StorefrontHomePage() {
             value={query}
             onChange={setQuery}
             options={searchOptions}
+            globalShortcut
             placeholder="Buscar show, lugar, ciudad o artista…"
             label="Buscar eventos en México"
             emptyMessage="No encontramos shows con esa búsqueda."
@@ -183,7 +194,7 @@ function StorefrontHomePage() {
             }}
             trailingAction={
               <FilterPanel
-                groups={FILTER_PANEL_GROUPS}
+                groups={filterGroups}
                 selectedId={activeFilter}
                 onSelect={setActiveFilter}
                 onReset={resetFilters}
@@ -192,6 +203,9 @@ function StorefrontHomePage() {
               />
             }
           />
+          <p role="status" aria-live="polite" aria-atomic="true" className="ev-sr-only">
+            {liveSearchAnnouncement}
+          </p>
         </div>
 
         {/* Riel horizontal de accesos rápidos (monocromo invertido activo, cero morado) */}
@@ -236,16 +250,20 @@ function StorefrontHomePage() {
 
       {/* Vista filtrada en vivo */}
       {isFiltered ? (
-        <section aria-labelledby="filtered-heading" className="min-w-0 space-y-5">
+        <section
+          aria-labelledby="filtered-heading"
+          data-search-engine={searchEngine}
+          className="min-w-0 space-y-5"
+        >
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-baseline gap-2.5">
+            <div className="flex min-w-0 max-w-full items-baseline gap-2.5">
               <h2
                 id="filtered-heading"
-                className="m-0 text-lg font-semibold tracking-[-0.02em] text-[var(--ev-on-bg)]"
+                className="m-0 min-w-0 [overflow-wrap:anywhere] text-lg font-semibold tracking-[-0.02em] text-[var(--ev-on-bg)]"
               >
                 {activeFilterLabel}
               </h2>
-              <span className="ev-tabular text-xs text-[var(--ev-muted)]">
+              <span className="ev-tabular shrink-0 text-xs text-[var(--ev-muted)]">
                 {filteredEvents.length} {filteredEvents.length === 1 ? "show" : "shows"}
               </span>
             </div>
