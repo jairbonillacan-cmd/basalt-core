@@ -29,7 +29,7 @@ export interface FileDropzoneProps {
  */
 export function FileDropzone({
   label,
-  description = "PNG, JPG o WebP · Arrasta o haz clic para seleccionar",
+  description = "PNG, JPG o WebP · Arrastra o haz clic para seleccionar",
   accept = "image/*",
   maxSizeMb = 10,
   variant = "banner",

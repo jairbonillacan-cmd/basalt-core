@@ -11,6 +11,11 @@ export { Avatar, AvatarGroup, extractInitials, type AvatarGroupItem, type Avatar
 export { Banner, type BannerProps, type BannerTone } from "./components/Banner";
 export {
   BRAND_MARK_PATH_D,
+  BrandCoreLogo,
+  type BrandCoreLogoProps,
+  type BrandCoreVariant,
+} from "./components/BrandMark";
+export {
   BrandLogo,
   type BrandLogoProps,
   type BrandLogoSize,
@@ -101,11 +106,10 @@ export {
   applyMotionMode,
   ensureLiquidGooFilter,
   getMotionScale,
-  isReducedMotion,
   runModalCloseAnimation,
   runModalOpenAnimation,
-  useTiltGlare,
   type ModalAnimationContext,
   type ModalAnimationVariant,
   type MotionMode,
 } from "./utils/motion";
+export { isReducedMotion, useTiltGlare } from "./utils/tilt";

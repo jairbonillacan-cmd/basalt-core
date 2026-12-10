@@ -54,27 +54,6 @@ interface FeedbackState {
   readonly description: string;
 }
 
-interface RefundedOrderOverlay {
-  readonly refundedAtIso: string;
-  readonly revokedNoncesCount: number;
-  readonly revocationRef: string;
-}
-
-interface StudioFinanceAuditDisplayItem {
-  readonly id: string;
-  readonly orgId: string;
-  readonly actorUserId: string;
-  readonly actorLabel: string;
-  readonly action: StudioAuditLogItem["action"] | "order.refunded_and_revoked" | "report.export_generated";
-  readonly entityType: StudioAuditLogItem["entityType"] | "order" | "export";
-  readonly entityId: string;
-  readonly eventId: string;
-  readonly summary: string;
-  readonly before: Readonly<Record<string, unknown>> | null;
-  readonly after: Readonly<Record<string, unknown>> | null;
-  readonly occurredAt: string;
-}
-
 interface CsvExportSummaryState {
   readonly jobId: string;
   readonly rowCount: number;
@@ -86,6 +65,7 @@ interface CsvExportSummaryState {
   readonly downloadHref: string;
 }
 
+const MAX_CSV_UPLOAD_BYTES = 2 * 1024 * 1024;
 const MASSIVE_EXPORT_TARGET_ROWS = 10_050;
 const CSV_FORMULA_PREFIX_RE = /^[=+\-@\t\r\n]/;
 const CSV_STRIP_LEADING_RE = /^[\s\uFEFF\u00A0\u200B-\u200D\u2060\v\f]+/u;
@@ -154,6 +134,8 @@ function StudioEventWorkspacePage() {
     issueSingleCourtesy,
     issueCsvCourtesies,
     createRpLink,
+    refundOrder,
+    recordExport,
   } = useStudioWorkspace();
 
   const event = useMemo(
@@ -223,17 +205,20 @@ function StudioEventWorkspacePage() {
   const [rpCommissionInput, setRpCommissionInput] = useState("8.00");
   const [rpQuotaInput, setRpQuotaInput] = useState("10");
 
-  // Filtros Órdenes + Estado Reembolsos/Revocación QR y Export CSV masivo (>10k filas)
+  // Filtros Órdenes + Estado Export CSV masivo (>10k filas)
   const [orderStatusFilter, setOrderStatusFilter] = useState("all");
   const [orderRpFilter, setOrderRpFilter] = useState("all");
-  const [refundedOrdersById, setRefundedOrdersById] = useState<
-    Readonly<Record<string, RefundedOrderOverlay>>
-  >({});
-  const [financeAuditLogs, setFinanceAuditLogs] = useState<
-    readonly StudioFinanceAuditDisplayItem[]
-  >([]);
   const [exportSummary, setExportSummary] = useState<CsvExportSummaryState | null>(null);
   const [exportingCsv, setExportingCsv] = useState(false);
+
+  // Reiniciar estado transitorio al navegar entre eventos distintos
+  useEffect(() => {
+    setExportSummary(null);
+    setOrderStatusFilter("all");
+    setOrderRpFilter("all");
+    setFeedback(null);
+    setCsvText("");
+  }, [eventId]);
 
   // Liberar Blob URL al regenerar o desmontar
   useEffect(() => {
@@ -258,19 +243,8 @@ function StudioEventWorkspacePage() {
   );
 
   const eventOrders = useMemo(
-    () =>
-      workspace.orders
-        .filter((o) => o.eventId === eventId)
-        .map((order) =>
-          refundedOrdersById[order.id]
-            ? {
-                ...order,
-                status: "refunded" as const,
-                rpCommissionCents: 0,
-              }
-            : order,
-        ),
-    [eventId, refundedOrdersById, workspace.orders],
+    () => workspace.orders.filter((o) => o.eventId === eventId),
+    [eventId, workspace.orders],
   );
 
   const filteredOrders = useMemo(() => {
@@ -284,17 +258,12 @@ function StudioEventWorkspacePage() {
     });
   }, [eventOrders, orderRpFilter, orderStatusFilter]);
 
-  const combinedAuditLogs = useMemo<readonly StudioFinanceAuditDisplayItem[]>(
-    () => [...financeAuditLogs, ...workspace.auditLogs],
-    [financeAuditLogs, workspace.auditLogs],
-  );
-
   const eventAuditLogs = useMemo(
     () =>
       auditScope === "org"
-        ? combinedAuditLogs
-        : combinedAuditLogs.filter((entry) => entry.eventId === eventId),
-    [auditScope, combinedAuditLogs, eventId],
+        ? workspace.auditLogs
+        : workspace.auditLogs.filter((entry) => entry.eventId === eventId),
+    [auditScope, eventId, workspace.auditLogs],
   );
 
   const csvPreview = useMemo(() => {
@@ -345,7 +314,7 @@ function StudioEventWorkspacePage() {
     {
       value: "audit",
       label: "Auditoría",
-      badge: String(combinedAuditLogs.filter((a) => a.eventId === event.id).length),
+      badge: String(workspace.auditLogs.filter((a) => a.eventId === event.id).length),
     },
   ];
 
@@ -437,8 +406,16 @@ function StudioEventWorkspacePage() {
   };
 
   const handleCsvFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.currentTarget;
+    const file = input.files?.[0];
+    input.value = "";
     if (!file) return;
+    if (file.size > MAX_CSV_UPLOAD_BYTES) {
+      const msg = "El archivo CSV supera el límite máximo permitido de 2 MB.";
+      setFeedback({ tone: "danger", title: "Archivo demasiado grande", description: msg });
+      setLiveStatus(msg);
+      return;
+    }
     const text = await file.text();
     setCsvText(text);
     setLiveStatus(`Archivo CSV "${file.name}" cargado para validación.`);
@@ -517,41 +494,19 @@ function StudioEventWorkspacePage() {
   };
 
   const handleRefundAndRevokeOrder = (order: StudioOrderItem) => {
-    if (order.status !== "paid" || refundedOrdersById[order.id]) return;
+    if (order.status !== "paid") return;
 
-    const nowIso = new Date().toISOString();
     const revocationRef = `REV-${nextCryptoHexToken(4).toUpperCase()}`;
+    const res = refundOrder({
+      orderId: order.id,
+      revocationRef,
+    });
+    if (!res.ok) {
+      setFeedback({ tone: "danger", title: "No se pudo reembolsar", description: res.error });
+      setLiveStatus(res.error);
+      return;
+    }
 
-    setRefundedOrdersById((prev) => ({
-      ...prev,
-      [order.id]: {
-        refundedAtIso: nowIso,
-        revokedNoncesCount: order.ticketsCount,
-        revocationRef,
-      },
-    }));
-
-    const auditEntry: StudioFinanceAuditDisplayItem = {
-      id: `al-ref-${nextCryptoHexToken(6)}`,
-      orgId: workspace.organization.id,
-      actorUserId: workspace.organization.actorUserId,
-      actorLabel: workspace.organization.actorLabel,
-      action: "order.refunded_and_revoked",
-      entityType: "order",
-      entityId: order.id,
-      eventId: event.id,
-      summary: `Reembolsó orden ${order.orderCode} (${formatMxnCents(order.grossCents)}) y revocó ${formatIntegerCount(order.ticketsCount)} código(s) QR al instante (${revocationRef})`,
-      before: { status: "paid", qrRevoked: false },
-      after: {
-        status: "refunded",
-        qrRevoked: true,
-        revokedNoncesCount: order.ticketsCount,
-        refundedCents: order.grossCents,
-      },
-      occurredAt: nowIso,
-    };
-
-    setFinanceAuditLogs((prev) => [auditEntry, ...prev]);
     setFeedback({
       tone: "success",
       title: `Reembolso confirmado · QR revocado (${order.orderCode})`,
@@ -617,37 +572,26 @@ function StudioEventWorkspacePage() {
       const downloadHref = URL.createObjectURL(blob);
       const filename = `eventos-${event.slug}-ordenes-${totalRows}.csv`;
 
+      const engine = totalRows > 10_000 ? "export_container_do" : "worker_stream";
       setExportSummary({
         jobId,
         rowCount: totalRows,
         byteLength: copy.byteLength,
         sha256Hex,
-        engine: totalRows > 10_000 ? "export_container_do" : "worker_stream",
+        engine,
         generatedAtIso,
         filename,
         downloadHref,
       });
 
-      const auditEntry: StudioFinanceAuditDisplayItem = {
-        id: `al-exp-${nextCryptoHexToken(6)}`,
-        orgId: workspace.organization.id,
-        actorUserId: workspace.organization.actorUserId,
-        actorLabel: workspace.organization.actorLabel,
-        action: "report.export_generated",
-        entityType: "export",
-        entityId: jobId,
+      recordExport({
         eventId: event.id,
-        summary: `Generó exportación CSV masiva (${formatIntegerCount(totalRows)} filas · SHA-256 ${sha256Hex.slice(0, 12)}…) vía ExportContainerDO`,
-        before: null,
-        after: {
-          rowCount: totalRows,
-          byteLength: copy.byteLength,
-          sha256Prefix: sha256Hex.slice(0, 16),
-          engine: "export_container_do",
-        },
-        occurredAt: generatedAtIso,
-      };
-      setFinanceAuditLogs((prev) => [auditEntry, ...prev]);
+        jobId,
+        rowCount: totalRows,
+        byteLength: copy.byteLength,
+        sha256Hex,
+        engine,
+      });
 
       setFeedback({
         tone: "info",
@@ -857,7 +801,6 @@ function StudioEventWorkspacePage() {
       id: "refundAction",
       header: "Reembolso y revocación QR",
       render: (row) => {
-        const overlay = refundedOrdersById[row.id];
         if (row.status === "paid") {
           return (
             <div data-testid={`hold-refund-${row.orderCode}`} className="inline-flex">
@@ -877,14 +820,14 @@ function StudioEventWorkspacePage() {
             data-testid={`order-revoked-status-${row.orderCode}`}
             className="ev-tabular inline-block whitespace-nowrap font-mono text-xs text-[var(--ev-secondary)]"
           >
-            {overlay ? `QR revocado · ${overlay.revocationRef}` : "QR revocado"}
+            {row.revocationRef ? `QR revocado · ${row.revocationRef}` : "QR revocado"}
           </span>
         );
       },
     },
   ];
 
-  const auditColumns: readonly DataTableColumn<StudioFinanceAuditDisplayItem>[] = [
+  const auditColumns: readonly DataTableColumn<StudioAuditLogItem>[] = [
     {
       id: "action",
       header: "Acción",
@@ -958,8 +901,22 @@ function StudioEventWorkspacePage() {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 flex-1 space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
-            <Chip tone={event.status === "published" ? "success" : "neutral"}>
-              {event.status === "published" ? "Publicado" : "Borrador"}
+            <Chip
+              tone={
+                event.status === "published"
+                  ? "success"
+                  : event.status === "paused"
+                    ? "warning"
+                    : "neutral"
+              }
+            >
+              {event.status === "published"
+                ? "Publicado"
+                : event.status === "paused"
+                  ? "Pausado"
+                  : event.status === "ended"
+                    ? "Finalizado"
+                    : "Borrador"}
             </Chip>
             <Chip tone="neutral" mono>
               /e/{event.slug}

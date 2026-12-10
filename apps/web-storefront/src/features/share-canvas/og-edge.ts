@@ -114,28 +114,26 @@ function buildBrandLockupSvg(x: number, y: number, scale: number): string {
   ].join("");
 }
 
-function ogNotFound(message: string): Response {
-  return new Response(
-    JSON.stringify({
-      error: {
-        code: "OG_NOT_FOUND",
-        message,
-        retryable: false,
-      },
-    }),
-    {
-      status: 404,
-      headers: {
-        "Content-Type": "application/json; charset=utf-8",
-        "Cache-Control": "no-store",
-        "X-Content-Type-Options": "nosniff",
-      },
+function ogNotFound(message: string, isHead = false): Response {
+  const payload = JSON.stringify({
+    error: {
+      code: "OG_NOT_FOUND",
+      message,
+      retryable: false,
     },
-  );
+  });
+  return new Response(isHead ? null : payload, {
+    status: 404,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
 }
 
-function ogSvgResponse(svg: string, cacheTag: string): Response {
-  return new Response(svg, {
+function ogSvgResponse(svg: string, cacheTag: string, isHead = false): Response {
+  return new Response(isHead ? null : svg, {
     status: 200,
     headers: {
       "Content-Type": "image/svg+xml; charset=utf-8",
@@ -152,12 +150,13 @@ function ogSvgResponse(svg: string, cacheTag: string): Response {
  * Resuelve rutas Edge `/og/event/:slug` y `/og/org/:slug` devolviendo SVG `1200×630`
  * (o `404 OG_NOT_FOUND` en slugs inválidos/inexistentes). Devuelve `null` para rutas ajenas a `/og/*`.
  */
-export function renderOgCardResponse(pathname: string): Response | null {
+export function renderOgCardResponse(pathname: string, method = "GET"): Response | null {
   if (!pathname.startsWith("/og/")) return null;
+  const isHead = method.toUpperCase() === "HEAD";
 
   const segments = pathname.split("/").filter(Boolean);
   if (segments.length !== 3 || segments[0] !== "og") {
-    return ogNotFound("Ruta OG inválida.");
+    return ogNotFound("Ruta OG inválida.", isHead);
   }
 
   const kind = segments[1];
@@ -165,13 +164,13 @@ export function renderOgCardResponse(pathname: string): Response | null {
   const slug = rawSlug.trim().toLowerCase();
 
   if (slug.length < 2 || slug.length > 96 || !OG_SLUG_RE.test(slug)) {
-    return ogNotFound("Slug OG inválido.");
+    return ogNotFound("Slug OG inválido.", isHead);
   }
 
   if (kind === "event") {
     const detail = resolveStorefrontEventDetail(slug);
     if (!detail) {
-      return ogNotFound(`Evento "${slug}" no encontrado.`);
+      return ogNotFound(`Evento "${slug}" no encontrado.`, isHead);
     }
 
     const { event } = detail;
@@ -229,16 +228,16 @@ export function renderOgCardResponse(pathname: string): Response | null {
       `</svg>`,
     ].join("");
 
-    return ogSvgResponse(svg, `og:event:${slug}`);
+    return ogSvgResponse(svg, `og:event:${slug}`, isHead);
   }
 
   if (kind === "org") {
     if (RESERVED_SLUGS.has(slug)) {
-      return ogNotFound("Organizador no encontrado.");
+      return ogNotFound("Organizador no encontrado.", isHead);
     }
     const org = resolvePublicOrganizer(slug);
     if (!org) {
-      return ogNotFound(`Organizador "${slug}" no encontrado.`);
+      return ogNotFound(`Organizador "${slug}" no encontrado.`, isHead);
     }
 
     const verified = org.trustTier >= 2;
@@ -294,8 +293,8 @@ export function renderOgCardResponse(pathname: string): Response | null {
       `</svg>`,
     ].join("");
 
-    return ogSvgResponse(svg, `og:org:${slug}`);
+    return ogSvgResponse(svg, `og:org:${slug}`, isHead);
   }
 
-  return ogNotFound("Tipo de tarjeta OG no soportado.");
+  return ogNotFound("Tipo de tarjeta OG no soportado.", isHead);
 }

@@ -57,7 +57,7 @@ export function Calendar({
     return formatted.charAt(0).toUpperCase() + formatted.slice(1);
   }, [locale, viewMonth, viewYear]);
 
-  const cells = useMemo(() => {
+  const weeks = useMemo(() => {
     const firstDayOfWeek = (new Date(viewYear, viewMonth, 1).getDay() + 6) % 7; // Lunes = 0
     const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
     const list: Array<{ iso: string; day: number } | null> = [];
@@ -65,7 +65,12 @@ export function Calendar({
     for (let d = 1; d <= daysInMonth; d += 1) {
       list.push({ iso: toIsoDate(viewYear, viewMonth, d), day: d });
     }
-    return list;
+    while (list.length % 7 !== 0) list.push(null);
+    const rows: Array<Array<{ iso: string; day: number } | null>> = [];
+    for (let i = 0; i < list.length; i += 7) {
+      rows.push(list.slice(i, i + 7));
+    }
+    return rows;
   }, [viewMonth, viewYear]);
 
   const shiftMonth = (delta: -1 | 1) => {
@@ -127,50 +132,60 @@ export function Calendar({
         </button>
       </div>
 
-      <div className="mb-1.5 grid grid-cols-7 text-center text-[0.6875rem] font-semibold text-[var(--ev-muted)]">
-        {WEEKDAYS_ES.map((wd, i) => (
-          <span key={i} className="py-1">
-            {wd}
-          </span>
-        ))}
-      </div>
-
       <div
         role="grid"
         aria-label={label}
         onKeyDown={handleGridKeyDown}
-        className="grid grid-cols-7 gap-1"
+        className="space-y-1"
       >
-        {cells.map((cell, idx) => {
-          if (!cell) return <span key={`empty-${idx}`} aria-hidden="true" />;
-          const selected = cell.iso === value;
-          const isToday = cell.iso === todayIso;
-          const disabled = isDisabled(cell.iso);
+        <div
+          role="row"
+          className="mb-1.5 grid grid-cols-7 text-center text-[0.6875rem] font-semibold text-[var(--ev-muted)]"
+        >
+          {WEEKDAYS_ES.map((wd, i) => (
+            <span key={i} role="columnheader" className="py-1">
+              {wd}
+            </span>
+          ))}
+        </div>
 
-          return (
-            <button
-              key={cell.iso}
-              type="button"
-              disabled={disabled}
-              aria-pressed={selected}
-              aria-label={cell.iso}
-              onClick={() => {
-                triggerHaptic(10);
-                onChange(cell.iso);
-              }}
-              className={cn(
-                "ev-btn ev-tabular min-h-9 w-full p-0 text-[0.8125rem]",
-                selected
-                  ? "rounded-[var(--ev-radius-sm)] bg-[var(--ev-primary)] font-semibold text-[var(--ev-on-primary)]"
-                  : isToday
-                    ? "rounded-full border border-[var(--ev-accent)] bg-transparent font-semibold text-[var(--ev-on-bg)]"
-                    : "rounded-full bg-transparent font-normal text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface)]",
-              )}
-            >
-              {cell.day}
-            </button>
-          );
-        })}
+        {weeks.map((week, weekIdx) => (
+          <div key={`week-${weekIdx}`} role="row" className="grid grid-cols-7 gap-1">
+            {week.map((cell, dayIdx) => {
+              if (!cell) {
+                return <span key={`empty-${weekIdx}-${dayIdx}`} role="gridcell" aria-disabled="true" />;
+              }
+              const selected = cell.iso === value;
+              const isToday = cell.iso === todayIso;
+              const disabled = isDisabled(cell.iso);
+
+              return (
+                <span key={cell.iso} role="gridcell" className="block">
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    aria-pressed={selected}
+                    aria-label={cell.iso}
+                    onClick={() => {
+                      triggerHaptic(10);
+                      onChange(cell.iso);
+                    }}
+                    className={cn(
+                      "ev-btn ev-tabular min-h-9 w-full p-0 text-[0.8125rem]",
+                      selected
+                        ? "rounded-[var(--ev-radius-sm)] bg-[var(--ev-primary)] font-semibold text-[var(--ev-on-primary)]"
+                        : isToday
+                          ? "rounded-full border border-[var(--ev-accent)] bg-transparent font-semibold text-[var(--ev-on-bg)]"
+                          : "rounded-full bg-transparent font-normal text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface)]",
+                    )}
+                  >
+                    {cell.day}
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+        ))}
       </div>
     </div>
   );

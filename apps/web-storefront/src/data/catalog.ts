@@ -25,6 +25,7 @@ interface EventTierOption {
   readonly priceCents: number;
   readonly availability: "InStock" | "LimitedAvailability" | "SoldOut";
   readonly note: string;
+  readonly promo2x1?: boolean;
 }
 
 export interface StorefrontEvent {
@@ -107,7 +108,8 @@ export const STOREFRONT_EVENTS: readonly StorefrontEvent[] = [
         kind: "general",
         priceCents: 95_000,
         availability: "LimitedAvailability",
-        note: "Acceso 4:00 PM a cierre",
+        note: "Acceso 4:00 PM a cierre · 2×1 en pares",
+        promo2x1: true,
       },
       {
         id: "solaris-vip-mesa",
@@ -736,14 +738,19 @@ export function buildSeoDirectoryTabs(): readonly DirectoryTab[] {
     {
       id: "organizadores",
       label: "Organizadores",
-      entries: [
-        { id: "o-solaris", label: "Solaris MX", meta: "Tier 3 · Querétaro", href: "/queretaro" },
-        { id: "o-distrito", label: "Distrito Vivo", meta: "Tier 3 · CDMX", href: "/cdmx/festivales" },
-        { id: "o-boveda", label: "Bóveda Puebla", meta: "Tier 2 · Puebla", href: "/puebla/musica" },
-        { id: "o-roma", label: "Roma Sound System", meta: "Tier 2 · CDMX", href: "/cdmx/musica" },
-        { id: "o-comedia", label: "Comedia Norte", meta: "Tier 2 · Monterrey", href: "/monterrey/comedia" },
-        { id: "o-selva", label: "Selva Sonora", meta: "Tier 3 · Cancún", href: "/cancun/musica" },
-      ],
+      entries: Array.from(
+        new Map(
+          STOREFRONT_EVENTS.map((ev) => [
+            ev.organizer.slug,
+            {
+              id: `o-${ev.organizer.slug}`,
+              label: ev.organizer.name,
+              meta: `Tier ${ev.organizer.trustTier} · ${ev.city}`,
+              href: `/o/${ev.organizer.slug}`,
+            },
+          ]),
+        ).values(),
+      ),
     },
   ];
 }

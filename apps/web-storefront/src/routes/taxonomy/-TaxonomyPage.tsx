@@ -10,6 +10,7 @@ import {
 } from "../../data/catalog";
 import { buildTaxonomyJsonLd } from "./-jsonld";
 import type { ResolvedTaxonomy } from "./-resolver";
+import { serializeJsonLdSafe } from "../../utils/jsonld-safe";
 
 const EventQuickPreview = lazy(() => import("../../components/EventQuickPreview"));
 const CatalogEmptyState = lazy(() => import("../../components/CatalogEmptyState"));
@@ -75,7 +76,7 @@ export function TaxonomyPage({
     <div className="space-y-7 pb-4">
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+        dangerouslySetInnerHTML={{ __html: serializeJsonLdSafe(jsonLd) }}
       />
 
       <header className="space-y-4 border-b border-[var(--ev-outline-variant)] pt-1 pb-5">

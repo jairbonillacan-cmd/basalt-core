@@ -1,4 +1,4 @@
-import { useId, useMemo, type ChangeEvent } from "react";
+import { useId, useMemo, useState, type ChangeEvent } from "react";
 import { ChevronDown } from "lucide-react";
 import { cn } from "../utils/cn";
 
@@ -70,19 +70,26 @@ export function PhoneInput({
   const hintId = `${id}-hint`;
   const errorId = `${id}-err`;
 
+  const [selectedIso, setSelectedIso] = useState(defaultCountry);
+
   const parsed = useMemo(() => {
     const matched = countries.find((c) => value.startsWith(c.dial));
     const country =
-      matched ?? countries.find((c) => c.iso === defaultCountry) ?? countries[0] ?? DEFAULT_COUNTRY;
+      matched ??
+      countries.find((c) => c.iso === selectedIso) ??
+      countries.find((c) => c.iso === defaultCountry) ??
+      countries[0] ??
+      DEFAULT_COUNTRY;
     const rawLocal = matched ? value.slice(matched.dial.length) : value;
     const digits = rawLocal.replace(/\D/g, "");
     return { country, digits, formatted: formatLocalDigits(digits, country.iso) };
-  }, [countries, defaultCountry, value]);
+  }, [countries, defaultCountry, selectedIso, value]);
 
   const handleCountryChange = (event: ChangeEvent<HTMLSelectElement>) => {
     const next = countries.find((c) => c.iso === event.target.value);
     if (!next) return;
-    onChange(parsed.digits ? `${next.dial}${parsed.digits}` : next.dial);
+    setSelectedIso(next.iso);
+    onChange(parsed.digits ? `${next.dial}${parsed.digits}` : "");
   };
 
   const handleNumberChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -114,7 +121,7 @@ export function PhoneInput({
             value={parsed.country.iso}
             disabled={disabled}
             onChange={handleCountryChange}
-            className="ev-select-inline ev-tabular inline-flex h-full cursor-pointer items-end border-0 bg-transparent pt-6 pr-6 pb-2 pl-3.5 text-sm font-semibold text-[var(--ev-on-bg)]"
+            className="ev-select-inline ev-tabular inline-flex h-full cursor-pointer items-end border-0 bg-transparent pt-6 pr-6 pb-2 pl-3.5 text-base font-semibold text-[var(--ev-on-bg)] sm:text-sm"
           >
             {countries.map((c) => (
               <option key={c.iso} value={c.iso} className="bg-[var(--ev-surface-lowest)] text-[var(--ev-on-bg)]">

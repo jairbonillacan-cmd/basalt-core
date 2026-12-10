@@ -443,15 +443,4 @@ export function buildOrganizerJsonLd(
   };
 }
 
-/**
- * Serialización segura anti-XSS para `<script type="application/ld+json">` en SSR.
- * Escapa `<`, `>`, `&`, `\u2028` y `\u2029` para impedir cierre prematuro de `</script>`.
- */
-export function serializeOrgJsonLdSafe(data: Record<string, unknown>): string {
-  return JSON.stringify(data)
-    .replace(/</g, "\\u003c")
-    .replace(/>/g, "\\u003e")
-    .replace(/&/g, "\\u0026")
-    .replace(/\u2028/g, "\\u2028")
-    .replace(/\u2029/g, "\\u2029");
-}
+export { serializeJsonLdSafe as serializeOrgJsonLdSafe } from "../../utils/jsonld-safe";

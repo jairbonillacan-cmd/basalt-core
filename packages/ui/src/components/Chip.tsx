@@ -41,7 +41,7 @@ export function Chip({
     >
       {liveDot ? (
         <span className="relative flex size-2 shrink-0" aria-hidden="true">
-          <span className="absolute inline-flex size-full animate-ping rounded-full bg-current opacity-60 motion-reduce:animate-none" />
+          <span className="ev-live-ping absolute inline-flex size-full rounded-full bg-current opacity-60" />
           <span className="relative inline-flex size-2 rounded-full bg-current" />
         </span>
       ) : null}

@@ -96,6 +96,7 @@ function StudioNewEventPage() {
       twoForOne: false,
     },
   ]);
+  const tierKeySeqRef = useRef(2);
 
   const [titleTouched, setTitleTouched] = useState(false);
   const [slugTouched, setSlugTouched] = useState(false);
@@ -133,10 +134,12 @@ function StudioNewEventPage() {
 
   const addDraftTier = () => {
     const idx = tiers.length + 1;
+    const nextSeq = tierKeySeqRef.current;
+    tierKeySeqRef.current += 1;
     setTiers((prev) => [
       ...prev,
       {
-        key: `tier-${idx}-${prev.length}`,
+        key: `tier-${nextSeq}`,
         name: `Fase ${idx} · Regular`,
         kind: "general",
         pricePesos: "650",
@@ -221,7 +224,16 @@ function StudioNewEventPage() {
       });
     }
 
-    const isoStartsAt = startsAtLocal.trim().length > 0 ? `${startsAtLocal.trim()}:00-06:00` : "2027-01-24T20:00:00-06:00";
+    const tzOffset =
+      timezone === "America/Cancun"
+        ? "-05:00"
+        : timezone === "America/Tijuana"
+          ? "-08:00"
+          : "-06:00";
+    const isoStartsAt =
+      startsAtLocal.trim().length > 0
+        ? `${startsAtLocal.trim()}:00${tzOffset}`
+        : `2027-01-24T20:00:00${tzOffset}`;
 
     const res = createEvent({
       title: title.trim(),

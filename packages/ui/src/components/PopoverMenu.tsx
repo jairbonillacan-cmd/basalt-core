@@ -4,6 +4,7 @@ import {
   useId,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
@@ -48,6 +49,7 @@ export function PopoverMenu({
   className,
 }: PopoverMenuProps) {
   const baseId = useId();
+  const anchorName = `--ev-menu-${baseId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const triggerId = `${baseId}-trigger`;
   const menuId = `${baseId}-menu`;
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -160,7 +162,7 @@ export function PopoverMenu({
   };
 
   return (
-    <div ref={triggerWrapRef} className="relative inline-flex">
+    <div ref={triggerWrapRef} style={{ anchorName } as CSSProperties} className="relative inline-flex">
       {trigger({
         id: triggerId,
         popoverTarget: menuId,
@@ -176,6 +178,7 @@ export function PopoverMenu({
         aria-label={triggerLabel}
         data-align={align}
         data-variant={variant}
+        style={{ positionAnchor: anchorName } as CSSProperties}
         onKeyDown={handleMenuKeyDown}
         className={cn("ev-popover-menu", className)}
       >

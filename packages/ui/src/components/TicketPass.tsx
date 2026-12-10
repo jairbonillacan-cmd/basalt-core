@@ -1,8 +1,8 @@
 import { type ReactNode } from "react";
 import { QrCode, ShieldCheck } from "lucide-react";
 import { cn } from "../utils/cn";
-import { useTiltGlare } from "../utils/motion";
-import { BrandLogo } from "./BrandLogo";
+import { useTiltGlare } from "../utils/tilt";
+import { BrandCoreLogo } from "./BrandMark";
 import { Chip } from "./Chip";
 import { DateBadge } from "./DateBadge";
 import { Divider } from "./Divider";
@@ -195,7 +195,7 @@ export function TicketPass({
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ev-outline-variant)] pt-3">
           <div className="flex flex-wrap items-center gap-2">{actions}</div>
-          <BrandLogo variant="mark" size="sm" decorative className="h-3.5 opacity-45" />
+          <BrandCoreLogo variant="mark" size="sm" decorative className="h-3.5 opacity-45" />
         </div>
       </div>
     </article>

@@ -790,6 +790,7 @@ describe("@eventos/ui atomic primitives", () => {
         <QrActionCard title="App Staff" description="Escanea" actions={<StoreBadge platform="ios" />} />
         <SiteFooter
           brand={<span>eventos.now</span>}
+          showPoweredBy
           directoryTabs={[{ id: "cities", label: "Ciudades", entries: [{ id: "cdmx", label: "CDMX", meta: "42 shows" }] }]}
           columns={[{ title: "Producto", links: [{ label: "Cargos" }] }]}
           copyright="© 2026"
@@ -808,5 +809,112 @@ describe("@eventos/ui atomic primitives", () => {
     expect(onTopUp).toHaveBeenCalledTimes(1);
     expect(screen.getByText("$994.98 MXN")).toBeInTheDocument();
     expect(screen.getByText("Tempo Club")).toBeInTheDocument();
+    const poweredLabel = screen.getByText("Powered by").parentElement;
+    expect(poweredLabel?.getAttribute("aria-label")).toBeNull();
+    expect(poweredLabel).toHaveTextContent("Powered by eventos.now");
+  });
+
+  it("hardens TopNavbar loginHref, PopoverMenu anchoring, SeatGrid recovery, Calendar ARIA grid, HoldConfirmButton right-click, PhoneInput empty country switch, SearchBar aria-controls, and Dialog heading level", () => {
+    const onConfirm = vi.fn();
+    const onPhoneChange = vi.fn();
+    const onToggleSeat = vi.fn();
+
+    const { rerender } = render(
+      <>
+        <TopNavbar
+          brand={<span>eventos.now</span>}
+          loginHref="/login"
+          sections={[{ id: "s1", title: "Cartelera", links: [{ id: "h", label: "Inicio", href: "/" }] }]}
+        />
+        <PopoverMenu
+          triggerLabel="Acciones"
+          items={[{ id: "a", label: "Editar", onSelect: () => {} }]}
+          trigger={({ id, popoverTarget, expanded, onKeyDown }) => (
+            <button id={id} type="button" popoverTarget={popoverTarget} aria-expanded={expanded} onKeyDown={onKeyDown}>
+              Menú
+            </button>
+          )}
+        />
+        <SeatGrid
+          label="Sección A"
+          onToggleSeat={onToggleSeat}
+          rows={[
+            {
+              rowLabel: "A",
+              seats: [
+                { id: "A-1", row: "A", number: 1, status: "available" },
+                { id: "A-2", row: "A", number: 2, status: "available" },
+              ],
+            },
+          ]}
+        />
+        <Calendar value="2026-12-19" onChange={() => {}} label="Fecha del evento" />
+        <HoldConfirmButton label="Mantén para reembolsar" holdMs={200} onConfirm={onConfirm} />
+        <PhoneInput label="WhatsApp" value="" onChange={onPhoneChange} />
+        <SearchBar value="" onChange={() => {}} onSelect={() => {}} options={[]} />
+        <Dialog open onClose={() => {}} title="Confirmar acción">
+          <p>Contenido</p>
+        </Dialog>
+      </>,
+    );
+
+    // 1. TopNavbar loginHref renders navigable anchor
+    const loginLink = screen.getByRole("link", { name: "Entrar" });
+    expect(loginLink).toHaveAttribute("href", "/login");
+
+    // 2. PopoverMenu menu exposes positionAnchor matching wrapper anchorName
+    const menuEl = screen.getByRole("menu", { name: "Acciones" });
+    const wrapperStyle = menuEl.parentElement?.getAttribute("style") ?? "";
+    const menuStyle = menuEl.getAttribute("style") ?? "";
+    expect(wrapperStyle).toContain("anchor-name: --ev-menu-");
+    expect(menuStyle).toContain("position-anchor: --ev-menu-");
+
+    // 3. SeatGrid direct row > gridcell and roving tabindex recovery when A-1 becomes held
+    const seatA1 = screen.getByRole("button", { name: "Fila A, asiento 1 — Disponible" });
+    expect(seatA1.parentElement?.getAttribute("role")).toBe("gridcell");
+    expect(seatA1.parentElement?.parentElement?.getAttribute("role")).toBe("row");
+    fireEvent.focus(seatA1);
+    expect(seatA1).toHaveAttribute("tabindex", "0");
+
+    // 4. Calendar grid has role="row" & role="gridcell" children
+    const calGrid = screen.getByRole("grid", { name: "Fecha del evento" });
+    expect(calGrid.querySelectorAll('[role="row"]').length).toBeGreaterThanOrEqual(5);
+    expect(calGrid.querySelectorAll('[role="gridcell"]').length).toBeGreaterThanOrEqual(28);
+
+    // 5. HoldConfirmButton ignores right-click (button !== 0)
+    const holdBtn = screen.getByRole("button", { name: "Mantén para reembolsar" });
+    fireEvent.pointerDown(holdBtn, { button: 2 });
+    expect(holdBtn).not.toHaveAttribute("data-holding", "true");
+
+    // 6. PhoneInput switching country while empty emits "" (not "+57")
+    const countrySelect = screen.getByRole("combobox", { name: "Código de país para WhatsApp" });
+    fireEvent.change(countrySelect, { target: { value: "CO" } });
+    expect(onPhoneChange).toHaveBeenCalledWith("");
+
+    // 7. SearchBar closed omits aria-controls pointing to unmounted listbox
+    const searchInput = screen.getByRole("combobox", { name: "Buscar eventos" });
+    expect(searchInput).not.toHaveAttribute("aria-controls");
+
+    // 8. Dialog title renders h2 (never duplicate h1)
+    expect(screen.getByRole("heading", { level: 2, name: "Confirmar acción" })).toBeInTheDocument();
+
+    // Re-render SeatGrid with A-1 held -> A-2 must automatically inherit tabIndex=0
+    rerender(
+      <SeatGrid
+        label="Sección A"
+        onToggleSeat={onToggleSeat}
+        rows={[
+          {
+            rowLabel: "A",
+            seats: [
+              { id: "A-1", row: "A", number: 1, status: "held" },
+              { id: "A-2", row: "A", number: 2, status: "available" },
+            ],
+          },
+        ]}
+      />,
+    );
+    const seatA2 = screen.getByRole("button", { name: "Fila A, asiento 2 — Disponible" });
+    expect(seatA2).toHaveAttribute("tabindex", "0");
   });
 });

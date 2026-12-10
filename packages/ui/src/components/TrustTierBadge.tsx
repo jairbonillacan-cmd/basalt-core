@@ -1,5 +1,5 @@
 import { cn } from "../utils/cn";
-import { BrandLogo } from "./BrandLogo";
+import { BrandCoreLogo } from "./BrandMark";
 
 export type TrustTierLevel = 1 | 2 | 3;
 
@@ -49,7 +49,7 @@ export function TrustTierBadge({ tier, variant = "pill", className }: TrustTierB
         className="inline-block size-3 shrink-0 rounded-[22%] bg-[var(--ev-brand-signal)]"
       />
     ) : (
-      <BrandLogo variant="mark" tone="mono" size="sm" decorative className="h-3.5" />
+      <BrandCoreLogo variant="mark" tone="mono" size="sm" decorative className="h-3.5" />
     );
 
   if (variant === "pill") {
@@ -92,7 +92,7 @@ export function TrustTierBadge({ tier, variant = "pill", className }: TrustTierB
           ) : tier === 2 ? (
             <span className="size-4.5 rounded-[22%] bg-[var(--ev-brand-signal)]" aria-hidden="true" />
           ) : (
-            <BrandLogo variant="mark" tone="mono" size="sm" decorative className="h-4.5" />
+            <BrandCoreLogo variant="mark" tone="mono" size="sm" decorative className="h-4.5" />
           )}
         </span>
         <div className="min-w-0">

@@ -352,7 +352,8 @@ export default function ShareTicketDrawer({ open, ticket, onClose }: ShareTicket
                 />
               ) : (
                 <div
-                  aria-busy="true"
+                  aria-busy={generating}
+                  role={errorMessage ? "alert" : undefined}
                   className="flex h-full w-full items-center justify-center px-4 text-center text-xs font-medium text-[#AEB6C7]"
                 >
                   {errorMessage ?? "Renderizando PNG local…"}

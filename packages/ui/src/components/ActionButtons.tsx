@@ -106,7 +106,9 @@ export function HoldConfirmButton({
       disabled={disabled}
       data-holding={holding ? "true" : undefined}
       data-confirmed={confirmed ? "true" : undefined}
-      onPointerDown={startHold}
+      onPointerDown={(event) => {
+        if (event.button === 0) startHold();
+      }}
       onPointerUp={stopHold}
       onPointerLeave={stopHold}
       onPointerCancel={stopHold}
@@ -117,7 +119,7 @@ export function HoldConfirmButton({
       className={cn(
         "ev-btn ev-hold-btn rounded-full border px-4.5 py-2.5 text-sm font-medium",
         confirmed
-          ? "border-transparent bg-[var(--ev-danger)] text-white"
+          ? "border-transparent bg-[var(--ev-danger)] text-[var(--ev-on-danger)]"
           : "border-[var(--ev-danger-bd)] bg-[var(--ev-danger-bg)] text-[var(--ev-danger)]",
         className,
       )}

@@ -126,18 +126,23 @@ export function SeatGrid({
 }: SeatGridProps) {
   const gridRef = useRef<HTMLDivElement | null>(null);
 
-  const firstFocusableId = (() => {
+  const { firstFocusableId, focusableIds } = (() => {
+    const ids = new Set<string>();
+    let first: string | null = null;
     for (const row of rows) {
       for (const seat of row.seats) {
         if (seat && (seat.status === "available" || seat.status === "selected")) {
-          return seat.id;
+          if (first === null) first = seat.id;
+          ids.add(seat.id);
         }
       }
     }
-    return null;
+    return { firstFocusableId: first, focusableIds: ids };
   })();
 
   const [focusedSeatId, setFocusedSeatId] = useState<string | null>(firstFocusableId);
+  const activeTabSeatId =
+    focusedSeatId && focusableIds.has(focusedSeatId) ? focusedSeatId : firstFocusableId;
 
   const handleKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (
@@ -187,59 +192,57 @@ export function SeatGrid({
           className="inline-flex min-w-full flex-col items-center gap-2"
         >
           {rows.map((row) => (
-            <div key={row.rowLabel} role="row" className="flex items-center gap-2">
+            <div key={row.rowLabel} role="row" className="flex items-center gap-1.5">
               <span
                 role="rowheader"
-                className="ev-tabular w-5 shrink-0 text-right text-xs font-semibold text-[var(--ev-muted)]"
+                className="ev-tabular mr-0.5 w-5 shrink-0 text-right text-xs font-semibold text-[var(--ev-muted)]"
               >
                 {row.rowLabel}
               </span>
 
-              <div className="flex items-center gap-1.5">
-                {row.seats.map((seat, idx) => {
-                  if (!seat) {
-                    return (
-                      <span
-                        key={`${row.rowLabel}-aisle-${idx}`}
-                        aria-hidden="true"
-                        className="inline-block w-5 shrink-0"
-                      />
-                    );
-                  }
-
-                  const disabled = seat.status === "held" || seat.status === "unavailable";
-                  const isTabStop =
-                    !disabled && (focusedSeatId === seat.id || (!focusedSeatId && firstFocusableId === seat.id));
-
+              {row.seats.map((seat, idx) => {
+                if (!seat) {
                   return (
-                    <span key={seat.id} role="gridcell">
-                      <button
-                        type="button"
-                        data-seat-id={seat.id}
-                        data-state={seat.status}
-                        disabled={disabled}
-                        tabIndex={isTabStop ? 0 : -1}
-                        aria-pressed={seat.status === "selected"}
-                        aria-label={`Fila ${seat.row}, asiento ${seat.number} — ${STATUS_LABEL[seat.status]}`}
-                        onFocus={() => setFocusedSeatId(seat.id)}
-                        onClick={() => {
-                          if (haptic) triggerHaptic(12);
-                          onToggleSeat(seat);
-                        }}
-                        className="ev-seat"
-                      >
-                        {seat.status === "unavailable" ? (
-                          <X className="size-3" aria-hidden="true" />
-                        ) : seat.status === "held" ? (
-                          <Lock className="size-3" aria-hidden="true" />
-                        ) : (
-                          seat.number
-                        )}
-                      </button>
-                    </span>
+                    <span
+                      key={`${row.rowLabel}-aisle-${idx}`}
+                      role="presentation"
+                      aria-hidden="true"
+                      className="inline-block w-5 shrink-0"
+                    />
                   );
-                })}
-              </div>
+                }
+
+                const disabled = seat.status === "held" || seat.status === "unavailable";
+                const isTabStop = !disabled && activeTabSeatId === seat.id;
+
+                return (
+                  <span key={seat.id} role="gridcell" className="inline-flex">
+                    <button
+                      type="button"
+                      data-seat-id={seat.id}
+                      data-state={seat.status}
+                      disabled={disabled}
+                      tabIndex={isTabStop ? 0 : -1}
+                      aria-pressed={seat.status === "selected"}
+                      aria-label={`Fila ${seat.row}, asiento ${seat.number} — ${STATUS_LABEL[seat.status]}`}
+                      onFocus={() => setFocusedSeatId(seat.id)}
+                      onClick={() => {
+                        if (haptic) triggerHaptic(12);
+                        onToggleSeat(seat);
+                      }}
+                      className="ev-seat"
+                    >
+                      {seat.status === "unavailable" ? (
+                        <X className="size-3" aria-hidden="true" />
+                      ) : seat.status === "held" ? (
+                        <Lock className="size-3" aria-hidden="true" />
+                      ) : (
+                        seat.number
+                      )}
+                    </button>
+                  </span>
+                );
+              })}
             </div>
           ))}
         </div>

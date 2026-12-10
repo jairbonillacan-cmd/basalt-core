@@ -5,6 +5,11 @@
  */
 
 import type { SelectOption, StepItem, TrustTierLevel } from "@eventos/ui";
+import {
+  RESERVED_SLUGS,
+  SLUG_REGEX,
+  normalizeSlug,
+} from "../../../../../packages/ticketing-domain/src/slugs";
 
 export type OnboardingStepIndex = 0 | 1 | 2;
 export type SelectedTierGoal = "tier_1" | "tier_2" | "tier_3";
@@ -130,89 +135,10 @@ export const TRUST_TIER_COMPARISON: readonly TrustTierComparisonRow[] = [
   },
 ] as const;
 
-const RESERVED_SLUGS_UX = new Set<string>([
-  "api",
-  "auth",
-  "login",
-  "logout",
-  "signup",
-  "register",
-  "studio",
-  "admin",
-  "staff",
-  "staff-app",
-  "tickets",
-  "fees",
-  "promoters",
-  "cashless",
-  "presskit",
-  "terms",
-  "privacy",
-  "refunds",
-  "help",
-  "past-shows",
-  "search",
-  "checkout",
-  "orders",
-  "webhooks",
-  "health",
-  "status",
-  "sitemaps",
-  "sitemap",
-  "robots",
-  "well-known",
-  "static",
-  "assets",
-  "media",
-  "cdn-cgi",
-  "www",
-  "app",
-  "dashboard",
-  "onboarding",
-  "settings",
-  "billing",
-  "finance",
-  "crm",
-  "e",
-  "o",
-  "r",
-  "cdmx",
-  "ciudad-de-mexico",
-  "guadalajara",
-  "monterrey",
-  "queretaro",
-  "puebla",
-  "tulum",
-  "cancun",
-  "merida",
-  "playa-del-carmen",
-  "oaxaca",
-  "tijuana",
-  "musica",
-  "comedia",
-  "networking",
-  "teatro",
-  "congresos",
-  "festivales",
-  "experiencias",
-  "hoy",
-  "esta-semana",
-  "proxima-semana",
-  "este-mes",
-]);
-
-const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MX_RFC_RE = /^[A-ZÑ&]{3,4}[0-9]{6}[A-Z0-9]{3}$/;
 
 export function slugifyOrganizationName(raw: string): string {
-  return raw
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64)
-    .replace(/-+$/g, "");
+  return normalizeSlug(raw, 64);
 }
 
 export function validateOrgDisplayName(raw: string): string | undefined {
@@ -234,10 +160,10 @@ export function validateOrgSlug(raw: string): string | undefined {
   if (slug.length > 64) {
     return "El enlace público no puede exceder 64 caracteres.";
   }
-  if (!SLUG_RE.test(slug)) {
+  if (!SLUG_REGEX.test(slug)) {
     return "Usa únicamente letras minúsculas sin acentos, números y guiones medios.";
   }
-  if (RESERVED_SLUGS_UX.has(slug)) {
+  if (RESERVED_SLUGS.has(slug)) {
     return `"${slug}" está reservado por el sistema de eventos.now. Elige otro enlace.`;
   }
   return undefined;

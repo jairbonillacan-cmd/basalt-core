@@ -11,7 +11,7 @@ import { ArrowRight, ArrowUpRight, LogIn, Menu, X } from "lucide-react";
 import { cn } from "../utils/cn";
 import { triggerHaptic } from "../utils/haptics";
 import { Avatar } from "./Avatar";
-import { BrandLogo } from "./BrandLogo";
+import { BrandCoreLogo } from "./BrandMark";
 import { Button } from "./Button";
 
 export interface NavMenuLink {
@@ -36,8 +36,10 @@ export interface TopNavbarProps {
   brandHref?: string | undefined;
   /** Activa `anim.sticky-fold` al hacer scroll > 28px (respeta safe-area-inset-top) */
   stickyFold?: boolean;
-  /** Si se provee user, muestra la píldora autenticada con Avatar; si no, botón "Entrar" */
+  /** Si se provee user, muestra la píldora autenticada con Avatar; si no, botón o enlace "Entrar" */
   user?: { name: string; email?: string; avatarSrc?: string } | null | undefined;
+  loginHref?: string | undefined;
+  loginLabel?: string | undefined;
   onLoginClick?: (() => void) | undefined;
   sections: readonly NavMenuSection[];
   promoCta?: { prefix: string; label: string; href?: string; onClick?: () => void } | undefined;
@@ -55,6 +57,8 @@ export function TopNavbar({
   brandHref = "#main-content",
   stickyFold = false,
   user,
+  loginHref,
+  loginLabel = "Entrar",
   onLoginClick,
   sections,
   promoCta,
@@ -71,7 +75,7 @@ export function TopNavbar({
   const [desktopOpen, setDesktopOpen] = useState(false);
   const [folded, setFolded] = useState(false);
 
-  const resolvedBrand = brand ?? <BrandLogo variant="horizontal" size="sm" decorative />;
+  const resolvedBrand = brand ?? <BrandCoreLogo variant="horizontal" size="sm" decorative />;
 
   useEffect(() => {
     if (!stickyFold || typeof window === "undefined") {
@@ -293,6 +297,15 @@ export function TopNavbar({
           >
             <span className="min-w-0 truncate">{user.name}</span>
           </Button>
+        ) : loginHref ? (
+          <a
+            href={loginHref}
+            onClick={onLoginClick}
+            className="ev-btn inline-flex min-h-9 items-center gap-1.5 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)]"
+          >
+            <LogIn className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>{loginLabel}</span>
+          </a>
         ) : (
           <Button
             size="sm"
@@ -301,7 +314,7 @@ export function TopNavbar({
             onClick={onLoginClick}
             leftIcon={<LogIn className="size-3.5" aria-hidden="true" />}
           >
-            Entrar
+            {loginLabel}
           </Button>
         )}
 

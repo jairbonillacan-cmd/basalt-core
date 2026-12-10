@@ -11,6 +11,7 @@ import {
   hasCsvFormulaInjectionPrefix,
   parseStudioCourtesiesCsv,
 } from "./csv-courtesies";
+import { validateOrgSlug } from "../onboarding/onboarding-model";
 import {
   computeDashboardKpis,
   createInitialStudioWorkspace,
@@ -24,6 +25,8 @@ import {
   issueSingleCourtesyInState,
   parsePercentInputToBps,
   parsePesosInputToCents,
+  recordStudioExportInState,
+  refundStudioOrderInState,
   slugifyEventTitle,
   updateStudioTierInState,
 } from "./studio-data";
@@ -109,7 +112,7 @@ describe("F1-010 Studio pure money, CSV anti-injection, and audit_logs state", (
   it("records audit_logs on event creation, tier price mutation, single/CSV courtesies (without raw emails), and RP links", () => {
     const initial = createInitialStudioWorkspace();
     const initialKpis = computeDashboardKpis(initial);
-    expect(initialKpis.grossSalesCents).toBe(1_195_000);
+    expect(initialKpis.grossSalesCents).toBe(1_295_000);
     expect(initialKpis.ticketsSold).toBe(6);
     expect(initialKpis.activeEventsCount).toBe(2);
     expect(initialKpis.rpAttributedCents).toBe(295_000);
@@ -195,5 +198,45 @@ describe("F1-010 Studio pure money, CSV anti-injection, and audit_logs state", (
     if (!rp.ok) return;
     expect(rp.rpLink.code).toBe("puebla-vip");
     expect(rp.state.auditLogs[0]?.action).toBe("rp.created");
+
+    // 6. Reembolsar orden en estado persistido -> actualiza KPIs y escribe order.refunded_and_revoked
+    const paidOrder = rp.state.orders.find((o) => o.status === "paid");
+    expect(paidOrder).toBeDefined();
+    const kpisBeforeRefund = computeDashboardKpis(rp.state);
+    const refunded = refundStudioOrderInState(rp.state, {
+      orderId: paidOrder!.id,
+      revocationRef: "REV-AABBCCDD",
+    });
+    expect(refunded.ok).toBe(true);
+    if (!refunded.ok) return;
+    expect(refunded.order.status).toBe("refunded");
+    expect(refunded.order.revocationRef).toBe("REV-AABBCCDD");
+    expect(refunded.order.rpCommissionCents).toBe(0);
+    expect(refunded.auditLog.action).toBe("order.refunded_and_revoked");
+    const kpisAfterRefund = computeDashboardKpis(refunded.state);
+    expect(kpisAfterRefund.grossSalesCents).toBe(
+      kpisBeforeRefund.grossSalesCents - paidOrder!.grossCents,
+    );
+    expect(kpisAfterRefund.ticketsSold).toBe(
+      kpisBeforeRefund.ticketsSold - paidOrder!.ticketsCount,
+    );
+
+    // 7. Registrar exportación CSV masiva en auditLogs persistidos
+    const exported = recordStudioExportInState(refunded.state, {
+      eventId: newEvent.id,
+      jobId: "exp-123456",
+      rowCount: 10_050,
+      byteLength: 524_288,
+      sha256Hex: "a".repeat(64),
+      engine: "export_container_do",
+    });
+    expect(exported.auditLog.action).toBe("report.export_generated");
+    expect(exported.state.auditLogs[0]?.id).toBe(exported.auditLog.id);
+
+    // 8. Onboarding comparte RESERVED_SLUGS canónico desde @eventos/ticketing-domain
+    expect(validateOrgSlug("api")).toContain("reservado");
+    expect(validateOrgSlug("cdmx")).toContain("reservado");
+    expect(validateOrgSlug("studio")).toContain("reservado");
+    expect(validateOrgSlug("solaris-bajio-2026")).toBeUndefined();
   });
 });

@@ -362,7 +362,7 @@ export function Dialog({
 
           <div className={cn("flex items-start justify-between gap-4 px-6 pb-3", placement === "sheet" ? "pt-1" : "pt-5")}>
             <div className="min-w-0">
-              <h1
+              <h2
                 id={titleId}
                 className={cn(
                   "m-0 text-xl leading-tight font-semibold tracking-[-0.025em]",
@@ -370,7 +370,7 @@ export function Dialog({
                 )}
               >
                 {title}
-              </h1>
+              </h2>
               {description ? (
                 <p
                   id={descId}

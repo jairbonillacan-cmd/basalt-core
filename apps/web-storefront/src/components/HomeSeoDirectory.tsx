@@ -2,6 +2,7 @@ import { Tabs } from "@eventos/ui";
 import { useMemo, useState } from "react";
 import { ACTIVE_STOREFRONT_EVENTS, buildSeoDirectoryTabs } from "../data/catalog";
 import { buildHomeJsonLd } from "../routes/taxonomy/-jsonld";
+import { serializeJsonLdSafe } from "../utils/jsonld-safe";
 
 const SITE_ORIGIN = "https://eventos.now";
 
@@ -20,7 +21,7 @@ export default function HomeSeoDirectory() {
     <>
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(homeJsonLd) }}
+        dangerouslySetInnerHTML={{ __html: serializeJsonLdSafe(homeJsonLd) }}
       />
       <section
         aria-label="Directorio por ciudad, fecha, categoría y organizador"

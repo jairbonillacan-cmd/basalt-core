@@ -1,8 +1,7 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { ArrowRight, ArrowUpRight, ChevronDown, Globe } from "lucide-react";
 import { cn } from "../utils/cn";
-import { BrandLogo } from "./BrandLogo";
-import { Tabs } from "./Tabs";
+import { BrandCoreLogo } from "./BrandMark";
 
 export interface DirectoryEntry {
   id: string;
@@ -109,7 +108,23 @@ export function SiteFooter({
   const firstTab = directoryTabs?.[0]?.id ?? "";
   const [activeTab, setActiveTab] = useState(firstTab);
   const currentTab = directoryTabs?.find((t) => t.id === activeTab) ?? directoryTabs?.[0];
-  const resolvedBrand = brand ?? <BrandLogo variant="horizontal" size="sm" />;
+  const resolvedBrand = brand ?? <BrandCoreLogo variant="horizontal" size="sm" />;
+
+  const handleDirectoryKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!directoryTabs || directoryTabs.length <= 1 || !currentTab) return;
+    const idx = directoryTabs.findIndex((t) => t.id === currentTab.id);
+    if (idx < 0) return;
+    let nextIdx = -1;
+    if (event.key === "ArrowRight") nextIdx = (idx + 1) % directoryTabs.length;
+    else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + directoryTabs.length) % directoryTabs.length;
+    else if (event.key === "Home") nextIdx = 0;
+    else if (event.key === "End") nextIdx = directoryTabs.length - 1;
+    const next = nextIdx >= 0 ? directoryTabs[nextIdx] : undefined;
+    if (next) {
+      event.preventDefault();
+      setActiveTab(next.id);
+    }
+  };
 
   return (
     <footer
@@ -121,13 +136,34 @@ export function SiteFooter({
       {directoryTabs && directoryTabs.length > 0 && currentTab ? (
         <div className="space-y-4 border-b border-[var(--ev-outline-variant)] pb-6">
           <div className="overflow-x-auto pb-1">
-            <Tabs
-              label="Explorar cartelera"
-              size="sm"
-              value={currentTab.id}
-              onChange={setActiveTab}
-              items={directoryTabs.map((t) => ({ value: t.id, label: t.label }))}
-            />
+            <div
+              role="tablist"
+              aria-label="Explorar cartelera"
+              onKeyDown={handleDirectoryKeyDown}
+              className="inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] p-1"
+            >
+              {directoryTabs.map((tab) => {
+                const selected = tab.id === currentTab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    tabIndex={selected ? 0 : -1}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={cn(
+                      "inline-flex min-h-9 cursor-pointer items-center rounded-full border-0 px-3.5 text-xs font-medium whitespace-nowrap transition-colors",
+                      selected
+                        ? "bg-[var(--ev-surface-lowest)] text-[var(--ev-on-bg)] shadow-[var(--ev-shadow-xs)]"
+                        : "bg-transparent text-[var(--ev-muted)] hover:text-[var(--ev-on-bg)]",
+                    )}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <ul className="m-0 grid list-none grid-cols-2 gap-x-4 gap-y-3 p-0 sm:grid-cols-3 lg:grid-cols-6">
@@ -241,7 +277,16 @@ export function SiteFooter({
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--ev-outline-variant)] pt-4">
         <div className="flex flex-wrap items-center gap-3">
           <p className="m-0 text-xs text-[var(--ev-muted)]">{copyright}</p>
-          {showPoweredBy ? <BrandLogo variant="powered-by" size="sm" /> : null}
+          {showPoweredBy ? (
+            <span
+              translate="no"
+              className="inline-flex items-center gap-1.5 text-[0.6875rem] font-semibold tracking-[0.12em] text-[var(--ev-muted)] uppercase"
+            >
+              <span>Powered by</span>
+              <span className="ev-sr-only"> eventos.now</span>
+              <BrandCoreLogo variant="horizontal" size="sm" decorative className="h-4 text-[var(--ev-on-bg)]" />
+            </span>
+          ) : null}
         </div>
         {onLocaleChange ? <LocaleSelect value={locale} onChange={onLocaleChange} /> : null}
       </div>

@@ -1,10 +1,14 @@
 import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-router";
-import { BrandLogo, SiteFooter, TopNavbar } from "@eventos/ui";
+import { BrandCoreLogo, SiteFooter, TopNavbar } from "@eventos/ui";
 import { useState } from "react";
 import appCss from "../styles/app.css?url";
+import { resolveStudioBaseUrl } from "../utils/external-urls";
 
+// Canonical El Timbre Mark v2.2.0 favicon — centro hueco limpio (cero caja verde interior) + punto .now
 const FAVICON_DATA_URI =
-  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23070708'/%3E%3Cpath fill-rule='evenodd' fill='%23FFFFFF' d='M16 14h32a6 6 0 0 1 6 6v6a6 6 0 0 0 0 12v6a6 6 0 0 1-6 6H16a6 6 0 0 1-6-6v-6a6 6 0 0 0 0-12v-6a6 6 0 0 1 6-6Zm4 8a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h24a2 2 0 0 0 2-2V24a2 2 0 0 0-2-2H20Z'/%3E%3Crect x='27' y='27' width='10' height='10' rx='2.2' fill='%2300C853'/%3E%3C/svg%3E";
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23070708'/%3E%3Cpath fill-rule='evenodd' fill='%23FFFFFF' d='M16 14h32a6 6 0 0 1 6 6v6a6 6 0 0 0 0 12v6a6 6 0 0 1-6 6H16a6 6 0 0 1-6-6v-6a6 6 0 0 0 0-12v-6a6 6 0 0 1 6-6Zm4 8a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h24a2 2 0 0 0 2-2V24a2 2 0 0 0-2-2H20Z'/%3E%3Crect x='47' y='45' width='7' height='7' rx='1.6' fill='%2300C853'/%3E%3C/svg%3E";
+
+const STUDIO_URL = `${resolveStudioBaseUrl()}/`;
 
 const NAV_SECTIONS = [
   {
@@ -12,6 +16,12 @@ const NAV_SECTIONS = [
     title: "Cartelera",
     links: [
       { id: "home", label: "Explorar shows", description: "Cartelera en vivo en México", href: "/" },
+      {
+        id: "tickets",
+        label: "Mis boletos",
+        description: "Billetera QR Ed25519 offline",
+        href: "/tickets",
+      },
       {
         id: "fees",
         label: "Tarifas transparentes",
@@ -28,8 +38,14 @@ const NAV_SECTIONS = [
         id: "studio",
         label: "Promoter Studio",
         description: "Panel aislado 0ms para productoras",
-        href: "http://localhost:3001/",
+        href: STUDIO_URL,
         external: true,
+      },
+      {
+        id: "login",
+        label: "Iniciar sesión",
+        description: "Passkey FaceID/TouchID u OTP sin contraseña",
+        href: "/login",
       },
     ],
   },
@@ -40,6 +56,8 @@ const FOOTER_COLUMNS = [
     title: "Cartelera",
     links: [
       { label: "Explorar shows", href: "/" },
+      { label: "Mis boletos", href: "/tickets" },
+      { label: "Iniciar sesión", href: "/login" },
       { label: "Tarifas transparentes", href: "/fees" },
       { label: "Ahorro SPEI", href: "/fees#benchmarks" },
     ],
@@ -47,7 +65,7 @@ const FOOTER_COLUMNS = [
   {
     title: "Organizadores",
     links: [
-      { label: "Promoter Studio", href: "http://localhost:3001/", external: true },
+      { label: "Promoter Studio", href: STUDIO_URL, external: true },
       { label: "Cobro directo no custodio", href: "/fees#profeco-faq" },
       { label: "Cumplimiento PROFECO", href: "/fees#profeco-faq" },
     ],
@@ -80,7 +98,7 @@ function StorefrontRootLayout() {
   const [locale, setLocale] = useState("es-MX");
 
   return (
-    <html lang="es-MX" data-theme="dark">
+    <html lang={locale} data-theme="dark">
       <head>
         <HeadContent />
       </head>
@@ -93,7 +111,8 @@ function StorefrontRootLayout() {
           <TopNavbar
             stickyFold
             brandHref="/"
-            brand={<BrandLogo variant="horizontal" size="sm" decorative />}
+            loginHref="/login"
+            brand={<BrandCoreLogo variant="horizontal" size="sm" decorative />}
             sections={NAV_SECTIONS}
             promoCta={{
               prefix: "Sin cargos ocultos ·",
@@ -114,7 +133,7 @@ function StorefrontRootLayout() {
             promoterCta={{
               prefix: "¿Organizas shows en México?",
               label: "Abre Promoter Studio",
-              href: "http://localhost:3001/",
+              href: STUDIO_URL,
             }}
             copyright="© 2026 eventos.now · Cobro directo no custodio · México"
           />

@@ -178,12 +178,12 @@ function ToastCard({ item, paused, onDismiss }: ToastCardProps) {
     if (dragRef.current.pointerId !== e.pointerId || !cardRef.current) return;
     const elapsed = Math.max(performance.now() - dragRef.current.startTime, 1);
     const dx = dragRef.current.dx;
-    const velocity = Math.abs(dx) / elapsed;
+    const velocity = dx > 0 ? dx / elapsed : 0;
     dragRef.current.pointerId = null;
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
-    if (Math.abs(dx) >= 88 || velocity >= 0.11) {
+    if (dx >= 88 || (dx > 16 && velocity >= 0.11)) {
       onDismiss(item.id);
     } else {
       cardRef.current.style.transform = "";
@@ -243,7 +243,12 @@ export function Toaster({ label = "Notificaciones" }: { label?: string }) {
   const [items, setItems] = useState<ReadonlyArray<ToastRecord>>(() => [...toastStore]);
   const [hoveredOrFocused, setHoveredOrFocused] = useState(false);
   const [tabHidden, setTabHidden] = useState(false);
+  const [supportsAriaNotify, setSupportsAriaNotify] = useState(false);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setSupportsAriaNotify("ariaNotify" in document);
+  }, []);
 
   useEffect(() => {
     const listener: ToastListener = (next) => setItems(next);
@@ -295,12 +300,14 @@ export function Toaster({ label = "Notificaciones" }: { label?: string }) {
 
   return (
     <>
-      {/* Fallback live region persistente para navegadores sin ariaNotify() */}
-      <div className="ev-sr-only" aria-live="polite" aria-atomic="true">
-        {latest && !latest.leaving
-          ? [latest.title, latest.description].filter(Boolean).join(". ")
-          : ""}
-      </div>
+      {/* Fallback live region persistente solo para navegadores sin ariaNotify() */}
+      {!supportsAriaNotify ? (
+        <div className="ev-sr-only" aria-live="polite" aria-atomic="true">
+          {latest && !latest.leaving
+            ? [latest.title, latest.description].filter(Boolean).join(". ")
+            : ""}
+        </div>
+      ) : null}
 
       <div
         ref={popoverRef}

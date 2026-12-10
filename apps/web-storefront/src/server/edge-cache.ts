@@ -1,37 +1,105 @@
 /**
  * F1-001 — Outer Gateway + Cached Inner Workers Cache & Cache-Tag Purging (ADR-008 §3.1).
- * Garantiza HTML SSR zero-cookie cacheable, normalización de query params de marketing
- * y purga quirúrgica por Cache-Tag en <5s.
+ * Garantiza HTML SSR zero-cookie cacheable, normalización estricta por allowlist de query params,
+ * purga quirúrgica autenticada por Cache-Tag en <5s, soporte RFC para HEAD y cabeceras de seguridad.
  */
 
-const STRIPPED_MARKETING_PARAMS = new Set([
-  "utm_source",
-  "utm_medium",
-  "utm_campaign",
-  "utm_term",
-  "utm_content",
-  "fbclid",
-  "gclid",
-  "ttclid",
-  "mc_cid",
-  "mc_eid",
-  "rp",
-  "ref",
-]);
+const ALLOWED_PUBLIC_QUERY_PARAMS = new Set(["page"]);
+const CACHE_TAG_RE = /^(feed|static|sitemap|(city|cat|org|event):[a-z0-9-]+|og:(event|org):[a-z0-9-]+)$/;
+const MAX_TRACKED_URLS_PER_TAG = 1024;
 
-const CACHE_TAG_RE = /^(feed|static|sitemap|(city|cat|org|event):[a-z0-9-]+)$/;
+export interface StorefrontCacheEnv {
+  readonly ENVIRONMENT?: string | undefined;
+  readonly CACHE_PURGE_SECRET?: string | undefined;
+}
 
-export function normalizePublicCacheUrl(rawUrl: string): string {
+export type PurgeAuthResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly status: 401 | 403; readonly error: string };
+
+function isLoopbackHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === "localhost" || lower === "127.0.0.1" || lower === "[::1]" || lower === "::1";
+}
+
+function timingSafeEqualString(a: string, b: string): boolean {
+  const encoder = new TextEncoder();
+  const aBytes = encoder.encode(a);
+  const bBytes = encoder.encode(b);
+  const maxLen = Math.max(aBytes.length, bBytes.length);
+  let diff = aBytes.length ^ bBytes.length;
+  for (let i = 0; i < maxLen; i += 1) {
+    diff |= (aBytes[i] ?? 0) ^ (bBytes[i] ?? 0);
+  }
+  return diff === 0;
+}
+
+/**
+ * Autoriza `POST /_internal/cache/purge` en modo fail-closed:
+ * - Si existe `CACHE_PURGE_SECRET`, exige coincidencia constant-time vía Bearer o `X-Internal-Purge-Secret`.
+ * - Sin secreto configurado, solo permite loopback local fuera de `production`/`staging` (dev/E2E).
+ */
+export function authorizePurgeRequest(
+  request: Request,
+  env?: StorefrontCacheEnv,
+): PurgeAuthResult {
+  const expectedSecret = env?.CACHE_PURGE_SECRET?.trim() ?? "";
+  if (expectedSecret.length > 0) {
+    const authHeader = request.headers.get("authorization") ?? "";
+    const bearerMatch = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+    const provided = (
+      bearerMatch?.[1] ??
+      request.headers.get("x-internal-purge-secret") ??
+      ""
+    ).trim();
+
+    if (!provided) {
+      return { ok: false, status: 401, error: "PURGE_AUTH_REQUIRED" };
+    }
+    if (!timingSafeEqualString(provided, expectedSecret)) {
+      return { ok: false, status: 403, error: "PURGE_AUTH_INVALID" };
+    }
+    return { ok: true };
+  }
+
+  const runtimeEnv = (env?.ENVIRONMENT ?? "").trim().toLowerCase();
+  const hostname = new URL(request.url).hostname;
+  const isLocalDev =
+    isLoopbackHostname(hostname) &&
+    (runtimeEnv === "" || runtimeEnv === "development" || runtimeEnv === "test");
+
+  if (isLocalDev) {
+    return { ok: true };
+  }
+
+  return { ok: false, status: 403, error: "PURGE_SECRET_NOT_CONFIGURED" };
+}
+
+export function applyHtmlSecurityHeaders(headers: Headers): void {
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  headers.set("X-Frame-Options", "DENY");
+}
+
+/**
+ * Normaliza la URL pública de caché usando allowlist estricta (`page` por defecto).
+ * Elimina parámetros de marketing (`utm_*`, `fbclid`, `gclid`, `rp`) y cualquier query arbitraria
+ * (`?rnd=1`) para evitar cache-busting DoS y crecimiento ilimitado de `tagIndex`.
+ */
+export function normalizePublicCacheUrl(
+  rawUrl: string,
+  allowedParams: ReadonlySet<string> = ALLOWED_PUBLIC_QUERY_PARAMS,
+): string {
   const url = new URL(rawUrl);
   url.hostname = url.hostname.toLowerCase();
 
   const kept: Array<[string, string]> = [];
   for (const [k, v] of url.searchParams.entries()) {
     const lower = k.toLowerCase();
-    if (lower.startsWith("utm_") || STRIPPED_MARKETING_PARAMS.has(lower)) {
+    if (!allowedParams.has(lower)) {
       continue;
     }
-    kept.push([k, v]);
+    kept.push([lower, v]);
   }
   kept.sort(([a], [b]) => a.localeCompare(b));
 
@@ -78,8 +146,8 @@ export interface CachePurgeReport {
 }
 
 /**
- * Índice ligero en memoria de llaves de Workers Cache por etiqueta Cache-Tag.
- * Permite purga quirúrgica determinista en <5ms en dev/workerd/edge.
+ * Índice ligero y acotado en memoria de llaves de Workers Cache por etiqueta Cache-Tag.
+ * Permite purga quirúrgica determinista en <5ms en dev/workerd/edge sin fugas de memoria.
  */
 export class EdgeTagCache {
   private readonly cacheName: string;
@@ -101,6 +169,10 @@ export class EdgeTagCache {
         bucket = new Set<string>();
         this.tagIndex.set(tag, bucket);
       }
+      if (!bucket.has(cacheKeyUrl) && bucket.size >= MAX_TRACKED_URLS_PER_TAG) {
+        const oldest = bucket.values().next().value;
+        if (oldest !== undefined) bucket.delete(oldest);
+      }
       bucket.add(cacheKeyUrl);
     }
   }
@@ -109,18 +181,31 @@ export class EdgeTagCache {
     request: Request;
     cacheControl: string;
     cacheTags: readonly string[];
+    htmlSecurityHeaders?: boolean;
+    allowedQueryParams?: ReadonlySet<string>;
     renderInner: (innerRequest: Request) => Promise<Response>;
   }): Promise<EdgeCacheResult> {
-    const cacheKeyUrl = normalizePublicCacheUrl(opts.request.url);
+    const isHead = opts.request.method === "HEAD";
+    const applySecHeaders = opts.htmlSecurityHeaders ?? true;
+    const cacheKeyUrl = normalizePublicCacheUrl(opts.request.url, opts.allowedQueryParams);
     const cacheKeyReq = new Request(cacheKeyUrl, { method: "GET" });
     const store = await this.openStore();
 
     if (store) {
       const hit = await store.match(cacheKeyReq);
       if (hit) {
-        const res = new Response(hit.body, hit);
-        res.headers.delete("set-cookie");
-        res.headers.set("X-Cache", "HIT");
+        const hitHeaders = new Headers(hit.headers);
+        hitHeaders.delete("set-cookie");
+        hitHeaders.set("X-Cache", "HIT");
+        if (applySecHeaders) applyHtmlSecurityHeaders(hitHeaders);
+        if (isHead) {
+          void hit.body?.cancel();
+        }
+        const res = new Response(isHead ? null : hit.body, {
+          status: hit.status,
+          statusText: hit.statusText,
+          headers: hitHeaders,
+        });
         return { response: res, cacheStatus: "HIT" };
       }
     }
@@ -130,23 +215,42 @@ export class EdgeTagCache {
 
     const headers = new Headers(rendered.headers);
     headers.delete("set-cookie");
-    headers.set("Cache-Control", opts.cacheControl);
-    headers.set("Cache-Tag", opts.cacheTags.join(","));
     headers.set("X-Cache", "MISS");
-    headers.set("Vary", "Accept-Encoding");
+    if (applySecHeaders) applyHtmlSecurityHeaders(headers);
 
-    const finalResponse = new Response(rendered.body, {
+    if (rendered.status === 200) {
+      headers.set("Cache-Control", opts.cacheControl);
+      headers.set("Cache-Tag", opts.cacheTags.join(","));
+      headers.set("Vary", "Accept-Encoding");
+    } else {
+      headers.set("Cache-Control", "no-store");
+      headers.delete("Cache-Tag");
+    }
+
+    const cacheableResponse = new Response(rendered.body, {
       status: rendered.status,
       statusText: rendered.statusText,
       headers,
     });
 
-    if (store && finalResponse.status === 200) {
-      await store.put(cacheKeyReq, finalResponse.clone());
+    if (store && cacheableResponse.status === 200) {
+      await store.put(cacheKeyReq, cacheableResponse.clone());
       this.track(cacheKeyUrl, opts.cacheTags);
     }
 
-    return { response: finalResponse, cacheStatus: "MISS" };
+    if (isHead) {
+      void cacheableResponse.body?.cancel();
+      return {
+        response: new Response(null, {
+          status: cacheableResponse.status,
+          statusText: cacheableResponse.statusText,
+          headers: cacheableResponse.headers,
+        }),
+        cacheStatus: "MISS",
+      };
+    }
+
+    return { response: cacheableResponse, cacheStatus: "MISS" };
   }
 
   async purgeTags(tags: readonly string[]): Promise<CachePurgeReport> {

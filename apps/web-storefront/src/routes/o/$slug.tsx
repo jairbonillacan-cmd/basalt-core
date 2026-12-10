@@ -4,8 +4,8 @@ import { OrgProfileView } from "../../features/org-profile/OrgProfileView";
 import {
   buildOrganizerJsonLd,
   resolvePublicOrganizer,
-  serializeOrgJsonLdSafe,
 } from "../../features/org-profile/org-data";
+import { serializeJsonLdSafe } from "../../utils/jsonld-safe";
 
 const NotFoundEmptyState = lazy(() => import("../../components/NotFoundState"));
 
@@ -14,12 +14,37 @@ const SITE_ORIGIN = "https://eventos.now";
 export const Route = createFileRoute("/o/$slug")({
   head: ({ params }) => {
     const slug = params.slug.trim().toLowerCase();
+    const org = resolvePublicOrganizer(slug);
+    if (!org) {
+      return {
+        meta: [
+          { title: "Organizador no encontrado | eventos.now" },
+          { name: "description", content: "El perfil de organizador que buscas no existe en eventos.now." },
+          { name: "robots", content: "noindex, nofollow" },
+        ],
+      };
+    }
+
+    const canonical = `${SITE_ORIGIN}/o/${org.slug}`;
+    const ogImage = `${SITE_ORIGIN}/og/org/${org.slug}`;
+    const title = `${org.name} | eventos.now`;
+    const description = org.bio;
+
     return {
       meta: [
-        { title: `${slug} | eventos.now` },
-        { name: "description", content: `Shows y boletos oficiales de ${slug} en eventos.now.` },
+        { title },
+        { name: "description", content: description },
+        { property: "og:type", content: "profile" },
+        { property: "og:title", content: title },
+        { property: "og:description", content: description },
+        { property: "og:url", content: canonical },
+        { property: "og:image", content: ogImage },
+        { name: "twitter:card", content: "summary_large_image" },
+        { name: "twitter:title", content: title },
+        { name: "twitter:description", content: description },
+        { name: "twitter:image", content: ogImage },
       ],
-      links: [{ rel: "canonical", href: `${SITE_ORIGIN}/o/${slug}` }],
+      links: [{ rel: "canonical", href: canonical }],
     };
   },
   component: OrganizerProfileRoute,
@@ -59,7 +84,7 @@ function OrganizerProfileRoute() {
       {jsonLd ? (
         <script
           type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: serializeOrgJsonLdSafe(jsonLd) }}
+          dangerouslySetInnerHTML={{ __html: serializeJsonLdSafe(jsonLd) }}
         />
       ) : null}
       <OrgProfileView org={org} origin={SITE_ORIGIN} />

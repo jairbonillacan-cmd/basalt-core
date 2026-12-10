@@ -21,7 +21,7 @@ export default function EventOrganizerSection({ detail }: EventOrganizerSectionP
         <OrganizerPill
           organizers={[{ id: event.organizer.id, name: event.organizer.name }]}
           prefix="Organizado por"
-          href="#organizador"
+          href={`/o/${event.organizer.slug}`}
         />
         <TrustTierBadge tier={event.organizer.trustTier} variant="pill" />
       </div>

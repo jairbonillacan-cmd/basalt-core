@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import {
   AuthButton,
   Banner,
-  BrandLogo,
+  BrandCoreLogo,
   Button,
   Chip,
   Divider,
@@ -18,6 +18,7 @@ import {
   sanitizeClientRedirectPath,
   type AuthSessionSuccessPayload,
 } from "../features/auth/webauthn-client";
+import { loadTurnstileScript } from "../utils/turnstile-loader";
 
 type LoginStep = "email" | "otp" | "authenticated";
 
@@ -78,6 +79,13 @@ function resolveAuthApiBase(): string {
     return `${configured.replace(/\/$/, "")}/api/v1/auth`;
   }
   return "/api/v1/auth";
+}
+
+function isAuthSessionSuccessPayload(payload: unknown): payload is AuthSessionSuccessPayload {
+  if (!payload || typeof payload !== "object") return false;
+  const user: unknown = Reflect.get(payload, "user");
+  if (!user || typeof user !== "object") return false;
+  return typeof Reflect.get(user, "fullName") === "string";
 }
 
 function extractApiErrorMessage(payload: unknown, fallback: string): string {
@@ -201,28 +209,46 @@ function LoginPage() {
     };
   }, [step, armConditionalAutofill, stopConditionalAutofill]);
 
-  // Montar widget Cloudflare Turnstile (`action="auth_otp"`) si existe en `window.turnstile` y site key
+  // Montar widget Cloudflare Turnstile (`action="auth_otp"`) cargando `api.js?render=explicit` bajo demanda
   useEffect(() => {
     if (step !== "email") return;
     const sitekey = resolveTurnstileSiteKey();
     const container = turnstileContainerRef.current;
-    const api = readWindowTurnstile();
-    if (!sitekey || !container || !api?.render) return;
+    if (!sitekey || !container) return;
 
-    const widgetId = api.render(container, {
-      sitekey,
-      action: "auth_otp",
-      theme: "auto",
-      callback: (token) => setTurnstileToken(token),
-      "expired-callback": () => setTurnstileToken(""),
-      "error-callback": () => setTurnstileToken(""),
-    });
-    turnstileWidgetIdRef.current = widgetId;
+    let cancelled = false;
+    let mountedWidgetId: string | undefined;
+
+    const mount = (api: TurnstileGlobalApi | null) => {
+      if (cancelled || !api?.render) return;
+      const widgetId = api.render(container, {
+        sitekey,
+        action: "auth_otp",
+        theme: "auto",
+        callback: (token) => setTurnstileToken(token),
+        "expired-callback": () => setTurnstileToken(""),
+        "error-callback": () => setTurnstileToken(""),
+      });
+      mountedWidgetId = widgetId;
+      turnstileWidgetIdRef.current = widgetId;
+    };
+
+    const existingApi = readWindowTurnstile();
+    if (existingApi?.render) {
+      mount(existingApi);
+    } else {
+      void loadTurnstileScript().then(() => {
+        mount(readWindowTurnstile());
+      });
+    }
 
     return () => {
-      readWindowTurnstile()?.remove?.(widgetId);
-      if (turnstileWidgetIdRef.current === widgetId) {
-        turnstileWidgetIdRef.current = undefined;
+      cancelled = true;
+      if (mountedWidgetId !== undefined) {
+        readWindowTurnstile()?.remove?.(mountedWidgetId);
+        if (turnstileWidgetIdRef.current === mountedWidgetId) {
+          turnstileWidgetIdRef.current = undefined;
+        }
       }
     };
   }, [step]);
@@ -414,7 +440,17 @@ function LoginPage() {
         return;
       }
 
-      handleAuthSuccess(payload as AuthSessionSuccessPayload);
+      if (!isAuthSessionSuccessPayload(payload)) {
+        setSubmitState("idle");
+        setBanner({
+          tone: "danger",
+          title: "Respuesta inesperada del servidor",
+          description: "No pudimos confirmar tu sesión. Intenta verificar nuevamente.",
+        });
+        return;
+      }
+
+      handleAuthSuccess(payload);
     } catch {
       setSubmitState("idle");
       setBanner({
@@ -433,7 +469,7 @@ function LoginPage() {
       <Surface elevation="low" className="w-full min-w-0 space-y-6 p-5 sm:p-7">
         {/* Encabezado de marca OLED v2.2.0 */}
         <div className="flex flex-col items-center space-y-3 text-center">
-          <BrandLogo variant="stacked" size="sm" decorative />
+          <BrandCoreLogo variant="stacked" size="sm" decorative />
 
           <Chip liveDot tone="live">
             Acceso sin contraseñas
@@ -655,10 +691,16 @@ function LoginPage() {
             </div>
 
             <a
-              href="/tickets"
+              href={
+                typeof window !== "undefined"
+                  ? sanitizeClientRedirectPath(
+                      new URLSearchParams(window.location.search).get("redirectTo"),
+                    )
+                  : "/tickets"
+              }
               className="ev-btn min-h-12 w-full rounded-full bg-[var(--ev-primary)] px-6 py-3 text-center text-sm font-semibold text-[var(--ev-on-primary)] no-underline"
             >
-              Ir a mis boletos
+              Continuar a mi destino
             </a>
           </div>
         ) : null}

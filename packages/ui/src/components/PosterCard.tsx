@@ -1,7 +1,7 @@
-import { useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { cn } from "../utils/cn";
-import { useTiltGlare } from "../utils/motion";
-import { BrandLogo } from "./BrandLogo";
+import { useTiltGlare } from "../utils/tilt";
+import { BrandCoreLogo } from "./BrandMark";
 import { AmbientBackground } from "./FlowIn";
 
 export interface PosterCardProps {
@@ -51,6 +51,9 @@ export function PosterCard({
   className,
 }: PosterCardProps) {
   const [imgError, setImgError] = useState(false);
+  useEffect(() => {
+    setImgError(false);
+  }, [imageSrc]);
   const { ref: tiltRef, tiltProps } = useTiltGlare<HTMLDivElement>(featured, 3.6);
   const showImage = Boolean(imageSrc) && !imgError;
 
@@ -87,7 +90,7 @@ export function PosterCard({
             <AmbientBackground intensity={0.22} />
             <div className="absolute inset-0 flex items-center justify-center">
               <span className="inline-flex h-12 items-center justify-center rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-[var(--ev-glass-bg)] px-3 text-[var(--ev-on-bg)] backdrop-blur-xl">
-                <BrandLogo variant="mark" size="sm" decorative />
+                <BrandCoreLogo variant="mark" size="sm" decorative />
               </span>
             </div>
           </div>

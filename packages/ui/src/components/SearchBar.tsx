@@ -271,7 +271,7 @@ export function SearchBar<T extends SearchOption = SearchOption>({
             role="combobox"
             aria-autocomplete="list"
             aria-expanded={open}
-            aria-controls={listboxId}
+            aria-controls={open ? listboxId : undefined}
             aria-activedescendant={activeDescendantId}
             autoComplete="off"
             spellCheck={false}
@@ -338,6 +338,8 @@ export function SearchBar<T extends SearchOption = SearchOption>({
                       onMouseEnter={() => setActiveIndex(flatIndex)}
                       onMouseDown={(event) => {
                         event.preventDefault();
+                      }}
+                      onClick={() => {
                         commitOption(item);
                       }}
                       className={cn(

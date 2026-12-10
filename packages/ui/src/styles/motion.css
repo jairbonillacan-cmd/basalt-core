@@ -941,7 +941,7 @@ progress.ev-progress:indeterminate { --ev-progress-anim: ev-progress-indet var(-
 .ev-seat[data-state="selected"] {
   border-color: transparent;
   background-color: var(--ev-success);
-  color: #04130a;
+  color: var(--ev-on-accent);
   transform: scale(1.04);
   box-shadow: 0 0 0 2px var(--ev-bg), 0 0 0 3.5px var(--ev-success);
 }
@@ -1074,18 +1074,23 @@ input[type="range"].ev-slider::-moz-range-thumb { inline-size: var(--ev-slider-t
 
 .ev-dropzone[data-dragging="true"] { border-color: var(--ev-accent); background-color: var(--ev-accent-bg); }
 
+.ev-live-ping { animation: ev-live-ping-kf 1.4s cubic-bezier(0, 0, 0.2, 1) infinite; }
+@keyframes ev-live-ping-kf {
+  75%, 100% { transform: scale(2); opacity: 0; }
+}
+
 /* --- 18. Reduced Motion real y Dual Mode simulado --- */
 @media (prefers-reduced-motion: reduce) {
   .ev-flow-in, .ev-flow-in[data-flow-variant="scale"] { animation-name: ev-fade-only; animation-duration: 120ms; animation-delay: 0ms; }
   .ev-slot-enter-up, .ev-slot-enter-down, .ev-slot-exit-up, .ev-slot-exit-down { animation-duration: 1ms; animation-delay: 0ms; }
-  .ev-field-box[data-error="true"], .ev-error-shake, .ev-checkbox-input[data-error="true"], .ev-ambient-blob-a, .ev-ambient-blob-b, .ev-shimmer::after, .ev-ripple-wave, .ev-spring-pop, .ev-skeleton-host[aria-busy="true"] .ev-skel-target { animation: none; }
+  .ev-field-box[data-error="true"], .ev-error-shake, .ev-checkbox-input[data-error="true"], .ev-ambient-blob-a, .ev-ambient-blob-b, .ev-shimmer::after, .ev-ripple-wave, .ev-spring-pop, .ev-live-ping, .ev-skeleton-host[aria-busy="true"] .ev-skel-target { animation: none; }
   .ev-spinner-ring { animation-duration: 3s; }
   progress.ev-progress { --ev-progress-indet-dur: 8s; }
   .ev-tilt-card::after { display: none; }
 }
 
-:root[data-reduced-motion="true"] :where(.ev-ambient-blob-a, .ev-ambient-blob-b, .ev-shimmer::after, .ev-skeleton-host[aria-busy="true"] .ev-skel-target),
-:root[data-motion="studio"] :where(.ev-ambient-blob-a, .ev-ambient-blob-b) {
+:root[data-reduced-motion="true"] :where(.ev-ambient-blob-a, .ev-ambient-blob-b, .ev-shimmer::after, .ev-live-ping, .ev-skeleton-host[aria-busy="true"] .ev-skel-target),
+:root[data-motion="studio"] :where(.ev-ambient-blob-a, .ev-ambient-blob-b, .ev-live-ping) {
   animation: none !important;
 }
 :root[data-reduced-motion="true"] .ev-flow-in,

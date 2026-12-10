@@ -4,36 +4,48 @@ import { EventDetailView } from "../../features/event-detail/EventDetailView";
 import {
   buildEventDetailJsonLd,
   resolveStorefrontEventDetail,
-  serializeJsonLdSafe,
 } from "../../features/event-detail/event-pricing";
+import { serializeJsonLdSafe } from "../../utils/jsonld-safe";
 
 const NotFoundEmptyState = lazy(() => import("../../components/NotFoundState"));
 
 const SITE_ORIGIN = "https://eventos.now";
 
-function formatSlugTitle(rawSlug: string): string {
-  const words = rawSlug
-    .trim()
-    .toLowerCase()
-    .split("-")
-    .filter(Boolean)
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1));
-  return words.length > 0 ? words.join(" ") : "Evento";
-}
-
 export const Route = createFileRoute("/e/$slug")({
   head: ({ params }) => {
     const slug = params.slug.trim().toLowerCase();
-    const label = formatSlugTitle(slug);
+    const detail = resolveStorefrontEventDetail(slug);
+    if (!detail) {
+      return {
+        meta: [
+          { title: "Evento no encontrado | eventos.now" },
+          { name: "description", content: "El evento que buscas no está disponible en eventos.now." },
+          { name: "robots", content: "noindex, nofollow" },
+        ],
+      };
+    }
+
+    const { event } = detail;
+    const canonical = `${SITE_ORIGIN}/e/${event.slug}`;
+    const ogImage = `${SITE_ORIGIN}/og/event/${event.slug}`;
+    const title = `${event.title} · Boletos MXN | eventos.now`;
+    const description = `${event.dateLabel} en ${event.venue.name}, ${event.city}. Boletos MXN con IVA 16% explícito y ahorro SPEI en eventos.now.`;
+
     return {
       meta: [
-        { title: `${label} · Boletos MXN | eventos.now` },
-        {
-          name: "description",
-          content: `Boletos MXN con IVA 16% explícito y ahorro SPEI para ${label} en eventos.now.`,
-        },
+        { title },
+        { name: "description", content: description },
+        { property: "og:type", content: "website" },
+        { property: "og:title", content: title },
+        { property: "og:description", content: description },
+        { property: "og:url", content: canonical },
+        { property: "og:image", content: ogImage },
+        { name: "twitter:card", content: "summary_large_image" },
+        { name: "twitter:title", content: title },
+        { name: "twitter:description", content: description },
+        { name: "twitter:image", content: ogImage },
       ],
-      links: [{ rel: "canonical", href: `${SITE_ORIGIN}/e/${slug}` }],
+      links: [{ rel: "canonical", href: canonical }],
     };
   },
   component: EventDetailRoute,

@@ -201,7 +201,29 @@ export function FilterPanel({
         style={{ positionAnchor: anchorName } as CSSProperties}
         className="ev-popover-menu max-h-[26rem] min-w-[17rem] overflow-y-auto overscroll-contain p-2.5"
       >
-        {!sheetOpen && presentation !== "sheet" ? renderGroups() : null}
+        {!sheetOpen && presentation !== "sheet" ? (
+          <>
+            {renderGroups()}
+            {onReset ? (
+              <div className="mt-2 border-t border-[var(--ev-outline-variant)] pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onReset();
+                    try {
+                      popRef.current?.hidePopover?.();
+                    } catch {
+                      // noop
+                    }
+                  }}
+                  className="ev-btn min-h-9 w-full justify-center rounded-full border-0 bg-transparent px-3 py-1.5 text-xs font-medium text-[var(--ev-secondary)] hover:bg-[var(--ev-subtle-bg)] hover:text-[var(--ev-on-bg)]"
+                >
+                  Limpiar filtros
+                </button>
+              </div>
+            ) : null}
+          </>
+        ) : null}
       </div>
 
       {/* Bottom Sheet táctil con snap points para móvil (sheet.bottom-snap, carga diferida) */}

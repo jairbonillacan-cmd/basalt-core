@@ -49,7 +49,7 @@
 
   /* Neutros y bordes */
   --ev-secondary: light-dark(#585e6d, #aeb6c7);
-  --ev-muted: light-dark(#676b76, #8d919c);
+  --ev-muted: light-dark(#575b66, #8d919c);
   --ev-outline: light-dark(#75777e, #7e8088);
   --ev-outline-variant: light-dark(oklch(0 0 0 / 0.09), oklch(1 0 0 / 0.11));
   --ev-outline-strong: light-dark(oklch(0 0 0 / 0.18), oklch(1 0 0 / 0.2));
@@ -58,6 +58,7 @@
   --ev-success: light-dark(#006d2c, #00c853);
   --ev-warning: light-dark(#92400e, #fbbf24);
   --ev-danger: light-dark(#ba1a1a, #ff7b72);
+  --ev-on-danger: light-dark(#ffffff, #240404);
 
   /* Tintes semánticos calibrados */
   --ev-accent-bg: color-mix(in oklab, var(--ev-accent) 14%, var(--ev-surface));
@@ -72,8 +73,8 @@
   --ev-danger-bd: light-dark(oklch(0.56 0.19 25 / 0.35), oklch(0.72 0.18 24 / 0.35));
   --ev-subtle-bg: light-dark(oklch(0 0 0 / 0.06), oklch(1 0 0 / 0.08));
   --ev-primary-hover: light-dark(#242429, #e5e4ea);
-  --ev-focus-shadow: light-dark(0 0 0 3px oklch(0 0 0 / 0.14), 0 0 0 3px oklch(1 0 0 / 0.18));
-  --ev-error-shadow: light-dark(0 0 0 3px oklch(0.55 0.2 25 / 0.22), 0 0 0 3px oklch(0.72 0.18 24 / 0.28));
+  --ev-focus-shadow: 0 0 0 3px light-dark(oklch(0 0 0 / 0.14), oklch(1 0 0 / 0.18));
+  --ev-error-shadow: 0 0 0 3px light-dark(oklch(0.55 0.2 25 / 0.22), oklch(0.72 0.18 24 / 0.28));
 
   /* Superficies translúcidas (frosted & inverted/translucent menu) */
   --ev-glass-bg: light-dark(oklch(1 0 0 / 0.76), oklch(0.14 0.004 260 / 0.76));
@@ -82,19 +83,16 @@
   --ev-inverted-fg: #f8f7fa;
   --ev-scrim: light-dark(oklch(0 0 0 / 0.28), oklch(0 0 0 / 0.64));
 
-  /* Sombras calibradas (sutiles en light, hairline + profundidad en dark) */
-  --ev-shadow-xs: light-dark(
-    0 0 0 0.5px oklch(0 0 0 / 0.06), 0 1px 2.5px oklch(0 0 0 / 0.08),
-    0 0 0 1px oklch(1 0 0 / 0.09), 0 2px 6px oklch(0 0 0 / 0.45)
-  );
-  --ev-shadow-md: light-dark(
-    0 0 0 0.5px oklch(0 0 0 / 0.07), 0 8px 28px -8px oklch(0 0 0 / 0.14),
-    0 0 0 1px oklch(1 0 0 / 0.11), 0 12px 36px -8px oklch(0 0 0 / 0.7)
-  );
-  --ev-shadow-lg: light-dark(
-    0 0 0 0.5px oklch(0 0 0 / 0.08), 0 20px 56px -16px oklch(0 0 0 / 0.22),
-    0 0 0 1px oklch(1 0 0 / 0.14), 0 24px 64px -16px oklch(0 0 0 / 0.85)
-  );
+  /* Sombras calibradas (light-dark() únicamente en argumentos <color> válidos CSS Color 5) */
+  --ev-shadow-xs:
+    0 0 0 1px light-dark(oklch(0 0 0 / 0.06), oklch(1 0 0 / 0.09)),
+    0 2px 5px light-dark(oklch(0 0 0 / 0.08), oklch(0 0 0 / 0.45));
+  --ev-shadow-md:
+    0 0 0 1px light-dark(oklch(0 0 0 / 0.07), oklch(1 0 0 / 0.11)),
+    0 10px 30px -8px light-dark(oklch(0 0 0 / 0.14), oklch(0 0 0 / 0.7));
+  --ev-shadow-lg:
+    0 0 0 1px light-dark(oklch(0 0 0 / 0.08), oklch(1 0 0 / 0.14)),
+    0 22px 58px -16px light-dark(oklch(0 0 0 / 0.22), oklch(0 0 0 / 0.85));
 
   /* Radios táctiles (escala rem — jamás .corner-cut a 45°) */
   --ev-radius-xs: 0.5rem;

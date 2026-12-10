@@ -1,9 +1,18 @@
 import { calculateOrderBreakdown, cents, formatMxnCents } from "@eventos/ticketing-domain";
 import { describe, expect, it } from "vitest";
+import { buildSeoDirectoryTabs } from "./data/catalog";
+import { renderOgCardResponse } from "./features/share-canvas/og-edge";
 import { buildHomeJsonLd, buildTaxonomyJsonLd } from "./routes/taxonomy/-jsonld";
 import { resolveTaxonomyPath } from "./routes/taxonomy/-resolver";
 import { buildSitemapResponse, collectNonEmptyTaxonomyPaths } from "./routes/taxonomy/-sitemaps";
-import { buildCookieStrippedInnerRequest, normalizePublicCacheUrl } from "./server/edge-cache";
+import {
+  EdgeTagCache,
+  authorizePurgeRequest,
+  buildCookieStrippedInnerRequest,
+  normalizePublicCacheUrl,
+  parsePurgeTagsPayload,
+} from "./server/edge-cache";
+import { serializeJsonLdSafe } from "./utils/jsonld-safe";
 
 describe("apps/web-storefront - /fees calculator domain parity", () => {
   it("produces exact VIP SPEI and General Card figures rendered by /fees", () => {
@@ -86,5 +95,124 @@ describe("apps/web-storefront - F1-001 SEO taxonomy, JSON-LD, sitemaps & edge ca
     expect(inner.headers.get("cookie")).toBeNull();
     expect(inner.headers.get("authorization")).toBeNull();
     expect(inner.headers.get("accept")).toBe("text/html");
+  });
+
+  it("hardens cache purge auth, query allowlist, HEAD empty body, non-200 no-store, JSON-LD XSS escaping, and /o/ directory links", async () => {
+    // 1. JSON-LD XSS escaping prevents </script> breakout
+    const serialized = serializeJsonLdSafe({
+      name: 'Show </script><script>alert("xss")</script> & \u2028\u2029',
+    });
+    expect(serialized).not.toContain("</script>");
+    expect(serialized).not.toContain("<");
+    expect(serialized).not.toContain(">");
+    expect(serialized).toContain("\\u003c/script\\u003e");
+
+    // 2. Purge auth fail-closed
+    const prodPurge = new Request("https://eventos.now/_internal/cache/purge", { method: "POST" });
+    expect(authorizePurgeRequest(prodPurge, { ENVIRONMENT: "production" })).toEqual({
+      ok: false,
+      status: 403,
+      error: "PURGE_SECRET_NOT_CONFIGURED",
+    });
+    expect(
+      authorizePurgeRequest(prodPurge, { ENVIRONMENT: "production", CACHE_PURGE_SECRET: "s3cr3t" }),
+    ).toEqual({
+      ok: false,
+      status: 401,
+      error: "PURGE_AUTH_REQUIRED",
+    });
+    expect(
+      authorizePurgeRequest(
+        new Request("https://eventos.now/_internal/cache/purge", {
+          method: "POST",
+          headers: { Authorization: "Bearer wrong" },
+        }),
+        { ENVIRONMENT: "production", CACHE_PURGE_SECRET: "s3cr3t" },
+      ),
+    ).toEqual({
+      ok: false,
+      status: 403,
+      error: "PURGE_AUTH_INVALID",
+    });
+    expect(
+      authorizePurgeRequest(
+        new Request("https://eventos.now/_internal/cache/purge", {
+          method: "POST",
+          headers: { Authorization: "Bearer s3cr3t" },
+        }),
+        { ENVIRONMENT: "production", CACHE_PURGE_SECRET: "s3cr3t" },
+      ),
+    ).toEqual({ ok: true });
+    expect(
+      authorizePurgeRequest(
+        new Request("http://localhost:3000/_internal/cache/purge", { method: "POST" }),
+        {},
+      ),
+    ).toEqual({ ok: true });
+    expect(
+      authorizePurgeRequest(
+        new Request("http://localhost:3000/_internal/cache/purge", { method: "POST" }),
+        { ENVIRONMENT: "preview" },
+      ),
+    ).toEqual({
+      ok: false,
+      status: 403,
+      error: "PURGE_SECRET_NOT_CONFIGURED",
+    });
+    expect(
+      authorizePurgeRequest(
+        new Request("http://localhost:3000/_internal/cache/purge", { method: "POST" }),
+        { ENVIRONMENT: "canary" },
+      ),
+    ).toEqual({
+      ok: false,
+      status: 403,
+      error: "PURGE_SECRET_NOT_CONFIGURED",
+    });
+
+    // 3. Query allowlist strips arbitrary cache-busting params and og:* tags are purgeable
+    expect(
+      normalizePublicCacheUrl("https://eventos.now/cdmx?rnd=12345&foo=bar&utm_source=ig&page=2"),
+    ).toBe("https://eventos.now/cdmx?page=2");
+    expect(parsePurgeTagsPayload({ tags: ["og:event:solaris-sessions-vinicola-el-marques", "og:org:solaris-mx"] })).toEqual([
+      "og:event:solaris-sessions-vinicola-el-marques",
+      "og:org:solaris-mx",
+    ]);
+
+    // 4. EdgeTagCache: HEAD returns empty body, non-200 gets Cache-Control: no-store, HTML security headers applied
+    const cache = new EdgeTagCache("test-hardening");
+    const headResult = await cache.matchOrFill({
+      request: new Request("https://eventos.now/", { method: "HEAD" }),
+      cacheControl: "public, s-maxage=300",
+      cacheTags: ["feed"],
+      renderInner: async () => new Response("<html><body>ok</body></html>", { status: 200 }),
+    });
+    expect(headResult.response.status).toBe(200);
+    expect(await headResult.response.text()).toBe("");
+    expect(headResult.response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(headResult.response.headers.get("Referrer-Policy")).toBe("strict-origin-when-cross-origin");
+    expect(headResult.response.headers.get("X-Frame-Options")).toBe("DENY");
+
+    const errorResult = await cache.matchOrFill({
+      request: new Request("https://eventos.now/", { method: "GET" }),
+      cacheControl: "public, s-maxage=300",
+      cacheTags: ["feed"],
+      renderInner: async () => new Response("boom", { status: 500 }),
+    });
+    expect(errorResult.response.status).toBe(500);
+    expect(errorResult.response.headers.get("Cache-Control")).toBe("no-store");
+    expect(errorResult.response.headers.get("Cache-Tag")).toBeNull();
+
+    // 5. OG HEAD returns empty body
+    const ogHead = renderOgCardResponse("/og/event/solaris-sessions-vinicola-el-marques", "HEAD");
+    expect(ogHead?.status).toBe(200);
+    expect(await ogHead?.text()).toBe("");
+
+    // 6. Organizers SEO directory tab links directly to real /o/{slug} profiles
+    const orgTab = buildSeoDirectoryTabs().find((t) => t.id === "organizadores");
+    expect(orgTab?.entries.length).toBeGreaterThanOrEqual(6);
+    for (const entry of orgTab?.entries ?? []) {
+      expect(entry.href).toMatch(/^\/o\/[a-z0-9-]+$/);
+    }
   });
 });

@@ -1,6 +1,6 @@
 import { type ReactNode } from "react";
 import { cn } from "../utils/cn";
-import { BRAND_MARK_PATH_D } from "./BrandLogo";
+import { BRAND_MARK_PATH_D } from "./BrandMark";
 
 export type EmptyStateIllustration = "no-tickets" | "no-results" | "404" | "offline-retry";
 

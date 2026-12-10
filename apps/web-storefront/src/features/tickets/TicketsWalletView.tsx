@@ -89,28 +89,26 @@ function TicketQrSvg({ payload, label, sizePx, className }: TicketQrSvgProps) {
 
 export interface TicketsWalletViewProps {
   readonly initialTickets?: readonly WalletTicketPass[] | undefined;
+  readonly forceEmpty?: boolean | undefined;
 }
 
 export default function TicketsWalletView({
   initialTickets = DEMO_WALLET_TICKETS,
+  forceEmpty = false,
 }: TicketsWalletViewProps) {
   const [scope, setScope] = useState<WalletTabScope>("upcoming");
   const [gateBrightness, setGateBrightness] = useState(false);
-  const [forceEmpty, setForceEmpty] = useState(false);
   const [focusedTicketId, setFocusedTicketId] = useState<string | null>(null);
   const [shareTicket, setShareTicket] = useState<ShareTicketInput | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
   const shareTriggerRef = useRef<HTMLButtonElement | null>(null);
 
-  // Permite probar el estado vacío accesible vía `/tickets?empty=1` sin desajuste de hidratación SSR
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("empty") === "1") {
-      setForceEmpty(true);
+    if (forceEmpty) {
+      setGateBrightness(false);
     }
-  }, []);
+  }, [forceEmpty]);
 
   const releaseWakeLock = useCallback(() => {
     const sentinel = wakeLockRef.current;
@@ -169,7 +167,10 @@ export default function TicketsWalletView({
     return visibleTickets[0] ?? null;
   }, [activeTickets, focusedTicketId, visibleTickets]);
 
+  const hasTickets = activeTickets.length > 0;
+
   const handleToggleGateBrightness = () => {
+    if (!hasTickets) return;
     setGateBrightness((prev) => {
       const next = !prev;
       setAnnouncement(
@@ -256,16 +257,17 @@ export default function TicketsWalletView({
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           <Button
-            variant={gateBrightness ? "primary" : "surface"}
+            variant={gateBrightness && hasTickets ? "primary" : "surface"}
             size="md"
             shape="pill"
-            active={gateBrightness}
-            aria-pressed={gateBrightness}
+            active={gateBrightness && hasTickets}
+            disabled={!hasTickets}
+            aria-pressed={gateBrightness && hasTickets}
             data-testid="gate-brightness-toggle"
             leftIcon={<Sun className="size-4" aria-hidden="true" />}
             onClick={handleToggleGateBrightness}
           >
-            {gateBrightness ? "Brillo de puerta activo" : "Modo brillo de puerta"}
+            {gateBrightness && hasTickets ? "Brillo de puerta activo" : "Modo brillo de puerta"}
           </Button>
         </div>
       </header>

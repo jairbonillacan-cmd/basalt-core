@@ -1,7 +1,7 @@
-import { useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { Maximize2 } from "lucide-react";
 import { cn } from "../utils/cn";
-import { BrandLogo } from "./BrandLogo";
+import { BrandCoreLogo } from "./BrandMark";
 import { AmbientBackground } from "./FlowIn";
 
 export interface HeroFlyerProps {
@@ -29,6 +29,9 @@ export function HeroFlyer({
   className,
 }: HeroFlyerProps) {
   const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
   const hasImg = Boolean(src) && !failed;
 
   const body = (
@@ -75,7 +78,7 @@ export function HeroFlyer({
         <div className="relative size-full">
           <AmbientBackground intensity={0.22} />
           <div className="absolute inset-0 flex items-center justify-center">
-            <BrandLogo variant="mark" size="lg" decorative className="opacity-70" />
+            <BrandCoreLogo variant="mark" size="lg" decorative className="opacity-70" />
           </div>
         </div>
       )}

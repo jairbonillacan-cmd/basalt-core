@@ -7,7 +7,7 @@ import {
   type PaymentMethod,
 } from "@eventos/ticketing-domain/money";
 import { Button, Chip, ChoiceGroup, Dialog, FeeBreakdown, TrustTierBadge } from "@eventos/ui";
-import { Calendar, Check, MapPin } from "lucide-react";
+import { ArrowRight, Calendar, MapPin } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { StorefrontEvent } from "../data/catalog";
 
@@ -37,26 +37,31 @@ export default function EventQuickPreview({ event, originEl, onClose }: EventQui
   const [tierId, setTierId] = useState<string>("");
   const [quantity, setQuantity] = useState<number>(1);
   const [method, setMethod] = useState<PreviewMethod>("spei");
-  const [holdRequested, setHoldRequested] = useState(false);
 
   useEffect(() => {
     if (!event) return;
     setTierId(event.tiers[0]?.id ?? "");
     setQuantity(1);
     setMethod("spei");
-    setHoldRequested(false);
   }, [event]);
 
   const activeTier = event?.tiers.find((t) => t.id === tierId) ?? event?.tiers[0];
   const isPast = event?.window === "pasado";
 
+  const promo2x1DiscountCents = useMemo(() => {
+    if (!activeTier?.promo2x1 || quantity < 2) return cents(0);
+    const freeUnits = Math.floor(quantity / 2);
+    return cents(activeTier.priceCents * freeUnits);
+  }, [activeTier, quantity]);
+
   const breakdown = useMemo(() => {
     if (!activeTier || isPast) return null;
     return calculateOrderBreakdown({
       items: [{ kind: activeTier.kind, unitPriceCents: cents(activeTier.priceCents), quantity }],
+      discountCents: promo2x1DiscountCents,
       method,
     });
-  }, [activeTier, isPast, method, quantity]);
+  }, [activeTier, isPast, method, promo2x1DiscountCents, quantity]);
 
   const totalVat = breakdown
     ? addCents(breakdown.platformVatCents, breakdown.gatewayVatCents)
@@ -88,17 +93,15 @@ export default function EventQuickPreview({ event, originEl, onClose }: EventQui
               <Button variant="ghost" shape="pill" size="sm" onClick={onClose}>
                 Cerrar
               </Button>
-              {!isPast ? (
-                <Button
-                  variant="primary"
-                  shape="pill"
-                  size="sm"
-                  onClick={() => setHoldRequested(true)}
-                  leftIcon={holdRequested ? <Check className="size-3.5" aria-hidden="true" /> : undefined}
-                >
-                  {holdRequested ? "Reserva lista en Fase 1" : "Apartar boletos"}
-                </Button>
-              ) : null}
+              <Link
+                to="/e/$slug"
+                params={{ slug: event.slug }}
+                onClick={onClose}
+                className="ev-btn inline-flex min-h-9 items-center gap-1.5 rounded-full bg-[var(--ev-primary)] px-4 py-1.5 text-xs font-semibold text-[var(--ev-on-primary)] no-underline hover:bg-[var(--ev-primary-hover)]"
+              >
+                <span>{isPast ? "Ver detalle del show" : "Apartar boletos"}</span>
+                <ArrowRight className="size-3.5" aria-hidden="true" />
+              </Link>
             </div>
           </div>
         ) : undefined
@@ -138,7 +141,14 @@ export default function EventQuickPreview({ event, originEl, onClose }: EventQui
               </span>
             </div>
             <div className="flex items-center gap-2">
-              <span className="font-medium text-[var(--ev-on-bg)]">{event.organizer.name}</span>
+              <Link
+                to="/o/$slug"
+                params={{ slug: event.organizer.slug }}
+                onClick={onClose}
+                className="font-medium text-[var(--ev-on-bg)] underline-offset-2 hover:underline"
+              >
+                {event.organizer.name}
+              </Link>
               <TrustTierBadge tier={event.organizer.trustTier} variant="pill" />
             </div>
           </div>
@@ -159,7 +169,6 @@ export default function EventQuickPreview({ event, originEl, onClose }: EventQui
                         aria-pressed={selected}
                         onClick={() => {
                           setTierId(tier.id);
-                          setHoldRequested(false);
                         }}
                         className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-[var(--ev-radius-md)] border px-3.5 py-2.5 text-left transition-colors ${
                           selected
@@ -190,7 +199,6 @@ export default function EventQuickPreview({ event, originEl, onClose }: EventQui
                   value={method}
                   onChange={(next) => {
                     setMethod(next);
-                    setHoldRequested(false);
                   }}
                   options={[
                     { value: "spei", label: "SPEI", badge: "$7 fijo" },
@@ -239,6 +247,16 @@ export default function EventQuickPreview({ event, originEl, onClose }: EventQui
                       label: `${quantity}× ${activeTier.name}`,
                       amount: formatMxnCents(breakdown.ticketSubtotalCents),
                     },
+                    ...(promo2x1DiscountCents > 0n
+                      ? [
+                          {
+                            id: "promo2x1",
+                            label: "Promoción 2×1 automático",
+                            amount: `-${formatMxnCents(promo2x1DiscountCents)}`,
+                            tone: "discount" as const,
+                          },
+                        ]
+                      : []),
                     {
                       id: "service",
                       label: "Servicio + procesamiento",

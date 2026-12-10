@@ -102,7 +102,9 @@ type StudioAuditAction =
   | "tier.updated"
   | "courtesy.issued"
   | "courtesy.csv_batch_issued"
-  | "rp.created";
+  | "rp.created"
+  | "order.refunded_and_revoked"
+  | "report.export_generated";
 
 interface StudioOrganizationProfile {
   readonly id: string;
@@ -185,6 +187,8 @@ export interface StudioOrderItem {
   readonly rpCode: string | null;
   readonly rpCommissionCents: number;
   readonly createdAt: string;
+  readonly revocationRef?: string | undefined;
+  readonly refundedAtIso?: string | undefined;
 }
 
 export interface StudioAuditLogItem {
@@ -193,7 +197,7 @@ export interface StudioAuditLogItem {
   readonly actorUserId: string;
   readonly actorLabel: string;
   readonly action: StudioAuditAction;
-  readonly entityType: "event" | "tier" | "courtesy" | "rp";
+  readonly entityType: "event" | "tier" | "courtesy" | "rp" | "order" | "export";
   readonly entityId: string;
   readonly eventId: string;
   readonly summary: string;
@@ -339,7 +343,7 @@ export function createInitialStudioWorkspace(): StudioWorkspaceState {
         cityLabel: "Querétaro",
         category: "musica",
         venueName: "Vinícola El Marqués, Querétaro",
-        startsAt: "2026-12-19T18:00:00-06:00",
+        startsAt: "2026-12-19T16:00:00-06:00",
         timezone: "America/Mexico_City",
         status: "published",
         description:
@@ -348,21 +352,21 @@ export function createInitialStudioWorkspace(): StudioWorkspaceState {
         tiers: [
           {
             id: tierSolarisGen,
-            name: "Fase 1 · Acceso General",
+            name: "Acceso General · Fase 2",
             kind: "general",
             priceCents: 95_000,
             capacity: 400,
             soldCount: 286,
             courtesiesCount: 14,
             autoAdvance: true,
-            twoForOne: false,
+            twoForOne: true,
             status: "active",
           },
           {
             id: tierSolarisVip,
-            name: "Mesa VIP · 6 Personas",
+            name: "Mesa Viñedo · 6 Personas",
             kind: "table",
-            priceCents: 900_000,
+            priceCents: 1_000_000,
             capacity: 24,
             soldCount: 18,
             courtesiesCount: 2,
@@ -375,12 +379,12 @@ export function createInitialStudioWorkspace(): StudioWorkspaceState {
       {
         id: eventTokioId,
         orgId,
-        title: "Noche Analógica · Club Tokio Roma",
-        slug: "noche-analogica-club-tokio-roma",
+        title: "Solaris Afterhours · Roma Norte",
+        slug: "solaris-afterhours-roma",
         city: "cdmx",
         cityLabel: "CDMX",
         category: "musica",
-        venueName: "Club Tokio, Roma Norte CDMX",
+        venueName: "Terraza Álvaro Obregón, Roma Norte CDMX",
         startsAt: "2026-12-26T22:00:00-06:00",
         timezone: "America/Mexico_City",
         status: "published",
@@ -448,7 +452,7 @@ export function createInitialStudioWorkspace(): StudioWorkspaceState {
         id: "019b04a2-8c1e-7a21-b410-9f4a20265001",
         eventId: eventSolarisId,
         tierId: tierSolarisGen,
-        tierName: "Fase 1 · Acceso General",
+        tierName: "Acceso General · Fase 2",
         recipientName: "Sofía Velasco (Prensa)",
         recipientEmailMasked: "s***@revistasonora.mx",
         quantity: 2,
@@ -474,8 +478,8 @@ export function createInitialStudioWorkspace(): StudioWorkspaceState {
       {
         id: "019b04a2-8c1e-7a21-b410-9f4a20268001",
         eventId: eventTokioId,
-        code: "diego-cdmx",
-        displayName: "Diego Morales · RP CDMX",
+        code: "camila-solaris",
+        displayName: "Camila Ortega · RP CDMX",
         commissionBps: 800,
         courtesyQuota: 10,
         clicks: 42,
@@ -511,8 +515,8 @@ export function createInitialStudioWorkspace(): StudioWorkspaceState {
         status: "paid",
         method: "apple_pay",
         ticketsCount: 1,
-        grossCents: 900_000,
-        organizerNetCents: 900_000,
+        grossCents: 1_000_000,
+        organizerNetCents: 1_000_000,
         rpCode: null,
         rpCommissionCents: 0,
         createdAt: "2026-12-09T22:05:00.000Z",
@@ -521,7 +525,7 @@ export function createInitialStudioWorkspace(): StudioWorkspaceState {
         id: "019b04a2-8c1e-7a21-b410-9f4a20267003",
         orderCode: "EV-2026-9024",
         eventId: eventTokioId,
-        eventTitle: "Noche Analógica · Club Tokio Roma",
+        eventTitle: "Solaris Afterhours · Roma Norte",
         buyerDisplayName: "Renata Castellanos",
         buyerEmailMasked: "r***@musica.mx",
         status: "paid",
@@ -529,7 +533,7 @@ export function createInitialStudioWorkspace(): StudioWorkspaceState {
         ticketsCount: 3,
         grossCents: 105_000,
         organizerNetCents: 105_000,
-        rpCode: "diego-cdmx",
+        rpCode: "camila-solaris",
         rpCommissionCents: 8_400,
         createdAt: "2026-12-10T01:30:00.000Z",
       },
@@ -1178,6 +1182,110 @@ export function createRpLinkInState(
   };
 }
 
+export function refundStudioOrderInState(
+  state: StudioWorkspaceState,
+  input: {
+    readonly orderId: string;
+    readonly revocationRef: string;
+  },
+  nowIso = new Date().toISOString(),
+):
+  | {
+      readonly ok: true;
+      readonly state: StudioWorkspaceState;
+      readonly order: StudioOrderItem;
+      readonly auditLog: StudioAuditLogItem;
+    }
+  | { readonly ok: false; readonly error: string } {
+  const existing = state.orders.find((o) => o.id === input.orderId);
+  if (!existing) {
+    return { ok: false, error: "Orden no encontrada en la organización." };
+  }
+  if (existing.status !== "paid") {
+    return { ok: false, error: "La orden ya fue reembolsada o no está pagada." };
+  }
+
+  const updatedOrder: StudioOrderItem = {
+    ...existing,
+    status: "refunded",
+    rpCommissionCents: 0,
+    revocationRef: input.revocationRef,
+    refundedAtIso: nowIso,
+  };
+
+  const auditLog: StudioAuditLogItem = {
+    id: nextStudioId("al-ref"),
+    orgId: state.organization.id,
+    actorUserId: state.organization.actorUserId,
+    actorLabel: state.organization.actorLabel,
+    action: "order.refunded_and_revoked",
+    entityType: "order",
+    entityId: existing.id,
+    eventId: existing.eventId,
+    summary: `Reembolsó orden ${existing.orderCode} (${formatMxnCents(existing.grossCents)}) y revocó ${formatIntegerCount(existing.ticketsCount)} código(s) QR al instante (${input.revocationRef})`,
+    before: { status: "paid", qrRevoked: false },
+    after: {
+      status: "refunded",
+      qrRevoked: true,
+      revokedNoncesCount: existing.ticketsCount,
+      refundedCents: existing.grossCents,
+    },
+    occurredAt: nowIso,
+  };
+
+  return {
+    ok: true,
+    order: updatedOrder,
+    auditLog,
+    state: {
+      ...state,
+      orders: state.orders.map((o) => (o.id === existing.id ? updatedOrder : o)),
+      auditLogs: [auditLog, ...state.auditLogs],
+    },
+  };
+}
+
+export function recordStudioExportInState(
+  state: StudioWorkspaceState,
+  input: {
+    readonly eventId: string;
+    readonly jobId: string;
+    readonly rowCount: number;
+    readonly byteLength: number;
+    readonly sha256Hex: string;
+    readonly engine: "export_container_do" | "worker_stream";
+  },
+  nowIso = new Date().toISOString(),
+): { readonly state: StudioWorkspaceState; readonly auditLog: StudioAuditLogItem } {
+  const auditLog: StudioAuditLogItem = {
+    id: nextStudioId("al-exp"),
+    orgId: state.organization.id,
+    actorUserId: state.organization.actorUserId,
+    actorLabel: state.organization.actorLabel,
+    action: "report.export_generated",
+    entityType: "export",
+    entityId: input.jobId,
+    eventId: input.eventId,
+    summary: `Generó exportación CSV masiva (${formatIntegerCount(input.rowCount)} filas · SHA-256 ${input.sha256Hex.slice(0, 12)}…) vía ExportContainerDO`,
+    before: null,
+    after: {
+      rowCount: input.rowCount,
+      byteLength: input.byteLength,
+      sha256Prefix: input.sha256Hex.slice(0, 16),
+      engine: input.engine,
+    },
+    occurredAt: nowIso,
+  };
+
+  return {
+    auditLog,
+    state: {
+      ...state,
+      auditLogs: [auditLog, ...state.auditLogs],
+    },
+  };
+}
+
 function readPersistedWorkspace(): StudioWorkspaceState | null {
   if (typeof window === "undefined") return null;
   try {
@@ -1276,6 +1384,31 @@ export function useStudioWorkspace() {
     [commit, workspace],
   );
 
+  const refundOrder = useCallback(
+    (input: { readonly orderId: string; readonly revocationRef: string }) => {
+      const res = refundStudioOrderInState(workspace, input);
+      if (res.ok) commit(res.state);
+      return res;
+    },
+    [commit, workspace],
+  );
+
+  const recordExport = useCallback(
+    (input: {
+      readonly eventId: string;
+      readonly jobId: string;
+      readonly rowCount: number;
+      readonly byteLength: number;
+      readonly sha256Hex: string;
+      readonly engine: "export_container_do" | "worker_stream";
+    }) => {
+      const res = recordStudioExportInState(workspace, input);
+      commit(res.state);
+      return res.auditLog;
+    },
+    [commit, workspace],
+  );
+
   const kpis = useMemo(() => computeDashboardKpis(workspace), [workspace]);
 
   return {
@@ -1286,5 +1419,7 @@ export function useStudioWorkspace() {
     issueSingleCourtesy,
     issueCsvCourtesies,
     createRpLink,
+    refundOrder,
+    recordExport,
   };
 }

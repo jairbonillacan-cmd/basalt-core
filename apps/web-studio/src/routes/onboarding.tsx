@@ -355,6 +355,19 @@ function StudioOnboardingPage() {
       const safeAuthorizeUrl = isTrustedGatewayAuthorizeUrl(authUrlRaw, provider)
         ? authUrlRaw
         : undefined;
+      const providerLabel =
+        provider === "stripe_connect" ? "Stripe Connect Express" : "Mercado Pago OAuth";
+
+      if (!safeAuthorizeUrl) {
+        setBanner({
+          tone: "danger",
+          title: `Enlace OAuth no confiable para ${providerLabel}`,
+          description:
+            "El servidor devolvió una URL de autorización inválida o fuera de los dominios oficiales permitidos.",
+        });
+        setLiveAnnouncement(`Se bloqueó un enlace de autorización inválido para ${providerLabel}.`);
+        return;
+      }
 
       setGateways((prev) => ({
         ...prev,
@@ -364,8 +377,6 @@ function StudioOnboardingPage() {
         },
       }));
 
-      const providerLabel =
-        provider === "stripe_connect" ? "Stripe Connect Express" : "Mercado Pago OAuth";
       setBanner({
         tone: "success",
         title: `Handshake seguro listo para ${providerLabel}`,
@@ -804,7 +815,12 @@ function StudioOnboardingPage() {
           </div>
 
           {/* Tabla comparativa semántica accesible con scroll seguro */}
-          <div className="overflow-x-auto rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)]">
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="Comparativa detallada de Trust Tiers 1 a 3"
+            className="overflow-x-auto rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)]"
+          >
             <table className="w-full min-w-[36rem] border-collapse text-left text-sm">
               <caption className="sr-only">
                 Comparativa detallada de límites, tiempos y requisitos entre Trust Tier 1, Tier 2 y

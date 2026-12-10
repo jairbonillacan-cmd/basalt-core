@@ -1,6 +1,6 @@
 /**
  * Panel interactivo diferido (chunk lazy de `/e/$slug`):
- * Carrito mixto, código promocional, toggle SPEI vs Tarjeta, Turnstile fail-closed (`create_hold`),
+ * Carrito mixto, código promocional, toggle SPEI vs Tarjeta, Turnstile fail-closed (`hold_create`),
  * hold atómico de 10 minutos con `Countdown` y `StickyActionBar` móvil.
  */
 
@@ -22,6 +22,7 @@ import {
 } from "@eventos/ui";
 import { ShieldCheck, Ticket } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { loadTurnstileScript } from "../../utils/turnstile-loader";
 import type {
   CartPricingSummary,
   StorefrontEventDetail,
@@ -187,7 +188,20 @@ export default function EventPurchasePanel({
     setHoldFeedback(null);
   }, [cartRevision, event.slug]);
 
-  // Montar widget Turnstile (`action="create_hold"`) en cuanto el contenedor existe (`hasSelection`)
+  // Limpiar código promocional al cambiar de evento
+  useEffect(() => {
+    setPromoInput(appliedPromoCode ?? "");
+    setPromoSubmitError(undefined);
+  }, [event.slug, appliedPromoCode]);
+
+  // Mover foco al panel de hold una vez React ha montado el nodo en el DOM
+  useEffect(() => {
+    if (activeHold) {
+      holdPanelRef.current?.focus();
+    }
+  }, [activeHold]);
+
+  // Montar widget Turnstile (`action="hold_create"`, alineado a api-contracts.md) cargando api.js bajo demanda
   useEffect(() => {
     if (isPast || !hasSelection) {
       setTurnstileToken("");
@@ -195,23 +209,41 @@ export default function EventPurchasePanel({
     }
     const sitekey = resolveTurnstileSiteKey();
     const container = turnstileContainerRef.current;
-    const api = readWindowTurnstile();
-    if (!sitekey || !container || !api?.render) return;
+    if (!sitekey || !container) return;
 
-    const widgetId = api.render(container, {
-      sitekey,
-      action: "create_hold",
-      theme: "auto",
-      callback: (token) => setTurnstileToken(token),
-      "expired-callback": () => setTurnstileToken(""),
-      "error-callback": () => setTurnstileToken(""),
-    });
-    turnstileWidgetIdRef.current = widgetId;
+    let cancelled = false;
+    let mountedWidgetId: string | undefined;
+
+    const mount = (api: TurnstileGlobalApi | null) => {
+      if (cancelled || !api?.render) return;
+      const widgetId = api.render(container, {
+        sitekey,
+        action: "hold_create",
+        theme: "auto",
+        callback: (token) => setTurnstileToken(token),
+        "expired-callback": () => setTurnstileToken(""),
+        "error-callback": () => setTurnstileToken(""),
+      });
+      mountedWidgetId = widgetId;
+      turnstileWidgetIdRef.current = widgetId;
+    };
+
+    const existingApi = readWindowTurnstile();
+    if (existingApi?.render) {
+      mount(existingApi);
+    } else {
+      void loadTurnstileScript().then(() => {
+        mount(readWindowTurnstile());
+      });
+    }
 
     return () => {
-      readWindowTurnstile()?.remove?.(widgetId);
-      if (turnstileWidgetIdRef.current === widgetId) {
-        turnstileWidgetIdRef.current = undefined;
+      cancelled = true;
+      if (mountedWidgetId !== undefined) {
+        readWindowTurnstile()?.remove?.(mountedWidgetId);
+        if (turnstileWidgetIdRef.current === mountedWidgetId) {
+          turnstileWidgetIdRef.current = undefined;
+        }
       }
       setTurnstileToken("");
     };
@@ -360,7 +392,6 @@ export default function EventPurchasePanel({
           "Tu inventario está bloqueado de forma atómica. Completa el pago antes de que llegue a 00:00.",
       });
       onAnnounce(`Reserva ${parsed.orderCode} creada. Tienes 10 minutos para completar tu compra.`);
-      holdPanelRef.current?.focus();
     } catch {
       resetTurnstileWidget();
       setHoldSubmitState("idle");
@@ -605,21 +636,23 @@ export default function EventPurchasePanel({
               />
             </div>
 
-            {pricing.potentialSpeiSavingsCents > 0n ? (
+            {pricing.potentialSpeiSavingsCents > 0n || pricing.promo2x1DiscountCents > 0n ? (
               <div className="flex flex-wrap items-center justify-between gap-2">
-                {method === "spei" ? (
-                  <Chip tone="success">
-                    Ahorro SPEI: {formatMxnCents(pricing.potentialSpeiSavingsCents)}
-                  </Chip>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => onMethodChange("spei")}
-                    className="ev-btn min-h-11 rounded-full border border-[var(--ev-success-bd)] bg-[var(--ev-success-bg)] px-3.5 py-1.5 text-xs font-semibold text-[var(--ev-success)]"
-                  >
-                    Cambia a SPEI y ahorra {formatMxnCents(pricing.potentialSpeiSavingsCents)}
-                  </button>
-                )}
+                {pricing.potentialSpeiSavingsCents > 0n ? (
+                  method === "spei" ? (
+                    <Chip tone="success">
+                      Ahorro SPEI: {formatMxnCents(pricing.potentialSpeiSavingsCents)}
+                    </Chip>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onMethodChange("spei")}
+                      className="ev-btn min-h-11 rounded-full border border-[var(--ev-success-bd)] bg-[var(--ev-success-bg)] px-3.5 py-1.5 text-xs font-semibold text-[var(--ev-success)]"
+                    >
+                      Cambia a SPEI y ahorra {formatMxnCents(pricing.potentialSpeiSavingsCents)}
+                    </button>
+                  )
+                ) : null}
                 {pricing.promo2x1DiscountCents > 0n ? (
                   <Chip tone="success">
                     2x1 activo: -{formatMxnCents(pricing.promo2x1DiscountCents)}
@@ -637,8 +670,8 @@ export default function EventPurchasePanel({
 
             <div
               ref={turnstileContainerRef}
-              id="turnstile-create-hold"
-              data-turnstile-action="create_hold"
+              id="turnstile-hold-create"
+              data-turnstile-action="hold_create"
               className="min-h-0"
             />
 

@@ -40,7 +40,16 @@ export const Route = createFileRoute("/fees")({
         content:
           "Simula al centavo cuánto paga tu público y cuánto recibes al instante en MXN. IVA 16% explícito, cero cargos ocultos y ahorro SPEI.",
       },
+      { property: "og:type", content: "website" },
+      { property: "og:title", content: "Tarifas transparentes y ahorro SPEI | eventos.now" },
+      {
+        property: "og:description",
+        content:
+          "Simula al centavo cuánto paga tu público y cuánto recibes al instante en MXN. IVA 16% explícito, cero cargos ocultos y ahorro SPEI.",
+      },
+      { property: "og:url", content: "https://eventos.now/fees" },
     ],
+    links: [{ rel: "canonical", href: "https://eventos.now/fees" }],
   }),
   component: FeesCalculatorPage,
 });
@@ -230,55 +239,74 @@ function FeesCalculatorPage() {
               ) : null}
             </div>
 
-            {computation.ok ? (
-              <FeeBreakdown
-                items={[
-                  {
-                    id: "nominal",
-                    label: `${quantity}× ${kind === "table" ? "Mesa VIP" : "Boleto General"}`,
-                    amount: formatMxnCents(computation.breakdown.ticketSubtotalCents),
-                  },
-                  {
-                    id: "platform-fee",
-                    label:
-                      kind === "table"
-                        ? "Servicio eventos.now (3% + $5/u)"
-                        : "Servicio eventos.now (5% + $5/u)",
-                    amount: formatMxnCents(computation.breakdown.platformFeeCents),
-                    tooltip:
-                      "Comisión tecnológica facturable (CFDI 4.0) que cubre infraestructura edge, antifraude y QR Ed25519.",
-                  },
-                  {
-                    id: "gateway-fee",
-                    label:
-                      method === "spei"
-                        ? "Procesamiento SPEI (tarifa fija)"
-                        : method === "card"
-                          ? "Procesamiento Stripe (3.6% + $3)"
-                          : method === "mp_wallet"
-                            ? "Procesamiento Mercado Pago"
-                            : "Procesamiento OXXO",
-                    amount: formatMxnCents(computation.breakdown.gatewayFeeCents),
-                    tone: method === "spei" ? "discount" : "default",
-                  },
-                  {
-                    id: "vat",
-                    label: "IVA 16% (sobre comisiones)",
-                    amount: formatMxnCents(
-                      addCents(
-                        computation.breakdown.platformVatCents,
-                        computation.breakdown.gatewayVatCents,
-                      ),
-                    ),
-                    tone: "muted",
-                    tooltip: "Calculado al 16% únicamente sobre las comisiones de servicio y procesamiento.",
-                  },
-                ]}
-                totalLabel="Total que paga el asistente"
-                totalAmount={formatMxnCents(computation.breakdown.buyerTotalCents)}
-                footnote={`Comisión tecnológica facturable (application_fee): ${formatMxnCents(computation.breakdown.applicationFeeCents)}.`}
-              />
-            ) : (
+            {computation.ok ? (() => {
+              const b = computation.breakdown;
+              const totalVatCents = addCents(b.platformVatCents, b.gatewayVatCents);
+              const totalFeesWithVatCents = addCents(
+                addCents(b.platformFeeCents, b.gatewayFeeCents),
+                totalVatCents,
+              );
+              const buyerFeesPaidCents = b.buyerTotalCents - b.ticketSubtotalCents;
+              const organizerAbsorbedCents = totalFeesWithVatCents - buyerFeesPaidCents;
+
+              return (
+                <FeeBreakdown
+                  items={[
+                    {
+                      id: "nominal",
+                      label: `${quantity}× ${kind === "table" ? "Mesa VIP" : "Boleto General"}`,
+                      amount: formatMxnCents(b.ticketSubtotalCents),
+                    },
+                    {
+                      id: "platform-fee",
+                      label:
+                        kind === "table"
+                          ? "Servicio eventos.now (3% + $5/u)"
+                          : "Servicio eventos.now (5% + $5/u)",
+                      amount: formatMxnCents(b.platformFeeCents),
+                      tooltip:
+                        "Comisión tecnológica facturable (CFDI 4.0) que cubre infraestructura edge, antifraude y QR Ed25519.",
+                    },
+                    {
+                      id: "gateway-fee",
+                      label:
+                        method === "spei"
+                          ? "Procesamiento SPEI (tarifa fija)"
+                          : method === "card"
+                            ? "Procesamiento Stripe (3.6% + $3)"
+                            : method === "mp_wallet"
+                              ? "Procesamiento Mercado Pago"
+                              : "Procesamiento OXXO",
+                      amount: formatMxnCents(b.gatewayFeeCents),
+                      tone: method === "spei" ? "discount" : "default",
+                    },
+                    {
+                      id: "vat",
+                      label: "IVA 16% (sobre comisiones)",
+                      amount: formatMxnCents(totalVatCents),
+                      tone: "muted",
+                      tooltip: "Calculado al 16% únicamente sobre las comisiones de servicio y procesamiento.",
+                    },
+                    ...(organizerAbsorbedCents > 0n
+                      ? [
+                          {
+                            id: "organizer-absorbed",
+                            label:
+                              feeBearer === "organizer"
+                                ? "Absorbido por organizador (100%)"
+                                : "Absorbido por organizador (50%)",
+                            amount: `-${formatMxnCents(cents(organizerAbsorbedCents))}`,
+                            tone: "discount" as const,
+                          },
+                        ]
+                      : []),
+                  ]}
+                  totalLabel="Total que paga el asistente"
+                  totalAmount={formatMxnCents(b.buyerTotalCents)}
+                  footnote={`Comisión tecnológica facturable (application_fee): ${formatMxnCents(b.applicationFeeCents)}.`}
+                />
+              );
+            })() : (
               <div
                 role="alert"
                 className="rounded-[var(--ev-radius-md)] border border-[var(--ev-danger-bd)] bg-[var(--ev-danger-bg)] p-4 text-sm text-[var(--ev-on-bg)]"
