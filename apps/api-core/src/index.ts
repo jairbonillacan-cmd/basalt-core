@@ -37,6 +37,7 @@ import {
   type SearchResponseDto,
 } from "./routes/v1/search";
 import { createOrgsOnboardingRoutes } from "./routes/v1/orgs-onboarding";
+import { createHoldsRoutes } from "./routes/v1/holds";
 
 type AppEnv = {
   Bindings: Env;
@@ -186,7 +187,7 @@ app.use("*", async (c, next) => {
       res.headers.set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
       res.headers.set(
         "Access-Control-Allow-Headers",
-        "Content-Type, Idempotency-Key, X-Turnstile-Token, X-Queue-Pass, X-Request-Id, X-Staff-Device-Id",
+        "Content-Type, Idempotency-Key, X-Turnstile-Token, X-Queue-Pass, X-Request-Id, X-Staff-Device-Id, X-Hold-Token, X-Session-Id",
       );
       res.headers.set("Access-Control-Allow-Credentials", "true");
       res.headers.set("Vary", "Origin");
@@ -219,6 +220,7 @@ app.get("/api/v1/me/summary", createMeSummaryHandler(authService));
 app.get("/.well-known/webauthn", createWellKnownWebAuthnHandler(authService));
 app.route("/api/v1/auth", createAuthRoutes(authService));
 app.route("/api/v1/orgs", createOrgsOnboardingRoutes({ authService }));
+app.route("/api/v1", createHoldsRoutes());
 
 app.route("/api/v1/catalog", createCatalogRoutes());
 app.route("/api/v1/search", createSearchRoutes());

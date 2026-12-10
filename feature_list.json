@@ -142,7 +142,7 @@
       "depends_on": ["F1-001", "F1-003"],
       "verification_command": "pnpm test:invariants -- --grep @rf02-holds && pnpm test:e2e -- --grep @rf02-event",
       "artifacts_required": ["mixed cart table+general breakdown proof", "Turnstile replay 403 proof", "10m DO alarm release proof", "Playwright desktop+mobile screenshots"],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F1-006",

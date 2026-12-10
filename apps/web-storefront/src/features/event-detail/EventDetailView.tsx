@@ -1,0 +1,391 @@
+/**
+ * F1-005 — Vista principal SSR de `/e/{slug}` (`@eventos/ui` Brand v2.2.0).
+ * Mantiene el bundle inicial de ruta ultraliviano (<= 20 kB gzip) difiriendo
+ * `EventLightbox` (`motion`) y `EventPurchasePanel` (`ChoiceGroup`/`Countdown`/`FeeBreakdown`).
+ */
+
+import { cents, formatMxnCents } from "@eventos/ticketing-domain/money";
+import {
+  Breadcrumb,
+  Chip,
+  DateBadge,
+  EventMetaRow,
+  HeroFlyer,
+  Surface,
+  TicketTierRow,
+} from "@eventos/ui";
+import { MapPin, Sparkles, Tag } from "lucide-react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  computeEventCartPricing,
+  parseDateBadgeParts,
+  type StorefrontEventDetail,
+  type StorefrontPaymentMethod,
+} from "./event-pricing";
+
+const EventLightbox = lazy(() => import("./EventLightbox"));
+const EventOrganizerSection = lazy(() => import("./EventOrganizerSection"));
+const EventPurchasePanel = lazy(() => import("./EventPurchasePanel"));
+
+interface EventDetailViewProps {
+  readonly detail: StorefrontEventDetail;
+}
+
+export function EventDetailView({ detail }: EventDetailViewProps) {
+  const { event } = detail;
+  const isPast = event.window === "pasado";
+  const dateParts = useMemo(() => parseDateBadgeParts(event.startsAt), [event.startsAt]);
+
+  const [quantities, setQuantities] = useState<Record<string, number>>({});
+  const [method, setMethod] = useState<StorefrontPaymentMethod>("spei");
+  const [appliedPromoCode, setAppliedPromoCode] = useState<string | null>(null);
+  const [cartRevision, setCartRevision] = useState(0);
+
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [lightboxOrigin, setLightboxOrigin] = useState<HTMLElement | null>(null);
+  const [liveAnnouncement, setLiveAnnouncement] = useState("");
+
+  useEffect(() => {
+    setQuantities({});
+    setMethod("spei");
+    setAppliedPromoCode(null);
+    setCartRevision(0);
+  }, [event.slug]);
+
+  const pricing = useMemo(
+    () =>
+      computeEventCartPricing({
+        detail,
+        quantities,
+        method,
+        appliedPromoCode,
+      }),
+    [appliedPromoCode, detail, method, quantities],
+  );
+
+  const totalSelectedQty = pricing?.totalQty ?? 0;
+
+  const updatePhaseQuantity = useCallback(
+    (phaseId: string, nextQty: number, phaseName: string) => {
+      setQuantities((prev) => {
+        const currentQty = prev[phaseId] ?? 0;
+        const otherQty = Object.entries(prev).reduce(
+          (sum, [id, q]) => (id === phaseId ? sum : sum + q),
+          0,
+        );
+        const allowed = Math.max(0, Math.min(nextQty, detail.maxTicketsPerOrder - otherQty));
+        if (allowed === currentQty) return prev;
+        return { ...prev, [phaseId]: allowed };
+      });
+      setCartRevision((rev) => rev + 1);
+      setLiveAnnouncement(
+        nextQty === 0
+          ? `Se eliminó ${phaseName} del carrito.`
+          : `${phaseName}: ${nextQty} ${nextQty === 1 ? "unidad" : "unidades"} en el carrito.`,
+      );
+    },
+    [detail.maxTicketsPerOrder],
+  );
+
+  const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+    `${event.venue.name}, ${event.venue.addressLine}, ${event.venue.cityLabel}`,
+  )}`;
+
+  const hasAny2x1 = detail.ticketTypes.some((tt) =>
+    tt.phases.some((p) => p.status === "active" && p.promo2x1),
+  );
+  const hasAnyAutoAdvanced = detail.ticketTypes.some((tt) =>
+    tt.phases.some((p) => p.autoAdvanced),
+  );
+
+  return (
+    <div className="space-y-8 pb-32 lg:pb-10">
+      <p role="status" aria-live="polite" aria-atomic="true" className="ev-sr-only">
+        {liveAnnouncement}
+      </p>
+
+      <Breadcrumb
+        items={[
+          { label: "Cartelera", href: "/" },
+          { label: event.city, href: `/${event.citySlug}` },
+          { label: event.title },
+        ]}
+      />
+
+      <div className="grid min-w-0 items-start gap-7 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]">
+        {/* Columna izquierda: Hero LCP, metadatos, fases auto-advance y selector de zonas */}
+        <div className="min-w-0 space-y-6">
+          <HeroFlyer
+            src={event.imageSrc}
+            alt={event.imageAlt}
+            accentColor={event.accentColor}
+            onExpand={(el) => {
+              setLightboxOrigin(el);
+              setLightboxOpen(true);
+            }}
+            expandLabel={`Ampliar flyer de ${event.title}`}
+          />
+
+          <header className="min-w-0 space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              {isPast ? (
+                <Chip tone="neutral">Evento finalizado</Chip>
+              ) : (
+                <Chip liveDot tone="live">
+                  {event.statusLabel ?? "En venta"}
+                </Chip>
+              )}
+              {hasAnyAutoAdvanced ? (
+                <Chip tone="accent" icon={<Sparkles className="size-3" aria-hidden="true" />}>
+                  Auto-advance activo
+                </Chip>
+              ) : null}
+              {hasAny2x1 ? (
+                <Chip tone="success" icon={<Tag className="size-3" aria-hidden="true" />}>
+                  2x1 en pares
+                </Chip>
+              ) : null}
+              {detail.allowMixedCart && !isPast ? (
+                <Chip tone="neutral">Carrito mixto Mesa + General</Chip>
+              ) : null}
+            </div>
+
+            <h1
+              className="m-0 text-2xl font-bold tracking-tight text-[var(--ev-on-bg)] [overflow-wrap:break-word] sm:text-4xl"
+              style={{ fontFamily: "var(--ev-font-display)", textWrap: "balance" }}
+            >
+              {event.title}
+            </h1>
+
+            <p
+              className="m-0 text-base leading-relaxed text-[var(--ev-secondary)]"
+              style={{ textWrap: "pretty" }}
+            >
+              {detail.subtitle}
+            </p>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <a
+                href="#organizador"
+                className="inline-flex min-h-9 items-center gap-2 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] px-3 py-1 text-xs text-[var(--ev-secondary)] no-underline transition-colors hover:text-[var(--ev-on-bg)]"
+              >
+                <span>Organizado por</span>
+                <strong className="font-semibold text-[var(--ev-on-bg)]">
+                  {event.organizer.name}
+                </strong>
+                <span className="ev-tabular text-[var(--ev-muted)]">
+                  · Tier {event.organizer.trustTier}
+                </span>
+              </a>
+            </div>
+          </header>
+
+          <Surface elevation="low" className="min-w-0 space-y-1 p-3 sm:p-4">
+            <EventMetaRow
+              leading={
+                <DateBadge
+                  month={dateParts.month}
+                  day={dateParts.day}
+                  label={event.dateLabel}
+                  tone="surface"
+                />
+              }
+              title={event.dateLabel}
+              subtitle={`${detail.ageRestriction} · Zona horaria ${event.timezone}`}
+              trailing="none"
+            />
+            <EventMetaRow
+              leading={
+                <span className="inline-flex size-12 items-center justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] text-[var(--ev-secondary)]">
+                  <MapPin className="size-5" aria-hidden="true" />
+                </span>
+              }
+              title={event.venue.name}
+              subtitle={`${event.venue.addressLine}, ${event.venue.cityLabel} ${event.venue.postalCode}`}
+              href={mapsUrl}
+              external
+              trailing="external"
+            />
+          </Surface>
+
+          <section aria-labelledby="tickets-heading" className="min-w-0 space-y-5">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2
+                id="tickets-heading"
+                className="m-0 text-xl font-semibold tracking-tight text-[var(--ev-on-bg)]"
+                style={{ textWrap: "balance" }}
+              >
+                Boletos, fases y mesas VIP
+              </h2>
+              <span className="ev-tabular text-xs text-[var(--ev-muted)]">
+                Máx. {detail.maxTicketsPerOrder} unidades por reserva · Hold 10 min
+              </span>
+            </div>
+
+            {isPast ? (
+              <div
+                role="status"
+                className="rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)] p-4 text-sm text-[var(--ev-secondary)]"
+              >
+                <p className="m-0 font-semibold text-[var(--ev-on-bg)]">Este evento ya concluyó</p>
+                <p className="mt-1 mb-0 text-xs">
+                  Explora próximas fechas de {event.organizer.name} o descubre shows activos en{" "}
+                  {event.city}.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-5">
+                {detail.ticketTypes.map((ticketType) => {
+                  const hasMultiplePhases = ticketType.phases.length > 1;
+                  const activePhase = ticketType.phases.find(
+                    (p) => p.id === ticketType.activeReleaseId,
+                  );
+
+                  return (
+                    <div
+                      key={ticketType.id}
+                      data-ticket-type={ticketType.kind}
+                      className="min-w-0 space-y-2.5"
+                    >
+                      {hasMultiplePhases ? (
+                        <div
+                          role="group"
+                          aria-label={`Fases de ${ticketType.name}`}
+                          className="flex flex-wrap items-center gap-2 rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] px-3 py-2 text-xs"
+                        >
+                          <span className="font-semibold text-[var(--ev-on-bg)]">
+                            {ticketType.name}:
+                          </span>
+                          {ticketType.phases.map((phase) => (
+                            <span
+                              key={phase.id}
+                              data-phase-status={phase.status}
+                              className={
+                                phase.status === "active"
+                                  ? "ev-tabular inline-flex items-center gap-1 rounded-full border border-[var(--ev-success-bd)] bg-[var(--ev-success-bg)] px-2 py-0.5 font-semibold text-[var(--ev-success)]"
+                                  : phase.status === "sold_out" || phase.status === "ended"
+                                    ? "ev-tabular inline-flex items-center gap-1 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-2 py-0.5 text-[var(--ev-secondary)] line-through"
+                                    : "ev-tabular inline-flex items-center gap-1 rounded-full border border-[var(--ev-outline-variant)] bg-transparent px-2 py-0.5 text-[var(--ev-secondary)]"
+                              }
+                            >
+                              {phase.name.replace(`${ticketType.name} · `, "")}
+                              {phase.status === "sold_out"
+                                ? " (Agotada)"
+                                : phase.status === "active"
+                                  ? phase.autoAdvanced
+                                    ? " (Activa · Auto-advance)"
+                                    : " (Activa)"
+                                  : " (Próxima)"}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+
+                      {activePhase ? (
+                        <div data-tier-id={activePhase.id} data-tier-kind={ticketType.kind}>
+                          <TicketTierRow
+                            name={activePhase.name}
+                            subtitle={`${activePhase.available} disponibles · ${activePhase.note}`}
+                            description={ticketType.description}
+                            priceLabel={formatMxnCents(cents(activePhase.priceCents))}
+                            feeHint={
+                              ticketType.kind === "table"
+                                ? "+ 3% + $5 servicio"
+                                : "+ 5% + $5 servicio"
+                            }
+                            badge={
+                              activePhase.promo2x1
+                                ? { label: "2x1 en pares", tone: "success" }
+                                : ticketType.kind === "table"
+                                  ? { label: `Mesa ${ticketType.seatsPerUnit} pax`, tone: "accent" }
+                                  : activePhase.available <= 5
+                                    ? { label: `Últimos ${activePhase.available}`, tone: "neutral" }
+                                    : undefined
+                            }
+                            quantity={quantities[activePhase.id] ?? 0}
+                            maxQuantity={Math.min(
+                              activePhase.maxPerOrder,
+                              activePhase.available,
+                              detail.maxTicketsPerOrder -
+                                (totalSelectedQty - (quantities[activePhase.id] ?? 0)),
+                            )}
+                            onQuantityChange={(next) =>
+                              updatePhaseQuantity(activePhase.id, next, activePhase.name)
+                            }
+                          />
+                        </div>
+                      ) : (
+                        <TicketTierRow
+                          name={ticketType.name}
+                          subtitle="Sin boletos disponibles por el momento"
+                          priceLabel={formatMxnCents(
+                            cents(ticketType.phases[0]?.priceCents ?? event.minPriceCents),
+                          )}
+                          soldOut
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          <Suspense
+            fallback={
+              <section id="organizador" className="min-h-[10rem] space-y-2">
+                <h2 className="m-0 text-xl font-semibold tracking-tight text-[var(--ev-on-bg)]">
+                  Acerca del evento y garantía directa
+                </h2>
+                <p className="m-0 text-sm text-[var(--ev-secondary)]">{detail.description}</p>
+              </section>
+            }
+          >
+            <EventOrganizerSection detail={detail} />
+          </Suspense>
+        </div>
+
+        {/* Columna derecha: Panel interactivo lazy con altura reservada (CLS = 0.00) */}
+        <aside aria-labelledby="summary-heading" className="min-w-0 lg:sticky lg:top-20">
+          <Suspense
+            fallback={
+              <Surface elevation="low" className="min-h-[14rem] space-y-3 p-4 sm:p-6">
+                <h2 id="summary-heading" className="m-0 text-lg font-semibold text-[var(--ev-on-bg)]">
+                  Resumen de reserva
+                </h2>
+                <p className="m-0 text-xs text-[var(--ev-muted)]">
+                  Selecciona tus boletos o mesa VIP para calcular el desglose transparente en MXN.
+                </p>
+              </Surface>
+            }
+          >
+            <EventPurchasePanel
+              detail={detail}
+              isPast={isPast}
+              pricing={pricing}
+              method={method}
+              onMethodChange={setMethod}
+              appliedPromoCode={appliedPromoCode}
+              onAppliedPromoChange={setAppliedPromoCode}
+              cartRevision={cartRevision}
+              onAnnounce={setLiveAnnouncement}
+            />
+          </Suspense>
+        </aside>
+      </div>
+
+      {lightboxOpen ? (
+        <Suspense fallback={null}>
+          <EventLightbox
+            open={lightboxOpen}
+            onClose={() => setLightboxOpen(false)}
+            src={event.imageSrc}
+            alt={event.imageAlt}
+            caption={`${event.title} · ${event.venue.name}`}
+            originEl={lightboxOrigin}
+          />
+        </Suspense>
+      ) : null}
+    </div>
+  );
+}

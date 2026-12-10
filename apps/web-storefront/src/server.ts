@@ -9,6 +9,7 @@
  */
 
 import handler from "@tanstack/react-start/server-entry";
+import { resolveStorefrontEventDetail } from "./features/event-detail/event-pricing";
 import { resolveTaxonomyPath } from "./routes/taxonomy/-resolver";
 import { buildSitemapResponse } from "./routes/taxonomy/-sitemaps";
 import { EdgeTagCache, parsePurgeTagsPayload } from "./server/edge-cache";
@@ -112,6 +113,20 @@ export default {
       headers.delete("set-cookie");
       headers.set("Cache-Control", "private, no-cache");
       return new Response(loginRes.body, { status: loginRes.status, headers });
+    }
+
+    // 5c. Página pública de evento `/e/{slug}` — Outer/Inner Cache zero-cookie con Cache-Tag `event:{slug}`
+    if (pathname.startsWith("/e/")) {
+      const slug = pathname.slice(3);
+      if (slug.length > 0 && !slug.includes("/") && resolveStorefrontEventDetail(slug)) {
+        const { response } = await edgeCache.matchOrFill({
+          request,
+          cacheControl: "public, max-age=60, s-maxage=60, stale-while-revalidate=600",
+          cacheTags: [`event:${slug}`],
+          renderInner: async (innerReq) => handler.fetch(innerReq),
+        });
+        return response;
+      }
     }
 
     // 6. Taxonomía SEO programática (1, 2 y 3 niveles: /{city}, /{category}, /{window}, combos)

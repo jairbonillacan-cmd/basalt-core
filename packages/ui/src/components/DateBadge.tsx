@@ -32,6 +32,7 @@ export function DateBadge({
 
   return (
     <span
+      role="img"
       aria-label={label ?? `${day} ${month}`}
       className={cn(
         "inline-flex shrink-0 flex-col overflow-hidden rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] text-center shadow-[var(--ev-shadow-xs)] select-none",
