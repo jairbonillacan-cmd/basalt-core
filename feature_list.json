@@ -250,7 +250,7 @@
       "depends_on": ["F1-005"],
       "verification_command": "pnpm --filter @eventos/realtime-engine test -- waiting-room",
       "artifacts_required": ["k6 10k concurrent drop -> exact capacity, 0 oversell", "QueuePass HMAC expiration + tampering 403 tests"],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F2-003",

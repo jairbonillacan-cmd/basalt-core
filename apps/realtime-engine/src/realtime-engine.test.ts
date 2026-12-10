@@ -2,6 +2,7 @@ import { createExecutionContext, env, runDurableObjectAlarm, runInDurableObject,
 import { generateUuidV7 } from "@eventos/ticketing-domain";
 import { describe, expect, it } from "vitest";
 import RealtimeEngineEntrypoint from "./index";
+import { resolveWaitingRoomShard } from "./waiting-room";
 
 function waitForMessage(ws: WebSocket): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
@@ -378,12 +379,24 @@ describe("apps/realtime-engine - Golden Path GP-3 (Two-Tier Sharded DOs + Cashle
     );
     expect(badClientRes.status).toBe(400);
 
+    // Elegir un clientId cuyo shard determinista (0..63) caiga en 1..7 para:
+    // (a) probar anti-DoS (?shard=0 es ignorado en waiting_room -> enruta a waitShard != 0)
+    // (b) compartir exactamente el mismo FanOutShardDO con seat_map y probar aislamiento de canales.
+    let waitClientId = "wait-fan-1";
+    let waitShard = resolveWaitingRoomShard(eventId, waitClientId, 64);
+    for (let attempt = 1; attempt <= 256 && (waitShard === 0 || waitShard >= 8); attempt += 1) {
+      waitClientId = `wait-fan-${attempt}`;
+      waitShard = resolveWaitingRoomShard(eventId, waitClientId, 64);
+    }
+    expect(waitShard).toBeGreaterThanOrEqual(1);
+    expect(waitShard).toBeLessThan(8);
+
     const seatWsRes = await SELF.fetch(
-      `https://rt.eventos.now/ws?channel=seat_map&eventId=${eventId}&shard=0&clientId=seat-fan-1`,
+      `https://rt.eventos.now/ws?channel=seat_map&eventId=${eventId}&shard=${waitShard}&clientId=seat-fan-1`,
       { headers: { Upgrade: "websocket" } },
     );
     const waitWsRes = await SELF.fetch(
-      `https://rt.eventos.now/ws?channel=waiting_room&eventId=${eventId}&shard=0&clientId=wait-fan-1`,
+      `https://rt.eventos.now/ws?channel=waiting_room&eventId=${eventId}&shard=0&clientId=${waitClientId}`,
       { headers: { Upgrade: "websocket" } },
     );
     expect(seatWsRes.status).toBe(101);
@@ -392,10 +405,13 @@ describe("apps/realtime-engine - Golden Path GP-3 (Two-Tier Sharded DOs + Cashle
     const waitWs = waitWsRes.webSocket!;
     seatWs.accept();
     waitWs.accept();
-    await waitForMessage(seatWs);
-    await waitForMessage(waitWs);
+    const seatHello = await waitForMessage(seatWs);
+    const waitHello = await waitForMessage(waitWs);
+    expect(seatHello["shard"]).toBe(waitShard);
+    // Anti-DoS: ?shard=0 del cliente fue ignorado y enrutado al shard determinista waitShard
+    expect(waitHello["shard"]).toBe(waitShard);
 
-    const shardStub = env.FANOUT_SHARD.getByName(`shard:${eventId}:0`);
+    const shardStub = env.FANOUT_SHARD.getByName(`shard:${eventId}:${waitShard}`);
     // broadcastFrame(seat_delta) solo entrega al canal seat_map (1 cliente, NO al de waiting_room)
     const seatDeltaPromise = waitForMessage(seatWs);
     const seatBroadcast = await shardStub.broadcastFrame({
@@ -419,7 +435,7 @@ describe("apps/realtime-engine - Golden Path GP-3 (Two-Tier Sharded DOs + Cashle
 
     // sendToClient entrega queue_pass únicamente al clientId destino
     const passPromise = waitForMessage(waitWs);
-    const passRes = await shardStub.sendToClient("wait-fan-1", {
+    const passRes = await shardStub.sendToClient(waitClientId, {
       t: "queue_pass",
       token: "secret-admission-token",
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
