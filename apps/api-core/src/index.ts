@@ -36,6 +36,7 @@ import {
   type SearchQueryInput,
   type SearchResponseDto,
 } from "./routes/v1/search";
+import { createOrgsOnboardingRoutes } from "./routes/v1/orgs-onboarding";
 
 type AppEnv = {
   Bindings: Env;
@@ -217,6 +218,7 @@ app.get("/health", (c) =>
 app.get("/api/v1/me/summary", createMeSummaryHandler(authService));
 app.get("/.well-known/webauthn", createWellKnownWebAuthnHandler(authService));
 app.route("/api/v1/auth", createAuthRoutes(authService));
+app.route("/api/v1/orgs", createOrgsOnboardingRoutes({ authService }));
 
 app.route("/api/v1/catalog", createCatalogRoutes());
 app.route("/api/v1/search", createSearchRoutes());

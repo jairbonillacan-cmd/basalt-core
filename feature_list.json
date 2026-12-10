@@ -130,7 +130,7 @@
       "depends_on": ["F1-003"],
       "verification_command": "pnpm --filter @eventos/api-core test -- onboarding-tiers",
       "artifacts_required": ["Tier 1 free event publish pass", "Tier 1 paid event rejected 403 TIER_PAYMENTS_LOCKED", "Stripe/MP OAuth encrypted token storage test"],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F1-005",
