@@ -14,6 +14,7 @@ import { Route as OnboardingRouteImport } from './routes/onboarding'
 import { Route as EventsIndexRouteImport } from './routes/events/index'
 import { Route as EventsEventIdRouteImport } from './routes/events/$eventId'
 import { Route as EventsNewRouteImport } from './routes/events/new'
+import { Route as EventsVenueMapRouteImport } from './routes/events/venue-map'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -40,12 +41,18 @@ const EventsNewRoute = EventsNewRouteImport.update({
   path: '/events/new',
   getParentRoute: () => rootRouteImport,
 } as any)
+const EventsVenueMapRoute = EventsVenueMapRouteImport.update({
+  id: '/events/venue-map',
+  path: '/events/venue-map',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/onboarding': typeof OnboardingRoute
   '/events/$eventId': typeof EventsEventIdRoute
   '/events/new': typeof EventsNewRoute
+  '/events/venue-map': typeof EventsVenueMapRoute
   '/events/': typeof EventsIndexRoute
 }
 export interface FileRoutesByTo {
@@ -53,6 +60,7 @@ export interface FileRoutesByTo {
   '/onboarding': typeof OnboardingRoute
   '/events/$eventId': typeof EventsEventIdRoute
   '/events/new': typeof EventsNewRoute
+  '/events/venue-map': typeof EventsVenueMapRoute
   '/events': typeof EventsIndexRoute
 }
 export interface FileRoutesById {
@@ -61,20 +69,33 @@ export interface FileRoutesById {
   '/onboarding': typeof OnboardingRoute
   '/events/$eventId': typeof EventsEventIdRoute
   '/events/new': typeof EventsNewRoute
+  '/events/venue-map': typeof EventsVenueMapRoute
   '/events/': typeof EventsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
-    '/' | '/onboarding' | '/events/$eventId' | '/events/new' | '/events/'
+    | '/'
+    | '/onboarding'
+    | '/events/$eventId'
+    | '/events/new'
+    | '/events/venue-map'
+    | '/events/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/onboarding' | '/events/$eventId' | '/events/new' | '/events'
+  to:
+    | '/'
+    | '/onboarding'
+    | '/events/$eventId'
+    | '/events/new'
+    | '/events/venue-map'
+    | '/events'
   id:
     | '__root__'
     | '/'
     | '/onboarding'
     | '/events/$eventId'
     | '/events/new'
+    | '/events/venue-map'
     | '/events/'
   fileRoutesById: FileRoutesById
 }
@@ -83,6 +104,7 @@ export interface RootRouteChildren {
   OnboardingRoute: typeof OnboardingRoute
   EventsEventIdRoute: typeof EventsEventIdRoute
   EventsNewRoute: typeof EventsNewRoute
+  EventsVenueMapRoute: typeof EventsVenueMapRoute
   EventsIndexRoute: typeof EventsIndexRoute
 }
 
@@ -123,6 +145,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof EventsNewRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/events/venue-map': {
+      id: '/events/venue-map'
+      path: '/events/venue-map'
+      fullPath: '/events/venue-map'
+      preLoaderRoute: typeof EventsVenueMapRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -131,6 +160,7 @@ const rootRouteChildren: RootRouteChildren = {
   OnboardingRoute: OnboardingRoute,
   EventsEventIdRoute: EventsEventIdRoute,
   EventsNewRoute: EventsNewRoute,
+  EventsVenueMapRoute: EventsVenueMapRoute,
   EventsIndexRoute: EventsIndexRoute,
 }
 export const routeTree = rootRouteImport

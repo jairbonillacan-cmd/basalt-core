@@ -74,6 +74,11 @@ import {
   type SearchQueryInput,
   type SearchResponseDto,
 } from "./routes/v1/search";
+import {
+  createSeatLocksRoutes,
+  createSeatLocksStore,
+  type SeatLocksStore,
+} from "./routes/v1/seat-locks";
 import { createStaffRoutes, createStaffStore, type StaffStore } from "./routes/v1/staff";
 import {
   createStudioEventsRoutes,
@@ -433,6 +438,7 @@ export interface ApiCoreAppBundle {
   readonly onboardingStore: OnboardingStore;
   readonly checkoutStore: CheckoutStore;
   readonly rpsStore: RpsStore;
+  readonly seatLocksStore: SeatLocksStore;
   readonly studioEventsStore: StudioEventsStore;
   readonly studioFinanceStore: StudioFinanceStore;
   readonly staffStore: StaffStore;
@@ -446,6 +452,7 @@ export function createApiCoreApp(): ApiCoreAppBundle {
   const onboardingStore = createOnboardingStore();
   const checkoutStore = createCheckoutStore();
   const rpsStore = createRpsStore();
+  const seatLocksStore = createSeatLocksStore({ seedDemoData: true });
   const studioEventsStore = createStudioEventsStore({ seedDemoData: true });
   const studioFinanceStore = createStudioFinanceStore({ seedDemoData: true });
   const staffStore = createStaffStore();
@@ -884,10 +891,10 @@ export function createApiCoreApp(): ApiCoreAppBundle {
       res.headers.set("X-Request-Id", requestId);
       if (allowedOrigin) {
         res.headers.set("Access-Control-Allow-Origin", allowedOrigin);
-        res.headers.set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
+        res.headers.set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
         res.headers.set(
           "Access-Control-Allow-Headers",
-          "Authorization, Content-Type, Idempotency-Key, X-Turnstile-Token, X-Queue-Pass, X-Request-Id, X-Staff-Device-Id, X-Hold-Token, X-Session-Id, X-Order-Token, X-Internal-Purge-Secret",
+          "Authorization, Content-Type, Idempotency-Key, X-Turnstile-Token, X-Queue-Pass, X-Request-Id, X-Staff-Device-Id, X-Hold-Token, X-Lock-Token, X-Session-Id, X-Order-Token, X-Internal-Purge-Secret",
         );
         res.headers.set("Access-Control-Allow-Credentials", "true");
         res.headers.set("Vary", "Origin");
@@ -996,12 +1003,8 @@ export function createApiCoreApp(): ApiCoreAppBundle {
       store: studioFinanceStore,
       onNoncesRevoked: (records) => {
         for (const rec of records) {
-          staffStore.revokeTicketNonce(
-            rec.eventId,
-            rec.qrNonceB64Url,
-            rec.reason,
-            Date.parse(rec.revokedAtIso) || Date.now(),
-          );
+          const revokedMs = Date.parse(rec.revokedAtIso) || Date.now();
+          staffStore.revokeTicketNonce(rec.eventId, rec.qrNonceB64Url, rec.reason, revokedMs);
         }
       },
       onOrderStatusChanged: ({ orgId, orderId, status, refundedAtIso }) => {
@@ -1024,6 +1027,17 @@ export function createApiCoreApp(): ApiCoreAppBundle {
           });
         }
       },
+    }),
+  );
+  apiApp.route(
+    "/api/v1",
+    createSeatLocksRoutes({
+      authService,
+      store: seatLocksStore,
+      resolveEventOrgId: (eventId) =>
+        studioEventsStore.getEventById(eventId)?.organizationId ??
+        holdsController?.getEventById(eventId)?.organizer.id ??
+        null,
     }),
   );
   apiApp.route("/api/v1/staff", createStaffRoutes({ store: staffStore }));
@@ -1078,6 +1092,7 @@ export function createApiCoreApp(): ApiCoreAppBundle {
     onboardingStore,
     checkoutStore,
     rpsStore,
+    seatLocksStore,
     studioEventsStore,
     studioFinanceStore,
     staffStore,

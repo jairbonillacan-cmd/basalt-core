@@ -238,7 +238,7 @@
       "depends_on": ["F1-005", "F1-010"],
       "verification_command": "pnpm test:invariants -- --grep @rf03-seats && pnpm test:e2e -- --grep @rf03-map",
       "artifacts_required": ["2-user race click A-12 -> 201 + 409 proof", "20k seat map >=55 FPS profile", "ARIA keyboard fallback axe-core 0 violations", "PixiJS lazy-loaded size-limit pass"],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F2-002",
