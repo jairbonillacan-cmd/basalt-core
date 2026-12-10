@@ -16,6 +16,7 @@ export {
   type CashlessOfflineOutboxRecord,
   type CashlessPosChargeInput,
   type CashlessPosChargeResult,
+  type CashlessPosDeviceKeyStorage,
   type CashlessPosEngineOptions,
   type CashlessPosErrorCode,
   type CashlessPosFeedbackSpec,
@@ -27,4 +28,5 @@ export {
   type CashlessPosOnlineDebitResponse,
   type CashlessPosTransport,
   type CashlessTicketOfflineQuota,
+  type PersistedPosDeviceKeyMaterial,
 } from "./cashless-pos-engine";

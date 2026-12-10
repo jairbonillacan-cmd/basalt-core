@@ -215,6 +215,7 @@ export class OfflineTicketVerifier {
       eventId: input.eventId,
       ticketId: cryptoResult.ticketId,
       qrNonce: cryptoResult.nonceB64Url,
+      qrPayload: input.qrPayload,
       keyVersion: cryptoResult.keyVersion,
       deviceId: input.deviceId,
       gateName: input.gateName,

@@ -14,6 +14,7 @@ import {
 } from "@eventos/ticketing-domain";
 import { Hono } from "hono";
 import { describe, expect, it, vi } from "vitest";
+import { TEST_UNBOUND_FETCHER } from "../../test-env-helpers";
 import { createAuthService, createMeSummaryHandler, type AuthAppEnv } from "../../auth";
 import {
   createStaffRoutes,
@@ -38,6 +39,8 @@ function createTestEnv(overrides?: Partial<Env>): Env {
     BETTER_AUTH_URL: "http://127.0.0.1:8787",
     TURNSTILE_ALLOWED_HOSTNAMES: "eventos.now,studio.eventos.now",
     EMAIL_FROM_TRANSACTIONAL: "tickets@eventos.now",
+    WORKFLOWS_SVC: TEST_UNBOUND_FETCHER,
+    REALTIME: TEST_UNBOUND_FETCHER,
     ...overrides,
   };
 }
@@ -517,6 +520,7 @@ describe("F1-012 api-core (workerd): Staff Event-Code Auth, Rate-Limit, Scoped M
                 scanId: scanIdNorte,
                 ticketId: harness.tickets.t1.id,
                 qrNonce: harness.tickets.t1.signed.nonceB64Url,
+                qrPayload: harness.tickets.t1.signed.payload,
                 scannedAtMs: tNorte,
                 gateName: "Puerta Norte",
                 offlineMode: true,
@@ -544,6 +548,7 @@ describe("F1-012 api-core (workerd): Staff Event-Code Auth, Rate-Limit, Scoped M
                 scanId: scanIdSur,
                 ticketId: harness.tickets.t1.id,
                 qrNonce: harness.tickets.t1.signed.nonceB64Url,
+                qrPayload: harness.tickets.t1.signed.payload,
                 scannedAtMs: tSur,
                 gateName: "Puerta Sur",
                 offlineMode: true,
@@ -613,6 +618,13 @@ describe("F1-012 api-core (workerd): Staff Event-Code Auth, Rate-Limit, Scoped M
     const scanRevokedId = generateUuidV7(nowMs - 5_000);
     const scanUnknownId = generateUuidV7(nowMs - 4_000);
     const scanValidId = generateUuidV7(nowMs - 3_000);
+    const unknownTicketId = generateUuidV7(nowMs - 99_000);
+    const signedUnknown = await signTicketQr({
+      ticketId: unknownTicketId,
+      eventId: EVENT_A_ID,
+      keyVersion: 1,
+      privateKey: harness.kpA.privateKey,
+    });
 
     const mixedRes = await harness.request(`/api/v1/staff/events/${EVENT_A_ID}/scans/sync`, {
       method: "POST",
@@ -628,13 +640,15 @@ describe("F1-012 api-core (workerd): Staff Event-Code Auth, Rate-Limit, Scoped M
             scanId: scanRevokedId,
             ticketId: harness.tickets.revoked.id,
             qrNonce: harness.tickets.revoked.signed.nonceB64Url,
+            qrPayload: harness.tickets.revoked.signed.payload,
             scannedAtMs: nowMs - 5_000,
             offlineMode: true,
           },
           {
             scanId: scanUnknownId,
-            ticketId: generateUuidV7(nowMs - 99_000),
-            qrNonce: "AAAAAAAAAAA",
+            ticketId: unknownTicketId,
+            qrNonce: signedUnknown.nonceB64Url,
+            qrPayload: signedUnknown.payload,
             scannedAtMs: nowMs - 4_000,
             offlineMode: true,
           },
@@ -642,6 +656,7 @@ describe("F1-012 api-core (workerd): Staff Event-Code Auth, Rate-Limit, Scoped M
             scanId: scanValidId,
             ticketId: harness.tickets.t2.id,
             qrNonce: harness.tickets.t2.signed.nonceB64Url,
+            qrPayload: harness.tickets.t2.signed.payload,
             scannedAtMs: nowMs - 3_000,
             offlineMode: true,
           },
@@ -653,6 +668,7 @@ describe("F1-012 api-core (workerd): Staff Event-Code Auth, Rate-Limit, Scoped M
     expect(mixedBody.results[0]?.status).toBe("REVOKED_TICKET");
     expect(mixedBody.results[1]?.status).toBe("UNKNOWN_TICKET");
     expect(mixedBody.results[2]?.status).toBe("ACCEPTED");
+    expect(mixedBody.hasMore).toBe(false);
 
     // Reutilizar el mismo `scanId` con un boleto distinto -> 409 SCAN_ID_COLLISION
     const collisionRes = await harness.request(`/api/v1/staff/events/${EVENT_A_ID}/scans/sync`, {
@@ -668,6 +684,7 @@ describe("F1-012 api-core (workerd): Staff Event-Code Auth, Rate-Limit, Scoped M
             scanId: scanValidId,
             ticketId: harness.tickets.t3.id,
             qrNonce: harness.tickets.t3.signed.nonceB64Url,
+            qrPayload: harness.tickets.t3.signed.payload,
             scannedAtMs: nowMs - 2_000,
             offlineMode: true,
           },
@@ -681,6 +698,7 @@ describe("F1-012 api-core (workerd): Staff Event-Code Auth, Rate-Limit, Scoped M
       scanId: generateUuidV7(nowMs - 1_000),
       ticketId: harness.tickets.t3.id,
       qrNonce: harness.tickets.t3.signed.nonceB64Url,
+      qrPayload: harness.tickets.t3.signed.payload,
       scannedAtMs: nowMs - 1_000,
       offlineMode: true,
     }));
@@ -792,6 +810,7 @@ describe("F1-012 api-core (workerd): Staff Event-Code Auth, Rate-Limit, Scoped M
             scanId: legitScanId,
             ticketId: clockHarness.tickets.t1.id,
             qrNonce: clockHarness.tickets.t1.signed.nonceB64Url,
+            qrPayload: clockHarness.tickets.t1.signed.payload,
             scannedAtMs: nowMs - 10_000,
             offlineMode: true,
           },
@@ -819,6 +838,7 @@ describe("F1-012 api-core (workerd): Staff Event-Code Auth, Rate-Limit, Scoped M
               scanId: generateUuidV7(nowMs),
               ticketId: clockHarness.tickets.t1.id,
               qrNonce: clockHarness.tickets.t1.signed.nonceB64Url,
+              qrPayload: clockHarness.tickets.t1.signed.payload,
               scannedAtMs: badTs,
               offlineMode: true,
             },
@@ -862,6 +882,203 @@ describe("F1-012 api-core (workerd): Staff Event-Code Auth, Rate-Limit, Scoped M
     expect(edgeParsed.success).toBe(true);
     if (edgeParsed.success) {
       expect(edgeParsed.data.error.code).toBe("EVENT_CODE_EXPIRED");
+    }
+  });
+
+  it("AUD2-05 & AUD2-06: requires valid Ed25519 qrPayload (422), binds gateName & scannedAtMs to token iat, and paginates >2000 revocations with zero dropped sequences", async () => {
+    const harness = await createStaffHarness({
+      environmentOverride: "production",
+      tokenSecretOverride: TEST_STAFF_SECRET,
+    });
+    const auth = await harness.activateDevice("device-aud205-01", "Puerta Principal", "198.51.100.70");
+    const iatNowMs = harness.getNowMs();
+
+    // 1. Forged / missing qrPayload -> 422 INVALID_QR_SIGNATURE
+    const missingQrRes = await harness.request(`/api/v1/staff/events/${EVENT_A_ID}/scans/sync`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${auth.token}`,
+        "X-Staff-Device-Id": "device-aud205-01",
+      },
+      body: JSON.stringify({
+        scans: [
+          {
+            scanId: generateUuidV7(iatNowMs),
+            ticketId: harness.tickets.t1.id,
+            qrNonce: harness.tickets.t1.signed.nonceB64Url,
+            scannedAtMs: iatNowMs,
+            offlineMode: false,
+          },
+        ],
+      }),
+    });
+    expect(missingQrRes.status).toBe(422);
+    expect(apiErrorEnvelopeSchema.parse(await missingQrRes.json()).error.code).toBe(
+      "INVALID_QR_SIGNATURE",
+    );
+
+    // Signed with rogue keypair -> 422 INVALID_QR_SIGNATURE (zero state mutation)
+    const rogueKp = await generateEventSigningKeyPair();
+    const forgedQr = await signTicketQr({
+      ticketId: harness.tickets.t1.id,
+      eventId: EVENT_A_ID,
+      keyVersion: 1,
+      privateKey: rogueKp.privateKey,
+    });
+    const forgedRes = await harness.request(`/api/v1/staff/events/${EVENT_A_ID}/scans/sync`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${auth.token}`,
+        "X-Staff-Device-Id": "device-aud205-01",
+      },
+      body: JSON.stringify({
+        scans: [
+          {
+            scanId: generateUuidV7(iatNowMs + 1),
+            ticketId: harness.tickets.t1.id,
+            qrNonce: forgedQr.nonceB64Url,
+            qrPayload: forgedQr.payload,
+            scannedAtMs: iatNowMs,
+            offlineMode: false,
+          },
+        ],
+      }),
+    });
+    expect(forgedRes.status).toBe(422);
+    expect(apiErrorEnvelopeSchema.parse(await forgedRes.json()).error.code).toBe(
+      "INVALID_QR_SIGNATURE",
+    );
+    expect(
+      harness.store.getAuthoritativeWinner(EVENT_A_ID, harness.tickets.t1.signed.nonceB64Url),
+    ).toBeNull();
+
+    // 2. Backdated scannedAtMs < auth.claims.iat * 1000 - 5m -> 400 VALIDATION_ERROR
+    const backdatedBeforeIatRes = await harness.request(
+      `/api/v1/staff/events/${EVENT_A_ID}/scans/sync`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${auth.token}`,
+          "X-Staff-Device-Id": "device-aud205-01",
+        },
+        body: JSON.stringify({
+          scans: [
+            {
+              scanId: generateUuidV7(iatNowMs + 2),
+              ticketId: harness.tickets.t1.id,
+              qrNonce: harness.tickets.t1.signed.nonceB64Url,
+              qrPayload: harness.tickets.t1.signed.payload,
+              scannedAtMs: iatNowMs - 10 * 60 * 1_000, // 10 min antes de iat
+              offlineMode: true,
+            },
+          ],
+        }),
+      },
+    );
+    expect(backdatedBeforeIatRes.status).toBe(400);
+
+    // 3. Advance clock by 20m -> offlineMode=false with scan 15m old (>5m skew) rejected 400; offlineMode=true accepted & gateName bound strictly to token!
+    harness.advanceTimeMs(20 * 60 * 1_000);
+    const laterNowMs = harness.getNowMs();
+    const staleOnlineRes = await harness.request(`/api/v1/staff/events/${EVENT_A_ID}/scans/sync`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${auth.token}`,
+        "X-Staff-Device-Id": "device-aud205-01",
+      },
+      body: JSON.stringify({
+        scans: [
+          {
+            scanId: generateUuidV7(laterNowMs),
+            ticketId: harness.tickets.t1.id,
+            qrNonce: harness.tickets.t1.signed.nonceB64Url,
+            qrPayload: harness.tickets.t1.signed.payload,
+            scannedAtMs: laterNowMs - 15 * 60 * 1_000, // >5m pero >= iat
+            offlineMode: false,
+          },
+        ],
+      }),
+    });
+    expect(staleOnlineRes.status).toBe(400);
+
+    // Spoofed body gateName is ignored; authoritative winner uses token gateName ("Puerta Principal")
+    const spoofedGateSync = await harness.request(`/api/v1/staff/events/${EVENT_A_ID}/scans/sync`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${auth.token}`,
+        "X-Staff-Device-Id": "device-aud205-01",
+      },
+      body: JSON.stringify({
+        scans: [
+          {
+            scanId: generateUuidV7(laterNowMs + 1),
+            ticketId: harness.tickets.t1.id,
+            qrNonce: harness.tickets.t1.signed.nonceB64Url,
+            qrPayload: harness.tickets.t1.signed.payload,
+            scannedAtMs: laterNowMs - 1_000,
+            gateName: "SPOOFED-BACKSTAGE-VIP",
+            offlineMode: false,
+          },
+        ],
+      }),
+    });
+    expect(spoofedGateSync.status).toBe(200);
+    const winner = harness.store.getAuthoritativeWinner(
+      EVENT_A_ID,
+      harness.tickets.t1.signed.nonceB64Url,
+    );
+    expect(winner?.gateName).toBe("Puerta Principal");
+
+    // 4. AUD2-06: >2,000 revocations paginate via hasMore + min-cutoff nextCursor with ZERO dropped sequences
+    const totalAddedRevocations = 2_450;
+    const expectedRevokedSet = new Set<string>();
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    for (let i = 0; i < totalAddedRevocations; i += 1) {
+      // Deterministic unique 11-char Base64URL nonce
+      let n = i;
+      let suffix = "";
+      for (let c = 0; c < 4; c += 1) {
+        suffix = alphabet[n & 63]! + suffix;
+        n = Math.floor(n / 64);
+      }
+      const nonce = `REV0000${suffix}`;
+      expectedRevokedSet.add(nonce);
+      harness.store.revokeTicketNonce(EVENT_A_ID, nonce, "mass_refund", laterNowMs + i);
+    }
+
+    const receivedRevoked = new Set<string>();
+    let cursor = "0";
+    let pages = 0;
+    let hasMore = true;
+    while (hasMore && pages < 5) {
+      const pageRes = await harness.request(`/api/v1/staff/events/${EVENT_A_ID}/scans/sync`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${auth.token}`,
+          "X-Staff-Device-Id": "device-aud205-01",
+        },
+        body: JSON.stringify({ cursor, scans: [] }),
+      });
+      expect(pageRes.status).toBe(200);
+      const pageBody = (await pageRes.json()) as StaffScansSyncResponseDto;
+      for (const rev of pageBody.revokedNonces) {
+        receivedRevoked.add(rev.qrNonce);
+      }
+      hasMore = pageBody.hasMore;
+      cursor = pageBody.nextCursor;
+      pages += 1;
+    }
+
+    expect(pages).toBe(2);
+    expect(hasMore).toBe(false);
+    for (const nonce of expectedRevokedSet) {
+      expect(receivedRevoked.has(nonce)).toBe(true);
     }
   });
 });

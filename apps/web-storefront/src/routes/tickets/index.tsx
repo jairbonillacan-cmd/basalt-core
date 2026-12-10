@@ -4,8 +4,9 @@ import { Suspense, lazy } from "react";
 const TicketsWalletView = lazy(() => import("../../features/tickets/TicketsWalletView"));
 
 export const Route = createFileRoute("/tickets/")({
-  validateSearch: (search: Record<string, unknown>): { empty: boolean } => ({
+  validateSearch: (search: Record<string, unknown>): { empty: boolean; demo: boolean } => ({
     empty: search.empty === "1" || search.empty === 1 || search.empty === true,
+    demo: search.demo === "1" || search.demo === 1 || search.demo === true,
   }),
   head: () => ({
     meta: [
@@ -18,7 +19,7 @@ export const Route = createFileRoute("/tickets/")({
 });
 
 function TicketsWalletRoute() {
-  const { empty } = Route.useSearch();
+  const { empty, demo } = Route.useSearch();
 
   return (
     <Suspense
@@ -37,7 +38,7 @@ function TicketsWalletRoute() {
         </section>
       }
     >
-      <TicketsWalletView forceEmpty={empty} />
+      <TicketsWalletView forceEmpty={empty} demoMode={demo} />
     </Suspense>
   );
 }

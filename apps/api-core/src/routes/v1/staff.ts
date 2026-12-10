@@ -18,9 +18,13 @@
 
 import {
   decodeBase64UrlStrict,
+  deriveEventShortId,
   encodeBase64Url,
   generateUuidV7,
+  importEd25519PublicKey,
   isValidUuid,
+  parseTicketQrPayload,
+  verifyTicketQr,
 } from "@eventos/ticketing-domain";
 import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -75,6 +79,7 @@ const SCAN_ITEM_KEYS = new Set<string>([
   "scanId",
   "ticketId",
   "qrNonce",
+  "qrPayload",
   "scannedAtMs",
   "gateName",
   "offlineMode",
@@ -174,8 +179,8 @@ interface StoredStaffEvent {
   readonly eventId: string;
   readonly organizationId: string;
   readonly eventTitle: string;
-  readonly activeKeyVersion: number;
-  readonly publicKeysByVersion: Readonly<Record<number, string>>;
+  activeKeyVersion: number;
+  publicKeysByVersion: Record<number, string>;
   seq: number;
   readonly ticketsById: Map<string, StoredStaffTicket>;
   readonly ticketsByNonce: Map<string, StoredStaffTicket>;
@@ -283,6 +288,7 @@ export interface StaffScansSyncResponseDto {
   readonly serverUpdates: readonly StaffServerTicketUpdateDto[];
   readonly revokedNonces: readonly StaffManifestRevokedNonceDto[];
   readonly nextCursor: string;
+  readonly hasMore: boolean;
   readonly serverTimeMs: number;
 }
 
@@ -312,6 +318,7 @@ type ProcessScanStoreResult =
 
 export interface StaffStore {
   registerEvent(seed: StaffEventSeed): void;
+  setEventPublicKey(eventId: string, keyVersion: number, publicKeySpkiB64Url: string): boolean;
   upsertTicket(
     eventId: string,
     ticket: StaffEventTicketSeed,
@@ -337,6 +344,15 @@ export interface StaffStore {
   getAuthoritativeWinner(eventId: string, qrNonce: string): AuthoritativeScanWinner | null;
 }
 
+interface StaffTicketCheckedInEvent {
+  readonly eventId: string;
+  readonly ticketId: string;
+  readonly qrNonce: string;
+  readonly scannedAtMs: number;
+  readonly deviceId: string;
+  readonly gateName: string;
+}
+
 export interface StaffRoutesOptions {
   readonly store?: StaffStore | undefined;
   readonly tokenSecretOverride?: string | undefined;
@@ -348,6 +364,7 @@ export interface StaffRoutesOptions {
   readonly rateLimitGlobalMaxFailed?: number | undefined;
   readonly rateLimitGlobalMaxTotal?: number | undefined;
   readonly maxPastOfflineWindowMs?: number | undefined;
+  readonly onTicketCheckedIn?: ((event: StaffTicketCheckedInEvent) => void) | undefined;
   readonly now?: (() => number) | undefined;
 }
 
@@ -431,14 +448,15 @@ class InMemoryStaffStore implements StaffStore {
     if (!isValidUuid(seed.eventId) || !isValidUuid(seed.organizationId)) {
       throw new RangeError("eventId y organizationId deben ser UUID válidos.");
     }
-    if (!(seed.activeKeyVersion in seed.publicKeysByVersion)) {
+    const keyEntries = Object.entries(seed.publicKeysByVersion);
+    if (keyEntries.length > 0 && !(seed.activeKeyVersion in seed.publicKeysByVersion)) {
       throw new RangeError("activeKeyVersion debe existir en publicKeysByVersion.");
     }
     const ed25519SpkiPrefix = new Uint8Array([
       0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
     ]);
     const sanitizedKeys: Record<number, string> = {};
-    for (const [verRaw, spki] of Object.entries(seed.publicKeysByVersion)) {
+    for (const [verRaw, spki] of keyEntries) {
       const ver = Number.parseInt(verRaw, 10);
       if (!Number.isSafeInteger(ver) || ver < 1 || ver > 32767) {
         throw new RangeError(`keyVersion inválido: ${verRaw}`);
@@ -507,6 +525,28 @@ class InMemoryStaffStore implements StaffStore {
       winnerByNonce: new Map(),
       scanRecordsById: new Map(),
     });
+  }
+
+  setEventPublicKey(eventId: string, keyVersion: number, publicKeySpkiB64Url: string): boolean {
+    const event = this.events.get(eventId);
+    if (!event) return false;
+    if (!Number.isSafeInteger(keyVersion) || keyVersion < 1 || keyVersion > 32767) {
+      return false;
+    }
+    const ed25519SpkiPrefix = new Uint8Array([
+      0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+    ]);
+    const spkiBytes = decodeBase64UrlStrict(publicKeySpkiB64Url);
+    if (
+      spkiBytes === null ||
+      spkiBytes.byteLength !== 44 ||
+      !ed25519SpkiPrefix.every((b, idx) => spkiBytes[idx] === b)
+    ) {
+      return false;
+    }
+    event.publicKeysByVersion[keyVersion] = publicKeySpkiB64Url;
+    event.activeKeyVersion = keyVersion;
+    return true;
   }
 
   upsertTicket(
@@ -1774,14 +1814,18 @@ export function createStaffRoutes(options: StaffRoutesOptions = {}): Hono<AuthAp
       readonly scanId: string;
       readonly ticketId: string;
       readonly qrNonce: string;
+      readonly qrPayload: string;
       readonly scannedAtMs: number;
       readonly gateName: string;
       readonly offlineMode: boolean;
     }
 
+    // AUD2-05: Acotar timestamps al momento de emisión del token (iat - 5m), y en modo online ±5m de serverTime
+    const minTokenIssuedScanMs = auth.claims.iat * 1_000 - MAX_FUTURE_CLOCK_SKEW_MS;
     const minAllowedScanTimestampMs = Math.max(
       MIN_VALID_SCAN_TIMESTAMP_MS,
       auth.nowMs - maxPastOfflineWindowMs,
+      minTokenIssuedScanMs,
     );
 
     const parsedScans: ParsedSyncScan[] = [];
@@ -1802,10 +1846,20 @@ export function createStaffRoutes(options: StaffRoutesOptions = {}): Hono<AuthAp
       const scanId = typeof itemObj.scanId === "string" ? itemObj.scanId.trim() : "";
       const ticketId = typeof itemObj.ticketId === "string" ? itemObj.ticketId.trim() : "";
       const qrNonce = typeof itemObj.qrNonce === "string" ? itemObj.qrNonce.trim() : "";
+      const qrPayload = typeof itemObj.qrPayload === "string" ? itemObj.qrPayload.trim() : "";
       const scannedAtMs = itemObj.scannedAtMs;
       const offlineMode = itemObj.offlineMode;
-      const gateName =
-        itemObj.gateName === undefined ? auth.claims.gateName : parseGateName(itemObj.gateName);
+      // Validar formato de gateName si viene en el body, pero SIEMPRE usar auth.claims.gateName (AUD2-05)
+      if (itemObj.gateName !== undefined && !parseGateName(itemObj.gateName)) {
+        return staffErrorResponse(
+          c,
+          400,
+          "VALIDATION_ERROR",
+          `scans[${i}].gateName tiene formato inválido.`,
+          false,
+        );
+      }
+      const boundGateName = auth.claims.gateName;
 
       if (
         !isValidUuid(scanId) ||
@@ -1816,13 +1870,23 @@ export function createStaffRoutes(options: StaffRoutesOptions = {}): Hono<AuthAp
         scannedAtMs < minAllowedScanTimestampMs ||
         scannedAtMs > auth.nowMs + MAX_FUTURE_CLOCK_SKEW_MS ||
         typeof offlineMode !== "boolean" ||
-        !gateName
+        (!offlineMode && Math.abs(auth.nowMs - scannedAtMs) > MAX_FUTURE_CLOCK_SKEW_MS)
       ) {
         return staffErrorResponse(
           c,
           400,
           "VALIDATION_ERROR",
           `scans[${i}] incumple el contrato de escaneo offline (UUID, nonce Base64URL o timestamp fuera de rango).`,
+          false,
+        );
+      }
+
+      if (qrPayload.length === 0) {
+        return staffErrorResponse(
+          c,
+          422,
+          "INVALID_QR_SIGNATURE",
+          `scans[${i}] debe incluir qrPayload firmado con Ed25519 para demostrar posesión del boleto.`,
           false,
         );
       }
@@ -1843,8 +1907,9 @@ export function createStaffRoutes(options: StaffRoutesOptions = {}): Hono<AuthAp
         scanId,
         ticketId,
         qrNonce,
+        qrPayload,
         scannedAtMs,
-        gateName,
+        gateName: boundGateName,
         offlineMode,
       });
     }
@@ -1852,6 +1917,52 @@ export function createStaffRoutes(options: StaffRoutesOptions = {}): Hono<AuthAp
     const eventRecord = store.getEvent(routeEventId);
     if (!eventRecord) {
       return staffErrorResponse(c, 404, "EVENT_NOT_FOUND", "Evento no encontrado.", false);
+    }
+
+    // AUD2-05: Verificar criptográficamente la firma Ed25519 de CADA qrPayload contra publicKeysByVersion ANTES de mutar estado
+    const importedPublicKeys = new Map<number, CryptoKey>();
+    for (const [verStr, spkiB64Url] of Object.entries(eventRecord.publicKeysByVersion)) {
+      const ver = Number.parseInt(verStr, 10);
+      if (!Number.isSafeInteger(ver) || ver < 1) continue;
+      try {
+        importedPublicKeys.set(ver, await importEd25519PublicKey(spkiB64Url));
+      } catch {
+        // Llave corrupta omitida; fallará fail-closed al verificar firma
+      }
+    }
+    const expectedEventShortId = deriveEventShortId(routeEventId);
+
+    for (let i = 0; i < parsedScans.length; i += 1) {
+      const scan = parsedScans[i]!;
+      const parsedPayload = parseTicketQrPayload(scan.qrPayload);
+      if (!parsedPayload || parsedPayload.eventShortId !== expectedEventShortId) {
+        return staffErrorResponse(
+          c,
+          422,
+          "INVALID_QR_SIGNATURE",
+          `scans[${i}].qrPayload no corresponde al formato o evento autorizado.`,
+          false,
+        );
+      }
+      const verified = await verifyTicketQr({
+        payload: scan.qrPayload,
+        expectedEventId: routeEventId,
+        publicKeysByVersion: importedPublicKeys,
+      });
+      if (
+        !verified.ok ||
+        verified.ticketId !== scan.ticketId ||
+        verified.nonceB64Url !== scan.qrNonce ||
+        verified.eventShortId !== expectedEventShortId
+      ) {
+        return staffErrorResponse(
+          c,
+          422,
+          "INVALID_QR_SIGNATURE",
+          `scans[${i}].qrPayload falló la verificación criptográfica Ed25519.`,
+          false,
+        );
+      }
     }
 
     // Pre-validación atómica de todo el lote contra SCAN_ID_COLLISION ANTES de mutar estado alguno
@@ -1884,7 +1995,7 @@ export function createStaffRoutes(options: StaffRoutesOptions = {}): Hono<AuthAp
         ticketId: scan.ticketId,
         qrNonce: scan.qrNonce,
         deviceId: auth.claims.sub, // Siempre desde el token HMAC verificado, jamás desde el body
-        gateName: scan.gateName,
+        gateName: auth.claims.gateName, // Siempre vinculado al token HMAC verificado (AUD2-05)
         scannedAtMs: scan.scannedAtMs,
         offlineMode: scan.offlineMode,
         nowMs: auth.nowMs,
@@ -1900,11 +2011,22 @@ export function createStaffRoutes(options: StaffRoutesOptions = {}): Hono<AuthAp
         );
       }
 
-      if (processed.result.status === "ACCEPTED") acceptedCount += 1;
+      if (processed.result.status === "ACCEPTED") {
+        acceptedCount += 1;
+        options.onTicketCheckedIn?.({
+          eventId: routeEventId,
+          ticketId: scan.ticketId,
+          qrNonce: scan.qrNonce,
+          scannedAtMs: scan.scannedAtMs,
+          deviceId: auth.claims.sub,
+          gateName: auth.claims.gateName,
+        });
+      }
       if (processed.result.status === "DUPLICATE_CONFLICT") conflictCount += 1;
       results.push(processed.result);
     }
 
+    // AUD2-06: Paginación segura cuando >2,000 actualizaciones o revocaciones (jamás saltar secuencias)
     const MAX_SYNC_UPDATES_PER_RESPONSE = 2_000;
     const allServerUpdates: StaffServerTicketUpdateDto[] = [];
     for (const ticket of eventRecord.ticketsById.values()) {
@@ -1922,7 +2044,6 @@ export function createStaffRoutes(options: StaffRoutesOptions = {}): Hono<AuthAp
       }
     }
     allServerUpdates.sort((a, b) => a.seq - b.seq);
-    const serverUpdates = allServerUpdates.slice(0, MAX_SYNC_UPDATES_PER_RESPONSE);
 
     const allRevokedNonces: StaffManifestRevokedNonceDto[] = [];
     for (const rev of eventRecord.revokedNonces.values()) {
@@ -1936,7 +2057,34 @@ export function createStaffRoutes(options: StaffRoutesOptions = {}): Hono<AuthAp
       }
     }
     allRevokedNonces.sort((a, b) => a.seq - b.seq);
-    const revokedNonces = allRevokedNonces.slice(0, MAX_SYNC_UPDATES_PER_RESPONSE);
+
+    const updatesTruncated = allServerUpdates.length > MAX_SYNC_UPDATES_PER_RESPONSE;
+    const revocationsTruncated = allRevokedNonces.length > MAX_SYNC_UPDATES_PER_RESPONSE;
+    const hasMore = updatesTruncated || revocationsTruncated;
+
+    let serverUpdates: readonly StaffServerTicketUpdateDto[];
+    let revokedNonces: readonly StaffManifestRevokedNonceDto[];
+    let nextCursorNum: number;
+
+    if (hasMore) {
+      const updatesCutoff = updatesTruncated
+        ? allServerUpdates[MAX_SYNC_UPDATES_PER_RESPONSE - 1]!.seq
+        : Number.POSITIVE_INFINITY;
+      const revocationsCutoff = revocationsTruncated
+        ? allRevokedNonces[MAX_SYNC_UPDATES_PER_RESPONSE - 1]!.seq
+        : Number.POSITIVE_INFINITY;
+      nextCursorNum = Math.min(updatesCutoff, revocationsCutoff);
+      serverUpdates = allServerUpdates
+        .slice(0, MAX_SYNC_UPDATES_PER_RESPONSE)
+        .filter((item) => item.seq <= nextCursorNum);
+      revokedNonces = allRevokedNonces
+        .slice(0, MAX_SYNC_UPDATES_PER_RESPONSE)
+        .filter((item) => item.seq <= nextCursorNum);
+    } else {
+      nextCursorNum = Math.max(sinceCursorNum, eventRecord.seq);
+      serverUpdates = allServerUpdates;
+      revokedNonces = allRevokedNonces;
+    }
 
     emitSafeStaffAuditLog({
       event: "staff.scans.synced",
@@ -1957,7 +2105,8 @@ export function createStaffRoutes(options: StaffRoutesOptions = {}): Hono<AuthAp
       results,
       serverUpdates,
       revokedNonces,
-      nextCursor: String(eventRecord.seq),
+      nextCursor: String(nextCursorNum),
+      hasMore,
       serverTimeMs: auth.nowMs,
     };
 

@@ -27,6 +27,11 @@ export const QUEUE_PASS_TTL_SECONDS = 600;
 export const QUEUE_PASS_TTL_MS = QUEUE_PASS_TTL_SECONDS * 1_000;
 export const QUEUE_PASS_MIN_SECRET_BYTES = 32;
 export const MAX_WAITING_ROOM_ENTRIES = 60_000;
+const WS_TICKET_TTL_SECONDS = 300;
+const SHARD_ROUTING_MIN_SECRET_BYTES = 32;
+
+const DEV_TEST_FALLBACK_SHARD_ROUTING_SECRET = "eventos-now-dev-test-shard-routing-hmac-key-32b";
+const MAX_WS_TICKET_LENGTH = 1_024;
 
 const MAX_SHARD_COUNT = 1_024;
 const MAX_QUEUE_PASS_TOKEN_LENGTH = 2_048;
@@ -66,6 +71,7 @@ interface WaitingRoomJoinResult {
   readonly status: WaitingRoomEntryStatus;
   readonly rank: number | null;
   readonly queueState: Extract<RealtimeServerFrame, { readonly t: "queue_state" }>;
+  readonly wsTicket?: string | undefined;
 }
 
 interface WaitingRoomJoinFailure {
@@ -397,6 +403,198 @@ export function validateQueuePassSecret(
   }
 
   return { ok: true, secretBytes };
+}
+
+/**
+ * Resuelve el secreto HMAC-SHA256 de enrutamiento de shards y tickets WebSocket (`AUD2-09`).
+ * - Si `secret` está configurado y mide >= 32 bytes UTF-8, se usa siempre.
+ * - Solo permite secreto de respaldo cuando `environment` es explícitamente `"development"` o `"test"`.
+ * - En `"production"`, `"staging"` o cuando `environment` se omite: fail-closed (`null`).
+ */
+export function resolveShardRoutingSecret(
+  secret: string | undefined,
+  environment?: string | undefined,
+): Uint8Array | null {
+  if (typeof secret === "string" && secret.trim().length > 0) {
+    const rawBytes = TEXT_ENCODER.encode(secret);
+    const trimmedBytes = TEXT_ENCODER.encode(secret.trim());
+    if (
+      rawBytes.byteLength >= SHARD_ROUTING_MIN_SECRET_BYTES &&
+      trimmedBytes.byteLength >= SHARD_ROUTING_MIN_SECRET_BYTES
+    ) {
+      return rawBytes;
+    }
+    return null;
+  }
+
+  const normalizedEnv = (environment ?? "production").trim().toLowerCase() || "production";
+  if (normalizedEnv === "development" || normalizedEnv === "test") {
+    return TEXT_ENCODER.encode(DEV_TEST_FALLBACK_SHARD_ROUTING_SECRET);
+  }
+  return null;
+}
+
+/**
+ * Deriva server-side el índice de shard `[0..shardCount - 1]` usando HMAC-SHA256 con secreto de servidor
+ * (elimina por completo el pinning de shards controlado por cliente `?shard=N`).
+ */
+export async function computeKeyedShard(input: {
+  readonly secretBytes: Uint8Array;
+  readonly channel: "seat_map" | "waiting_room";
+  readonly eventId: string;
+  readonly clientId: string;
+  readonly shardCount: number;
+}): Promise<number> {
+  assertValidEventId(input.eventId);
+  assertValidSessionId(input.clientId);
+  if (!Number.isSafeInteger(input.shardCount) || input.shardCount < 1 || input.shardCount > MAX_SHARD_COUNT) {
+    throw new RangeError(`shardCount fuera de rango [1..${MAX_SHARD_COUNT}]: ${input.shardCount}`);
+  }
+  const key = await importHmacSignKey(input.secretBytes);
+  const mac = await computeHmacSha256(
+    key,
+    `shard-v1:${input.channel}:${input.eventId}:${input.clientId}`,
+  );
+  const view = new DataView(mac.buffer, mac.byteOffset, mac.byteLength);
+  return view.getUint32(0, false) % input.shardCount;
+}
+
+interface WaitingRoomWsTicketPayload {
+  readonly eventId: string;
+  readonly clientId: string;
+  readonly shard: number;
+  readonly exp: number;
+}
+
+export type VerifyWaitingRoomWsTicketResult =
+  | { readonly ok: true; readonly payload: WaitingRoomWsTicketPayload }
+  | {
+      readonly ok: false;
+      readonly status: 401 | 403;
+      readonly code:
+        | "WS_TICKET_REQUIRED"
+        | "WS_TICKET_INVALID"
+        | "WS_TICKET_EXPIRED"
+        | "WS_TICKET_MISMATCH";
+    };
+
+/**
+ * Emite un ticket WebSocket efímero firmado con HMAC-SHA256 (`v1.<payload_b64url>.<hmac_b64url>`)
+ * vinculando `(eventId, clientId, shard, exp)` para `/ws?channel=waiting_room`.
+ */
+export async function signWaitingRoomWsTicket(input: {
+  readonly secretBytes: Uint8Array;
+  readonly eventId: string;
+  readonly clientId: string;
+  readonly shard: number;
+  readonly nowMs?: number | undefined;
+  readonly ttlSeconds?: number | undefined;
+}): Promise<string> {
+  assertValidEventId(input.eventId);
+  assertValidSessionId(input.clientId);
+  if (!Number.isSafeInteger(input.shard) || input.shard < 0 || input.shard >= MAX_SHARD_COUNT) {
+    throw new RangeError(`shard inválido para wsTicket: ${input.shard}`);
+  }
+  const nowMs = input.nowMs ?? Date.now();
+  const ttlSeconds =
+    input.ttlSeconds !== undefined && Number.isSafeInteger(input.ttlSeconds) && input.ttlSeconds >= 1
+      ? Math.min(input.ttlSeconds, 900)
+      : WS_TICKET_TTL_SECONDS;
+  const payload: WaitingRoomWsTicketPayload = {
+    eventId: input.eventId,
+    clientId: input.clientId,
+    shard: input.shard,
+    exp: Math.floor(nowMs / 1_000) + ttlSeconds,
+  };
+  const payloadB64 = encodeBase64Url(TEXT_ENCODER.encode(JSON.stringify(payload)));
+  const key = await importHmacSignKey(input.secretBytes);
+  const sig = await computeHmacSha256(key, `ws-ticket-v1.${payloadB64}`);
+  return `v1.${payloadB64}.${encodeBase64Url(sig)}`;
+}
+
+/**
+ * Verifica fail-closed un ticket WebSocket firmado con HMAC-SHA256 en tiempo constante.
+ */
+export async function verifyWaitingRoomWsTicket(input: {
+  readonly ticket: string | null | undefined;
+  readonly secretBytes: Uint8Array;
+  readonly expectedEventId: string;
+  readonly expectedClientId: string;
+  readonly expectedShard: number;
+  readonly shardCount: number;
+  readonly nowMs?: number | undefined;
+}): Promise<VerifyWaitingRoomWsTicketResult> {
+  if (typeof input.ticket !== "string" || input.ticket.trim().length === 0) {
+    return { ok: false, status: 401, code: "WS_TICKET_REQUIRED" };
+  }
+  const raw = input.ticket;
+  if (raw.length < 20 || raw.length > MAX_WS_TICKET_LENGTH || hasControlOrWhitespace(raw)) {
+    return { ok: false, status: 403, code: "WS_TICKET_INVALID" };
+  }
+  const parts = raw.split(".");
+  if (parts.length !== 3 || parts[0] !== "v1" || !parts[1] || !parts[2]) {
+    return { ok: false, status: 403, code: "WS_TICKET_INVALID" };
+  }
+  const providedSig = decodeBase64UrlStrict(parts[2]);
+  if (!providedSig || providedSig.byteLength !== 32) {
+    return { ok: false, status: 403, code: "WS_TICKET_INVALID" };
+  }
+  const key = await importHmacSignKey(input.secretBytes);
+  const expectedSig = await computeHmacSha256(key, `ws-ticket-v1.${parts[1]}`);
+  if (!timingSafeEqualBytes(expectedSig, providedSig)) {
+    return { ok: false, status: 403, code: "WS_TICKET_INVALID" };
+  }
+
+  const payloadBytes = decodeBase64UrlStrict(parts[1]);
+  if (!payloadBytes) {
+    return { ok: false, status: 403, code: "WS_TICKET_INVALID" };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(TEXT_DECODER.decode(payloadBytes));
+  } catch {
+    return { ok: false, status: 403, code: "WS_TICKET_INVALID" };
+  }
+  if (!isPlainRecord(parsed) || Object.keys(parsed).length !== 4) {
+    return { ok: false, status: 403, code: "WS_TICKET_INVALID" };
+  }
+  const eventId: unknown = Reflect.get(parsed, "eventId");
+  const clientId: unknown = Reflect.get(parsed, "clientId");
+  const shard: unknown = Reflect.get(parsed, "shard");
+  const exp: unknown = Reflect.get(parsed, "exp");
+  if (
+    typeof eventId !== "string" ||
+    !isValidUuid(eventId) ||
+    typeof clientId !== "string" ||
+    !isValidWaitingRoomSessionId(clientId) ||
+    typeof shard !== "number" ||
+    !Number.isSafeInteger(shard) ||
+    shard < 0 ||
+    shard >= input.shardCount ||
+    typeof exp !== "number" ||
+    !Number.isSafeInteger(exp) ||
+    exp <= 0
+  ) {
+    return { ok: false, status: 403, code: "WS_TICKET_INVALID" };
+  }
+
+  if (
+    eventId !== input.expectedEventId ||
+    clientId !== input.expectedClientId ||
+    shard !== input.expectedShard
+  ) {
+    return { ok: false, status: 403, code: "WS_TICKET_MISMATCH" };
+  }
+
+  const nowSec = Math.floor((input.nowMs ?? Date.now()) / 1_000);
+  if (nowSec >= exp) {
+    return { ok: false, status: 403, code: "WS_TICKET_EXPIRED" };
+  }
+
+  return {
+    ok: true,
+    payload: { eventId, clientId, shard, exp },
+  };
 }
 
 function toArrayBufferCopy(bytes: Uint8Array): ArrayBuffer {

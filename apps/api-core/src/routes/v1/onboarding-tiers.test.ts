@@ -1280,7 +1280,7 @@ describe("F1-004 Onboarding Self-Serve B2B, Trust Tiers 1-3 & Non-Custodial OAut
     );
     expect(enterpriseEventRes.status).toBe(201);
 
-    // 8. Desconectar la única pasarela activa -> borra cuenta, registra audit_log y vuelve a bloquear eventos de pago
+    // 8. Desconectar la única pasarela activa en Tier 3 -> borra cuenta, degrada a Tier 1 (AUD1-03), registra audit_log y vuelve a bloquear eventos de pago
     const disconnectRes = await app.request(
       `https://api.eventos.now/api/v1/orgs/${organization.id}/payments/stripe_connect`,
       {
@@ -1292,8 +1292,24 @@ describe("F1-004 Onboarding Self-Serve B2B, Trust Tiers 1-3 & Non-Custodial OAut
       },
     );
     expect(disconnectRes.status).toBe(200);
+    const disconnectBody = (await disconnectRes.json()) as {
+      disconnected: boolean;
+      organization: { trustTier: string; openSalesLimitCents: number };
+    };
+    expect(disconnectBody.disconnected).toBe(true);
+    expect(disconnectBody.organization.trustTier).toBe("tier_1");
+    expect(disconnectBody.organization.openSalesLimitCents).toBe(0);
+    expect(onboardingStore.getOrganizationById(organization.id)?.trustTier).toBe("tier_1");
     expect(onboardingStore.getPaymentAccount(organization.id, "stripe_connect")).toBeNull();
     expect(authStore.listAuditLogs().some((l) => l.action === "payments.disconnected")).toBe(true);
+    expect(
+      authStore.listAuditLogs().some(
+        (l) =>
+          l.action === "org.trust_tier_changed" &&
+          l.diffJson?.fromTier === "tier_3" &&
+          l.diffJson?.toTier === "tier_1",
+      ),
+    ).toBe(true);
 
     const paidAfterDisconnect = await app.request(
       `https://api.eventos.now/api/v1/orgs/${organization.id}/events`,

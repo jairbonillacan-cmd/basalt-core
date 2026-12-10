@@ -42,6 +42,7 @@ const DEFAULT_GATEWAY_TIMEOUT_MS = 8_000;
 const MIN_GATEWAY_TIMEOUT_MS = 50;
 const MAX_GATEWAY_TIMEOUT_MS = 8_000;
 const MAX_WALLETS_PER_CLOSEOUT = 10_000;
+const MAX_WALLETS_PER_REFUND_BATCH = 20;
 const MAX_WALLET_BALANCE_CENTS = 50_000_000;
 const MAX_IN_MEMORY_CLOSEOUT_ENTRIES = 5_000;
 
@@ -999,6 +1000,14 @@ export async function executeCashlessCloseout(
           };
         });
       } else {
+        // AUD3-04: Fail-closed fuera de development/test si falta REALTIME_SVC
+        const envNorm = validateStep.environment.trim().toLowerCase();
+        const isDevOrTest = envNorm === "development" || envNorm === "test";
+        if (!isDevOrTest) {
+          throw new NonRetryableError(
+            "REALTIME_BINDING_MISSING: REALTIME_SVC es obligatorio en producción para congelar y liquidar CashlessEventDO.",
+          );
+        }
         const freezeRes = stateStore.freezeEvent(validateStep.validated.eventId, nowMs);
         frozenAtMs = freezeRes.frozenAtMs;
         mergedWallets = [...validateStep.validated.wallets];
@@ -1033,66 +1042,119 @@ export async function executeCashlessCloseout(
     await step.sleep("wait-48h-dispute-window", freezeStep.sleepDuration);
   }
 
-  // Paso 4 — Reembolsos automáticos idempotentes (Stripe Connect / Mercado Pago / SPEI manual)
-  const refundStep = await step.do<ProcessRefundsStepOutput>(
-    "process-auto-refunds",
-    REFUNDS_STEP_CONFIG,
-    async () => {
-      const stripeSecretKey = readEnvString(env, "STRIPE_SECRET_KEY");
-      const mpAccessToken = readEnvString(env, "MERCADOPAGO_ACCESS_TOKEN");
+  // Paso 4 — Reembolsos automáticos idempotentes particionados en bloques duraderos (<= 20 carteras por paso)
+  // Cumple AUD3-05 (re-verificación live del DO tras el sleep de 48h) y AUD3-06 (chunking + retryable throw).
+  let totalRefundedAllBigInt: Cents = ZERO_CENTS;
+  let skippedZeroBalanceAll = 0;
+  let skippedRevokedFraudAll = 0;
+  const allRefundedWallets: CashlessWalletRefundRecord[] = [];
+  const allFailedRefunds: CashlessWalletRefundFailure[] = [];
 
-      // Fail-closed: si existen carteras pagadas elegibles y faltan credenciales (sin adapter inyectado), abortar
-      if (!deps.gatewayRefundAdapter) {
-        const needsStripe = freezeStep.wallets.some(
-          (w) => w.balanceCents > 0 && !w.revoked && w.provider === "stripe_connect",
-        );
-        if (needsStripe && !stripeSecretKey) {
-          throw new NonRetryableError(
-            "STRIPE_CONFIG_MISSING: STRIPE_SECRET_KEY ausente para auto-refund Cashless.",
+  const walletBatches: ValidatedCashlessCloseoutWallet[][] = [];
+  for (let i = 0; i < freezeStep.wallets.length; i += MAX_WALLETS_PER_REFUND_BATCH) {
+    walletBatches.push(freezeStep.wallets.slice(i, i + MAX_WALLETS_PER_REFUND_BATCH));
+  }
+
+  for (let batchIndex = 0; batchIndex < walletBatches.length; batchIndex += 1) {
+    const batchWallets = walletBatches[batchIndex]!;
+    const batchResult = await step.do<ProcessRefundsStepOutput>(
+      `process-auto-refunds-batch-${batchIndex}`,
+      REFUNDS_STEP_CONFIG,
+      async () => {
+        const stripeSecretKey = readEnvString(env, "STRIPE_SECRET_KEY");
+        const mpAccessToken = readEnvString(env, "MERCADOPAGO_ACCESS_TOKEN");
+
+        // AUD3-05: Re-consultar snapshot LIVE del DO tras la ventana de disputa de 48h antes de reembolsar
+        let liveWalletsByTicket: Map<string, CashlessRealtimeWalletSnapshotItem> | null = null;
+        if (realtimeClient) {
+          const liveSnapshot = await realtimeClient.exportCloseoutSnapshot(freezeStep.eventId);
+          if (liveSnapshot.invariantM4Ok === false) {
+            throw new NonRetryableError(
+              `CASHLESS_M4_INVARIANT_VIOLATION: Ledger corrupto en CashlessEventDO tras sleep de 48h para evento ${freezeStep.eventId}.`,
+            );
+          }
+          if (!liveSnapshot.eventFrozen) {
+            throw new Error(
+              `DO_EVENT_NOT_FROZEN: CashlessEventDO no reporta estado congelado al procesar reembolsos para ${freezeStep.eventId}.`,
+            );
+          }
+          liveWalletsByTicket = new Map<string, CashlessRealtimeWalletSnapshotItem>(
+            liveSnapshot.wallets.map((w) => [w.ticketId, w]),
           );
         }
-        const needsMp = freezeStep.wallets.some(
-          (w) => w.balanceCents > 0 && !w.revoked && w.provider === "mercadopago",
-        );
-        if (needsMp && !mpAccessToken) {
-          throw new NonRetryableError(
-            "MP_CONFIG_MISSING: MERCADOPAGO_ACCESS_TOKEN ausente para auto-refund Cashless.",
-          );
-        }
-      }
 
-      let totalRefundedBigInt: Cents = ZERO_CENTS;
-      let skippedZeroBalanceCount = 0;
-      let skippedRevokedFraudCount = 0;
-      const refundedWallets: CashlessWalletRefundRecord[] = [];
-      const failedRefunds: CashlessWalletRefundFailure[] = [];
+        let totalRefundedBigInt: Cents = ZERO_CENTS;
+        let skippedZeroBalanceCount = 0;
+        let skippedRevokedFraudCount = 0;
+        const refundedWallets: CashlessWalletRefundRecord[] = [];
+        const failedRefunds: CashlessWalletRefundFailure[] = [];
+        const retryableFailures: CashlessWalletRefundFailure[] = [];
 
-      for (const wallet of freezeStep.wallets) {
-        const idempotencyKey = `closeout-refund:${freezeStep.eventId}:${wallet.ticketId}`;
+        for (const wallet of batchWallets) {
+          const idempotencyKey = `closeout-refund:${freezeStep.eventId}:${wallet.ticketId}`;
+          const liveWallet = liveWalletsByTicket?.get(wallet.ticketId);
+          const effectiveRevoked = wallet.revoked || Boolean(liveWallet?.revoked);
+          const effectiveBalanceCents =
+            liveWallet !== undefined ? liveWallet.balanceCents : wallet.balanceCents;
 
-        if (wallet.revoked) {
-          skippedRevokedFraudCount += 1;
-          continue;
-        }
-        if (wallet.balanceCents === 0) {
-          skippedZeroBalanceCount += 1;
-          continue;
-        }
+          const existingRefund = stateStore.getWalletRefund(idempotencyKey);
 
-        const amountBigInt = cents(wallet.balanceCents);
+          // AUD3-06: si el saldo LIVE en DO ya está en 0 con closeout refund registrado, omitir sin re-llamar pasarela/DO
+          if (realtimeClient && liveWallet !== undefined && liveWallet.balanceCents === 0 && existingRefund) {
+            const settled = stateStore.markWalletRefundSettledInDo(idempotencyKey) ?? {
+              ...existingRefund,
+              settledInDo: true,
+            };
+            totalRefundedBigInt = addCents(totalRefundedBigInt, cents(settled.amountCents));
+            refundedWallets.push({
+              ...settled,
+              deduplicated: true,
+            });
+            continue;
+          }
 
-        // Idempotencia por wallet ante reintentos/crashes parciales: jamás emitir doble reembolso en pasarela
-        const existingRefund = stateStore.getWalletRefund(idempotencyKey);
-        if (existingRefund) {
-          if (realtimeClient && !existingRefund.settledInDo) {
-            try {
-              const retrySettle = await realtimeClient.settleCloseoutRefund(
-                freezeStep.eventId,
-                wallet.ticketId,
-                existingRefund.amountCents,
-                idempotencyKey,
+          if (effectiveRevoked) {
+            skippedRevokedFraudCount += 1;
+            continue;
+          }
+          if (effectiveBalanceCents <= 0) {
+            skippedZeroBalanceCount += 1;
+            continue;
+          }
+
+          // Fail-closed: si la cartera elegible requiere credenciales ausentes (sin adapter inyectado), abortar
+          if (!deps.gatewayRefundAdapter) {
+            if (wallet.provider === "stripe_connect" && !stripeSecretKey) {
+              throw new NonRetryableError(
+                "STRIPE_CONFIG_MISSING: STRIPE_SECRET_KEY ausente para auto-refund Cashless.",
               );
-              if (retrySettle.ok && retrySettle.newBalanceCents === 0) {
+            }
+            if (wallet.provider === "mercadopago" && !mpAccessToken) {
+              throw new NonRetryableError(
+                "MP_CONFIG_MISSING: MERCADOPAGO_ACCESS_TOKEN ausente para auto-refund Cashless.",
+              );
+            }
+          }
+
+          const amountBigInt = cents(effectiveBalanceCents);
+
+          // Idempotencia por wallet ante reintentos/crashes parciales: jamás emitir doble reembolso en pasarela
+          if (existingRefund) {
+            if (realtimeClient && !existingRefund.settledInDo) {
+              let settledOk = false;
+              try {
+                const retrySettle = await realtimeClient.settleCloseoutRefund(
+                  freezeStep.eventId,
+                  wallet.ticketId,
+                  existingRefund.amountCents,
+                  idempotencyKey,
+                );
+                settledOk = retrySettle.ok && retrySettle.newBalanceCents === 0;
+              } catch {
+                // Error transitorio al liquidar DO: se reporta abajo como retryable
+              }
+
+              if (settledOk) {
                 const upgraded = stateStore.markWalletRefundSettledInDo(idempotencyKey) ?? {
                   ...existingRefund,
                   settledInDo: true,
@@ -1103,14 +1165,16 @@ export async function executeCashlessCloseout(
                   deduplicated: true,
                 });
               } else {
-                failedRefunds.push({
+                const failure: CashlessWalletRefundFailure = {
                   ticketId: wallet.ticketId,
                   amountCents: existingRefund.amountCents,
                   provider: wallet.provider,
                   idempotencyKey,
                   errorCode: "DO_CLOSEOUT_SETTLE_FAILED",
                   retryable: true,
-                });
+                };
+                failedRefunds.push(failure);
+                retryableFailures.push(failure);
                 emitCloseoutLog("warn", {
                   event: "cashless.closeout.do_settle_failed",
                   eventId: freezeStep.eventId,
@@ -1118,158 +1182,172 @@ export async function executeCashlessCloseout(
                   errorCode: "DO_CLOSEOUT_SETTLE_FAILED",
                 });
               }
-            } catch {
-              failedRefunds.push({
-                ticketId: wallet.ticketId,
-                amountCents: existingRefund.amountCents,
-                provider: wallet.provider,
-                idempotencyKey,
-                errorCode: "DO_CLOSEOUT_SETTLE_FAILED",
-                retryable: true,
-              });
-              emitCloseoutLog("warn", {
-                event: "cashless.closeout.do_settle_failed",
-                eventId: freezeStep.eventId,
-                organizationId: validateStep.validated.organizationId,
-                errorCode: "DO_CLOSEOUT_SETTLE_FAILED",
-              });
-            }
-            continue;
-          }
-
-          totalRefundedBigInt = addCents(totalRefundedBigInt, cents(existingRefund.amountCents));
-          refundedWallets.push({
-            ...existingRefund,
-            deduplicated: true,
-          });
-          continue;
-        }
-
-        const refundReq: CashlessGatewayRefundRequest = {
-          eventId: freezeStep.eventId,
-          organizationId: validateStep.validated.organizationId,
-          ticketId: wallet.ticketId,
-          provider: wallet.provider,
-          externalPaymentId: wallet.externalPaymentId,
-          stripeAccountId: wallet.stripeAccountId,
-          chargeMode: wallet.chargeMode,
-          amountCents: amountBigInt,
-          idempotencyKey,
-        };
-
-        try {
-          let gwResponse: CashlessGatewayRefundResponse;
-          if (deps.gatewayRefundAdapter) {
-            gwResponse = await deps.gatewayRefundAdapter(refundReq);
-          } else if (wallet.provider === "stripe_connect") {
-            gwResponse = await executeStripeCloseoutRefund({
-              request: refundReq,
-              stripeSecretKey: stripeSecretKey!,
-              fetchImpl,
-              timeoutMs,
-            });
-          } else if (wallet.provider === "mercadopago") {
-            gwResponse = await executeMercadoPagoCloseoutRefund({
-              request: refundReq,
-              accessToken: mpAccessToken!,
-              fetchImpl,
-              timeoutMs,
-            });
-          } else {
-            gwResponse = {
-              gatewayRefundId: `spei_claim_${wallet.ticketId.replace(/-/g, "").slice(0, 16)}`,
-              gatewayStatus: "manual_claim_queued",
-            };
-          }
-
-          // Persistir confirmación de pasarela ANTES de liquidar DO (evita doble reembolso si DO falla)
-          const gatewaySaved = stateStore.saveWalletRefund(idempotencyKey, {
-            ticketId: wallet.ticketId,
-            amountCents: wallet.balanceCents,
-            provider: wallet.provider,
-            idempotencyKey,
-            gatewayRefundId: gwResponse.gatewayRefundId,
-            gatewayStatus: gwResponse.gatewayStatus,
-            settledInDo: false,
-            deduplicated: false,
-            refundedAtIso: new Date(nowFn()).toISOString(),
-          });
-
-          if (realtimeClient) {
-            let doSettled = false;
-            try {
-              const doSettle = await realtimeClient.settleCloseoutRefund(
-                freezeStep.eventId,
-                wallet.ticketId,
-                wallet.balanceCents,
-                idempotencyKey,
-              );
-              doSettled = doSettle.ok && doSettle.newBalanceCents === 0;
-            } catch {
-              doSettled = false;
-            }
-
-            if (!doSettled) {
-              failedRefunds.push({
-                ticketId: wallet.ticketId,
-                amountCents: wallet.balanceCents,
-                provider: wallet.provider,
-                idempotencyKey,
-                errorCode: "DO_CLOSEOUT_SETTLE_FAILED",
-                retryable: true,
-              });
-              emitCloseoutLog("warn", {
-                event: "cashless.closeout.do_settle_failed",
-                eventId: freezeStep.eventId,
-                organizationId: validateStep.validated.organizationId,
-                errorCode: "DO_CLOSEOUT_SETTLE_FAILED",
-              });
               continue;
             }
 
-            const settledRecord = stateStore.markWalletRefundSettledInDo(idempotencyKey) ?? {
-              ...gatewaySaved,
-              settledInDo: true,
-            };
-            totalRefundedBigInt = addCents(totalRefundedBigInt, amountBigInt);
-            refundedWallets.push(settledRecord);
-          } else {
-            totalRefundedBigInt = addCents(totalRefundedBigInt, amountBigInt);
-            refundedWallets.push(gatewaySaved);
+            totalRefundedBigInt = addCents(totalRefundedBigInt, cents(existingRefund.amountCents));
+            refundedWallets.push({
+              ...existingRefund,
+              deduplicated: true,
+            });
+            continue;
           }
-        } catch (err) {
-          if (err instanceof NonRetryableError) {
-            throw err;
-          }
-          const errorCode =
-            err instanceof CloseoutGatewayCallError ? err.code : "GATEWAY_REFUND_FAILED";
-          const retryable = err instanceof CloseoutGatewayCallError ? err.retryable : true;
-          failedRefunds.push({
-            ticketId: wallet.ticketId,
-            amountCents: wallet.balanceCents,
-            provider: wallet.provider,
-            idempotencyKey,
-            errorCode,
-            retryable,
-          });
-          emitCloseoutLog("warn", {
-            event: "cashless.closeout.wallet_refund_failed",
+
+          const refundReq: CashlessGatewayRefundRequest = {
             eventId: freezeStep.eventId,
             organizationId: validateStep.validated.organizationId,
-            errorCode,
-          });
-        }
-      }
+            ticketId: wallet.ticketId,
+            provider: wallet.provider,
+            externalPaymentId: wallet.externalPaymentId,
+            stripeAccountId: wallet.stripeAccountId,
+            chargeMode: wallet.chargeMode,
+            amountCents: amountBigInt,
+            idempotencyKey,
+          };
 
-      return {
-        totalRefundedCents: toSafeNumber(totalRefundedBigInt),
-        refundedWallets,
-        failedRefunds,
-        skippedZeroBalanceCount,
-        skippedRevokedFraudCount,
-      };
-    },
-  );
+          try {
+            let gwResponse: CashlessGatewayRefundResponse;
+            if (deps.gatewayRefundAdapter) {
+              gwResponse = await deps.gatewayRefundAdapter(refundReq);
+            } else if (wallet.provider === "stripe_connect") {
+              gwResponse = await executeStripeCloseoutRefund({
+                request: refundReq,
+                stripeSecretKey: stripeSecretKey!,
+                fetchImpl,
+                timeoutMs,
+              });
+            } else if (wallet.provider === "mercadopago") {
+              gwResponse = await executeMercadoPagoCloseoutRefund({
+                request: refundReq,
+                accessToken: mpAccessToken!,
+                fetchImpl,
+                timeoutMs,
+              });
+            } else {
+              gwResponse = {
+                gatewayRefundId: `spei_claim_${wallet.ticketId.replace(/-/g, "").slice(0, 16)}`,
+                gatewayStatus: "manual_claim_queued",
+              };
+            }
+
+            // Persistir confirmación de pasarela ANTES de liquidar DO (evita doble reembolso si DO falla)
+            const gatewaySaved = stateStore.saveWalletRefund(idempotencyKey, {
+              ticketId: wallet.ticketId,
+              amountCents: effectiveBalanceCents,
+              provider: wallet.provider,
+              idempotencyKey,
+              gatewayRefundId: gwResponse.gatewayRefundId,
+              gatewayStatus: gwResponse.gatewayStatus,
+              settledInDo: false,
+              deduplicated: false,
+              refundedAtIso: new Date(nowFn()).toISOString(),
+            });
+
+            if (realtimeClient) {
+              let doSettled = false;
+              try {
+                const doSettle = await realtimeClient.settleCloseoutRefund(
+                  freezeStep.eventId,
+                  wallet.ticketId,
+                  effectiveBalanceCents,
+                  idempotencyKey,
+                );
+                doSettled = doSettle.ok && doSettle.newBalanceCents === 0;
+              } catch {
+                doSettled = false;
+              }
+
+              if (!doSettled) {
+                const failure: CashlessWalletRefundFailure = {
+                  ticketId: wallet.ticketId,
+                  amountCents: effectiveBalanceCents,
+                  provider: wallet.provider,
+                  idempotencyKey,
+                  errorCode: "DO_CLOSEOUT_SETTLE_FAILED",
+                  retryable: true,
+                };
+                failedRefunds.push(failure);
+                retryableFailures.push(failure);
+                emitCloseoutLog("warn", {
+                  event: "cashless.closeout.do_settle_failed",
+                  eventId: freezeStep.eventId,
+                  organizationId: validateStep.validated.organizationId,
+                  errorCode: "DO_CLOSEOUT_SETTLE_FAILED",
+                });
+                continue;
+              }
+
+              const settledRecord = stateStore.markWalletRefundSettledInDo(idempotencyKey) ?? {
+                ...gatewaySaved,
+                settledInDo: true,
+              };
+              totalRefundedBigInt = addCents(totalRefundedBigInt, amountBigInt);
+              refundedWallets.push(settledRecord);
+            } else {
+              totalRefundedBigInt = addCents(totalRefundedBigInt, amountBigInt);
+              refundedWallets.push(gatewaySaved);
+            }
+          } catch (err) {
+            if (err instanceof NonRetryableError) {
+              throw err;
+            }
+            const errorCode =
+              err instanceof CloseoutGatewayCallError ? err.code : "GATEWAY_REFUND_FAILED";
+            const retryable = err instanceof CloseoutGatewayCallError ? err.retryable : true;
+            const failure: CashlessWalletRefundFailure = {
+              ticketId: wallet.ticketId,
+              amountCents: effectiveBalanceCents,
+              provider: wallet.provider,
+              idempotencyKey,
+              errorCode,
+              retryable,
+            };
+            failedRefunds.push(failure);
+            if (retryable) {
+              retryableFailures.push(failure);
+            }
+            emitCloseoutLog("warn", {
+              event: "cashless.closeout.wallet_refund_failed",
+              eventId: freezeStep.eventId,
+              organizationId: validateStep.validated.organizationId,
+              errorCode,
+            });
+          }
+        }
+
+        // AUD3-06: Si alguna cartera del bloque sufrió un fallo transitorio (pasarela retryable o DO settle),
+        // lanzar Error retryable para que Cloudflare Workflows reintente el bloque en lugar de completar con saldos varados.
+        if (retryableFailures.length > 0) {
+          const codes = retryableFailures.map((f) => f.errorCode).join(",");
+          throw new Error(
+            `CLOSEOUT_BATCH_RETRYABLE_FAILURE: batch=${batchIndex} failed=${retryableFailures.length} codes=${codes}`,
+          );
+        }
+
+        return {
+          totalRefundedCents: toSafeNumber(totalRefundedBigInt),
+          refundedWallets,
+          failedRefunds,
+          skippedZeroBalanceCount,
+          skippedRevokedFraudCount,
+        };
+      },
+    );
+
+    totalRefundedAllBigInt = addCents(totalRefundedAllBigInt, cents(batchResult.totalRefundedCents));
+    skippedZeroBalanceAll += batchResult.skippedZeroBalanceCount;
+    skippedRevokedFraudAll += batchResult.skippedRevokedFraudCount;
+    allRefundedWallets.push(...batchResult.refundedWallets);
+    allFailedRefunds.push(...batchResult.failedRefunds);
+  }
+
+  const refundStep: ProcessRefundsStepOutput = {
+    totalRefundedCents: toSafeNumber(totalRefundedAllBigInt),
+    refundedWallets: allRefundedWallets,
+    failedRefunds: allFailedRefunds,
+    skippedZeroBalanceCount: skippedZeroBalanceAll,
+    skippedRevokedFraudCount: skippedRevokedFraudAll,
+  };
 
   // Paso 5 — Emitir resumen de auditoría JSON serializable (cero PII / cero secretos en logs)
   const auditStep = await step.do<CashlessCloseoutAuditRecord>(

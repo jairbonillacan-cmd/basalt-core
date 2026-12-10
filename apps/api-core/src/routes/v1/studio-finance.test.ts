@@ -14,6 +14,7 @@ import {
 } from "@eventos/ticketing-domain";
 import { Hono } from "hono";
 import { describe, expect, it } from "vitest";
+import { TEST_UNBOUND_FETCHER, createMockServiceFetcher } from "../../test-env-helpers";
 import {
   InMemoryAuthStore,
   SESSION_COOKIE_NAME,
@@ -41,14 +42,17 @@ function createTestEnv(): Env {
     BETTER_AUTH_URL: "http://127.0.0.1:8787",
     TURNSTILE_ALLOWED_HOSTNAMES: "eventos.now,studio.eventos.now",
     EMAIL_FROM_TRANSACTIONAL: "tickets@eventos.now",
+    WORKFLOWS_SVC: TEST_UNBOUND_FETCHER,
+    REALTIME: TEST_UNBOUND_FETCHER,
   };
 }
 
 function createFinanceHarness(opts?: {
   readonly dispatchDelayMs?: number | undefined;
   readonly onDispatch?: ((input: RefundWorkflowDispatchInput) => void) | undefined;
+  readonly omitWorkflowDispatcher?: boolean | undefined;
   readonly signingSecretOverride?: string | null | undefined;
-  readonly envOverride?: Record<string, string | undefined> | undefined;
+  readonly envOverride?: Record<string, string | Fetcher | undefined> | undefined;
 }) {
   const authStore = new InMemoryAuthStore();
   const financeStore = createStudioFinanceStore({ seedDemoData: false });
@@ -81,16 +85,20 @@ function createFinanceHarness(opts?: {
         ? { signingSecretOverride: resolvedSigningOverride }
         : {}),
       now: () => nowMs,
-      workflowDispatcher: {
-        async triggerRefundAndRevoke(input) {
-          opts?.onDispatch?.(input);
-          dispatchedCalls.push(input);
-          if (opts?.dispatchDelayMs && opts.dispatchDelayMs > 0) {
-            await new Promise((resolve) => setTimeout(resolve, opts.dispatchDelayMs));
-          }
-          return { workflowId: `refund-${input.orderId}` };
-        },
-      },
+      ...(opts?.omitWorkflowDispatcher
+        ? {}
+        : {
+            workflowDispatcher: {
+              async triggerRefundAndRevoke(input) {
+                opts?.onDispatch?.(input);
+                dispatchedCalls.push(input);
+                if (opts?.dispatchDelayMs && opts.dispatchDelayMs > 0) {
+                  await new Promise((resolve) => setTimeout(resolve, opts.dispatchDelayMs));
+                }
+                return { workflowId: `refund-${input.orderId}` };
+              },
+            },
+          }),
     }),
   );
 
@@ -866,5 +874,156 @@ describe("@rf05-refund - Studio Finance API (RBAC + Step-Up + CSRF + Anti-TOCTOU
     expect(apiErrorEnvelopeSchema.parse(await resShort.json()).error.code).toBe(
       "EXPORT_CONFIG_MISSING",
     );
+  });
+
+  it("AUD2-08 & AUD2-02: fails closed (503 REFUND_WORKFLOW_UNAVAILABLE) in non-dev without WORKFLOWS_SVC without mutating order/nonces, uses deterministic refund-${orderId} key, and revokes descendant tickets added via addTicketToOrder", async () => {
+    // 1. Production without workflowDispatcher or WORKFLOWS_SVC -> 503 REFUND_WORKFLOW_UNAVAILABLE, order stays paid, 0 nonces revoked
+    const hFailClosed = createFinanceHarness({
+      omitWorkflowDispatcher: true,
+      envOverride: { ENVIRONMENT: "production" },
+    });
+    const orgFc = hFailClosed.seedOrg("prod-no-wf", "Prod No Workflow");
+    const eventFc = generateUuidV7();
+    hFailClosed.financeStore.seedEvent({
+      id: eventFc,
+      organizationId: orgFc,
+      title: "Show Sin Workflow",
+      status: "published",
+      cancelledAtIso: null,
+    });
+    const { orderId: fcOrderId, tickets: fcTickets } = hFailClosed.seedPaidOrder({
+      orgId: orgFc,
+      eventId: eventFc,
+      orderCode: "EV-NOWF-01",
+      paidAmountCents: 150_000,
+    });
+    const ownerFc = await hFailClosed.createSession({
+      email: "owner@nowf.mx",
+      orgId: orgFc,
+      role: "owner",
+      stepUpVerified: true,
+    });
+
+    const failClosedRes = await hFailClosed.request(
+      `/api/v1/studio/orgs/${orgFc}/orders/${fcOrderId}/refund`,
+      {
+        method: "POST",
+        cookie: ownerFc.cookie,
+        idempotencyKey: "refund-prod-no-wf-001",
+        body: { amountCents: 150_000, reason: "refund" },
+      },
+    );
+    expect(failClosedRes.status).toBe(503);
+    expect(apiErrorEnvelopeSchema.parse(await failClosedRes.json()).error.code).toBe(
+      "REFUND_WORKFLOW_UNAVAILABLE",
+    );
+    expect(hFailClosed.financeStore.getOrderForOrg(orgFc, fcOrderId)?.status).toBe("paid");
+    expect(hFailClosed.financeStore.isNonceRevoked(eventFc, fcTickets[0]!.qrNonceB64Url)).toBe(
+      false,
+    );
+
+    // 2. Deterministic idempotencyKey `refund-${orderId}` + descendant ticket T2 added via addTicketToOrder is also revoked
+    const hOk = createFinanceHarness({
+      envOverride: { ENVIRONMENT: "production" },
+    });
+    const orgOk = hOk.seedOrg("prod-det-key", "Prod Det Key");
+    const eventOk = generateUuidV7();
+    hOk.financeStore.seedEvent({
+      id: eventOk,
+      organizationId: orgOk,
+      title: "Show Con Transfer",
+      status: "published",
+      cancelledAtIso: null,
+    });
+    const { orderId: okOrderId } = hOk.seedPaidOrder({
+      orgId: orgOk,
+      eventId: eventOk,
+      orderCode: "EV-DETKEY-01",
+      paidAmountCents: 120_000,
+    });
+    const descendantNonce = encodeBase64Url(generateQrNonce());
+    const descendantTicketId = generateUuidV7();
+    expect(
+      hOk.financeStore.addTicketToOrder(okOrderId, {
+        ticketId: descendantTicketId,
+        orderId: okOrderId,
+        eventId: eventOk,
+        organizationId: orgOk,
+        qrNonceB64Url: descendantNonce,
+        status: "valid",
+      }),
+    ).toBe(true);
+
+    const ownerOk = await hOk.createSession({
+      email: "owner@detkey.mx",
+      orgId: orgOk,
+      role: "owner",
+      stepUpVerified: true,
+    });
+    const refundRes = await hOk.request(
+      `/api/v1/studio/orgs/${orgOk}/orders/${okOrderId}/refund`,
+      {
+        method: "POST",
+        cookie: ownerOk.cookie,
+        idempotencyKey: "client-random-http-idem-key-9999",
+        body: { amountCents: 120_000, reason: "refund" },
+      },
+    );
+    expect(refundRes.status).toBe(200);
+    expect(hOk.dispatchedCalls).toHaveLength(1);
+    expect(hOk.dispatchedCalls[0]!.idempotencyKey).toBe(`refund-${okOrderId}`);
+    expect(hOk.financeStore.isNonceRevoked(eventOk, descendantNonce)).toBe(true);
+
+    // 3. Finding #1 Ratchet: env.WORKFLOWS_SVC.triggerRefundAndRevoke receives exact RefundRevokeParams
+    //    `tickets: [{ ticketId, qrNonceB64Url }]` (matching validateRefundParams in workflows-worker)
+    const wfBindingPayloads: Array<Record<string, unknown>> = [];
+    const hWfBinding = createFinanceHarness({
+      omitWorkflowDispatcher: true,
+      envOverride: {
+        ENVIRONMENT: "production",
+        WORKFLOWS_SVC: createMockServiceFetcher({
+          async triggerRefundAndRevoke(payload: Record<string, unknown>) {
+            wfBindingPayloads.push(payload);
+            return { workflowId: `refund-${String(payload["orderId"])}` };
+          },
+        }),
+      },
+    });
+    const orgWf = hWfBinding.seedOrg("prod-wf-contract", "Prod WF Contract");
+    const eventWf = generateUuidV7();
+    hWfBinding.financeStore.seedEvent({
+      id: eventWf,
+      organizationId: orgWf,
+      title: "Show WF Contract",
+      status: "published",
+      cancelledAtIso: null,
+    });
+    const { orderId: wfOrderId, tickets: wfTickets } = hWfBinding.seedPaidOrder({
+      orgId: orgWf,
+      eventId: eventWf,
+      orderCode: "EV-WFCT-01",
+      paidAmountCents: 90_000,
+    });
+    const ownerWf = await hWfBinding.createSession({
+      email: "owner@wfcontract.mx",
+      orgId: orgWf,
+      role: "owner",
+      stepUpVerified: true,
+    });
+    const wfRes = await hWfBinding.request(
+      `/api/v1/studio/orgs/${orgWf}/orders/${wfOrderId}/refund`,
+      {
+        method: "POST",
+        cookie: ownerWf.cookie,
+        idempotencyKey: "refund-wf-contract-001",
+        body: { amountCents: 90_000, reason: "refund" },
+      },
+    );
+    expect(wfRes.status).toBe(200);
+    expect(wfBindingPayloads).toHaveLength(1);
+    expect(wfBindingPayloads[0]?.["tickets"]).toEqual(
+      wfTickets.map((t) => ({ ticketId: t.ticketId, qrNonceB64Url: t.qrNonceB64Url })),
+    );
+    expect(wfBindingPayloads[0]?.["revokedNonces"]).toBeUndefined();
   });
 });

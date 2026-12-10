@@ -131,6 +131,7 @@ export interface EventCatalogDefinition {
     readonly trustTier: 1 | 2 | 3;
   };
   readonly status: "published" | "sold_out" | "past" | "cancelled";
+  readonly waitingRoomActive?: boolean | undefined;
   readonly imageSrc: string;
   readonly imageAlt: string;
   readonly accentColor: string;
@@ -195,6 +196,11 @@ export interface InventoryCoordinatorAdapter {
     holdToken: string,
     orderId: string,
   ): Promise<{ readonly finalized: boolean; readonly seq: number }>;
+  extendInventoryHold?(
+    eventId: string,
+    holdToken: string,
+    newTtlSeconds: number,
+  ): Promise<{ readonly extended: boolean; readonly expiresAtMs?: number | undefined; readonly reason?: string | undefined }>;
   getAvailability(eventId: string): Promise<InventoryAvailabilitySnapshot>;
   runAlarm?(
     eventId: string,
@@ -222,6 +228,11 @@ interface RealtimeServiceBindingLike {
     holdToken: string,
     orderId: string,
   ): Promise<{ readonly finalized: boolean; readonly seq: number }>;
+  extendInventoryHold?(
+    eventId: string,
+    holdToken: string,
+    newTtlSeconds: number,
+  ): Promise<{ readonly extended: boolean; readonly expiresAtMs?: number | undefined; readonly reason?: string | undefined }>;
   getEventSnapshot(eventId: string): Promise<{
     readonly seq: number;
     readonly activeHoldsCount: number;
@@ -239,7 +250,7 @@ interface StoredDoActiveHold {
   readonly holdToken: string;
   readonly sessionId: string;
   readonly items: readonly InventoryHoldItem[];
-  readonly expiresAtMs: number;
+  expiresAtMs: number;
 }
 
 interface StoredDoEventState {
@@ -508,6 +519,8 @@ export class InMemoryInventoryCoordinatorAdapter implements InventoryCoordinator
       return { finalized: already.orderId === orderId, seq: already.seq };
     }
 
+    this.expireDueHoldsSync(eventId, state);
+
     const hold = state.activeHolds.get(holdToken);
     if (!hold) {
       return { finalized: false, seq: state.seq };
@@ -534,6 +547,33 @@ export class InMemoryInventoryCoordinatorAdapter implements InventoryCoordinator
     state.finalizedHolds.set(holdToken, { orderId, seq: state.seq });
     this.recomputeNextAlarm(state);
     return { finalized: true, seq: state.seq };
+  }
+
+  async extendInventoryHold(
+    eventId: string,
+    holdToken: string,
+    newTtlSeconds: number,
+  ): Promise<{
+    readonly extended: boolean;
+    readonly expiresAtMs?: number | undefined;
+    readonly reason?: string | undefined;
+  }> {
+    const state = this.events.get(eventId);
+    if (!state) return { extended: false, reason: "event_not_found" };
+    if (!Number.isFinite(newTtlSeconds) || newTtlSeconds < 60 || newTtlSeconds > 86_400) {
+      return { extended: false, reason: "invalid_ttl" };
+    }
+    this.expireDueHoldsSync(eventId, state);
+    const hold = state.activeHolds.get(holdToken);
+    if (!hold) {
+      return { extended: false, reason: "hold_not_active" };
+    }
+    const candidateExpiresAtMs = this.nowFn() + Math.floor(newTtlSeconds) * 1_000;
+    if (candidateExpiresAtMs > hold.expiresAtMs) {
+      hold.expiresAtMs = candidateExpiresAtMs;
+      this.recomputeNextAlarm(state);
+    }
+    return { extended: true, expiresAtMs: hold.expiresAtMs };
   }
 
   async getAvailability(eventId: string): Promise<InventoryAvailabilitySnapshot> {
@@ -579,6 +619,7 @@ function readRealtimeBinding(env: Env | undefined): RealtimeServiceBindingLike |
   const createHoldFn: unknown = Reflect.get(candidate, "createHold");
   const releaseHoldFn: unknown = Reflect.get(candidate, "releaseHold");
   const markHoldSoldFn: unknown = Reflect.get(candidate, "markHoldSold");
+  const extendHoldFn: unknown = Reflect.get(candidate, "extendInventoryHold");
   const getSnapshotFn: unknown = Reflect.get(candidate, "getEventSnapshot");
   if (
     typeof createHoldFn !== "function" ||
@@ -600,6 +641,16 @@ function readRealtimeBinding(env: Env | undefined): RealtimeServiceBindingLike |
             markHoldSoldFn.call(candidate, eventId, holdToken, orderId) as Promise<{
               readonly finalized: boolean;
               readonly seq: number;
+            }>,
+        }
+      : {}),
+    ...(typeof extendHoldFn === "function"
+      ? {
+          extendInventoryHold: (eventId: string, holdToken: string, newTtlSeconds: number) =>
+            extendHoldFn.call(candidate, eventId, holdToken, newTtlSeconds) as Promise<{
+              readonly extended: boolean;
+              readonly expiresAtMs?: number | undefined;
+              readonly reason?: string | undefined;
             }>,
         }
       : {}),
@@ -633,6 +684,12 @@ function createRealtimeBindingAdapter(
       ? {
           markHoldSold: (eventId: string, holdToken: string, orderId: string) =>
             binding.markHoldSold!(eventId, holdToken, orderId),
+        }
+      : {}),
+    ...(binding.extendInventoryHold
+      ? {
+          extendInventoryHold: (eventId: string, holdToken: string, newTtlSeconds: number) =>
+            binding.extendInventoryHold!(eventId, holdToken, newTtlSeconds),
         }
       : {}),
     getAvailability: async (eventId) => {
@@ -1318,7 +1375,7 @@ interface StoredHoldRecord {
   status: "active" | "converted" | "released" | "expired";
   readonly rpCode: string | null;
   readonly createdAtMs: number;
-  readonly expiresAtMs: number;
+  expiresAtMs: number;
   readonly seq: number;
   readonly items: readonly HoldItemDto[];
   readonly promoCodeApplied: string | null;
@@ -1351,12 +1408,43 @@ interface InFlightIdempotencyEntry {
   readonly promise: Promise<InFlightHoldOutcome>;
 }
 
+type QueuePassVerifyResult =
+  | { readonly ok: true; readonly status?: number | undefined; readonly expiresAt?: string | undefined }
+  | {
+      readonly ok: false;
+      readonly status?: number | undefined;
+      readonly code:
+        | "QUEUE_PASS_REQUIRED"
+        | "QUEUE_PASS_INVALID"
+        | "QUEUE_PASS_EXPIRED"
+        | "QUEUE_PASS_EVENT_MISMATCH"
+        | "QUEUE_PASS_SESSION_MISMATCH"
+        | "QUEUE_PASS_REPLAYED"
+        | "QUEUE_PASS_VERIFIER_UNAVAILABLE";
+      readonly message?: string | undefined;
+      readonly reason?: string | undefined;
+    };
+
+export type VerifyQueuePassFn = (
+  input: { readonly eventId: string; readonly sessionId: string; readonly token: string },
+  env?: Env,
+) => Promise<QueuePassVerifyResult>;
+
 export interface HoldsRuntimeController {
   markHoldSold(
     holdId: string,
     orderId: string,
     env?: Env,
   ): Promise<{ readonly finalized: boolean; readonly seq: number }>;
+  extendHold(
+    holdId: string,
+    newTtlSeconds: number,
+    env?: Env,
+  ): Promise<{
+    readonly extended: boolean;
+    readonly expiresAtMs?: number | undefined;
+    readonly reason?: string | undefined;
+  }>;
   upsertEvent(event: EventCatalogDefinition): void;
   setEventStatus(eventId: string, status: EventCatalogDefinition["status"]): void;
   getEventById(eventId: string): EventCatalogDefinition | null;
@@ -1366,6 +1454,7 @@ interface CreateHoldsRoutesOptions {
   readonly events?: readonly EventCatalogDefinition[] | undefined;
   readonly inventoryAdapter?: InventoryCoordinatorAdapter | undefined;
   readonly checkoutStore?: CheckoutStore | undefined;
+  readonly verifyQueuePass?: VerifyQueuePassFn | undefined;
   readonly onControllerReady?: ((controller: HoldsRuntimeController) => void) | undefined;
   readonly turnstileFetchImpl?: TurnstileFetchLike | undefined;
   readonly turnstileReplayStore?: TurnstileReplayStore | undefined;
@@ -1742,21 +1831,64 @@ export function createHoldsRoutes(options: CreateHoldsRoutesOptions = {}): Hono<
     return defaultAdapter;
   };
 
+  const resolveQueuePassVerifier = (env: Env | undefined): VerifyQueuePassFn | null => {
+    if (options.verifyQueuePass) return options.verifyQueuePass;
+    if (!env) return null;
+    const realtimeCandidate: unknown = Reflect.get(env, "REALTIME");
+    if (!realtimeCandidate || typeof realtimeCandidate !== "object") return null;
+    const verifyFn: unknown = Reflect.get(realtimeCandidate, "verifyQueuePass");
+    if (typeof verifyFn !== "function") return null;
+    return async (input) => {
+      const rpcRes = await (
+        verifyFn as (args: {
+          readonly token: string;
+          readonly expectedEventId: string;
+          readonly expectedSessionId: string;
+        }) => Promise<QueuePassVerifyResult>
+      ).call(realtimeCandidate, {
+        token: input.token,
+        expectedEventId: input.eventId,
+        expectedSessionId: input.sessionId,
+      });
+      if (rpcRes.ok) return rpcRes;
+      return {
+        ...rpcRes,
+        message: rpcRes.message ?? rpcRes.reason ?? "Pase de fila virtual inválido o expirado.",
+      };
+    };
+  };
+
   const controller: HoldsRuntimeController = {
     async markHoldSold(holdId: string, orderId: string, env?: Env) {
       const hold = holdsById.get(holdId);
-      if (hold) {
-        hold.status = "converted";
-      }
       const eventId = hold?.eventId ?? options.checkoutStore?.getHold(holdId)?.eventId;
       if (!eventId) {
         return { finalized: false, seq: 0 };
       }
       const adapter = resolveInventoryAdapter(env);
-      if (adapter.markHoldSold) {
-        return adapter.markHoldSold(eventId, holdId, orderId);
+      const result = adapter.markHoldSold
+        ? await adapter.markHoldSold(eventId, holdId, orderId)
+        : { finalized: true, seq: 0 };
+      if (result.finalized && hold) {
+        hold.status = "converted";
       }
-      return { finalized: true, seq: 0 };
+      return result;
+    },
+    async extendHold(holdId: string, newTtlSeconds: number, env?: Env) {
+      const hold = holdsById.get(holdId);
+      const eventId = hold?.eventId ?? options.checkoutStore?.getHold(holdId)?.eventId;
+      if (!eventId) {
+        return { extended: false, reason: "hold_not_found" };
+      }
+      const adapter = resolveInventoryAdapter(env);
+      if (!adapter.extendInventoryHold) {
+        return { extended: false, reason: "extend_unsupported" };
+      }
+      const result = await adapter.extendInventoryHold(eventId, holdId, newTtlSeconds);
+      if (result.extended && hold && result.expiresAtMs !== undefined) {
+        hold.expiresAtMs = result.expiresAtMs;
+      }
+      return result;
     },
     upsertEvent(event: EventCatalogDefinition) {
       const prev = eventsById.get(event.id);
@@ -1863,7 +1995,7 @@ export function createHoldsRoutes(options: CreateHoldsRoutesOptions = {}): Hono<
       {
         eventId: detail.id,
         status: detail.status,
-        waitingRoomActive: false,
+        waitingRoomActive: event.waitingRoomActive === true,
         seq: detail.availabilitySeq,
         releases: detail.ticketTypes.flatMap((tt) =>
           tt.phases.map((p) => ({
@@ -2116,6 +2248,55 @@ export function createHoldsRoutes(options: CreateHoldsRoutesOptions = {}): Hono<
           "Este evento no se encuentra disponible para venta.",
           false,
         );
+      }
+
+      // AUD2-07: Cuando la fila virtual está activa en el evento, exigir y verificar X-Queue-Pass (fail-closed)
+      if (event.waitingRoomActive === true) {
+        const queuePassToken = c.req.header("X-Queue-Pass")?.trim() ?? "";
+        if (!queuePassToken) {
+          finalOutcome = failOutcome(
+            403,
+            "QUEUE_PASS_REQUIRED",
+            "Este evento requiere un pase de fila virtual (X-Queue-Pass) vigente para reservar.",
+            false,
+          );
+          return holdsErrorResponse(
+            c,
+            403,
+            "QUEUE_PASS_REQUIRED",
+            "Este evento requiere un pase de fila virtual (X-Queue-Pass) vigente para reservar.",
+            false,
+          );
+        }
+
+        const queueVerifier = resolveQueuePassVerifier(c.env);
+        if (!queueVerifier) {
+          finalOutcome = failOutcome(
+            503,
+            "QUEUE_PASS_VERIFIER_UNAVAILABLE",
+            "El servicio de verificación de fila virtual no está disponible.",
+            true,
+          );
+          return holdsErrorResponse(
+            c,
+            503,
+            "QUEUE_PASS_VERIFIER_UNAVAILABLE",
+            "El servicio de verificación de fila virtual no está disponible.",
+            true,
+          );
+        }
+
+        const qpResult = await queueVerifier(
+          { eventId: event.id, sessionId, token: queuePassToken },
+          c.env,
+        );
+        if (!qpResult.ok) {
+          const qpStatus = qpResult.status === 503 ? 503 : 403;
+          const qpMessage =
+            qpResult.message ?? qpResult.reason ?? "Pase de fila virtual inválido o expirado.";
+          finalOutcome = failOutcome(qpStatus, qpResult.code, qpMessage, qpStatus === 503);
+          return holdsErrorResponse(c, qpStatus, qpResult.code, qpMessage, qpStatus === 503);
+        }
       }
 
       const adapter = resolveInventoryAdapter(c.env);
@@ -2828,13 +3009,19 @@ export function createHoldsRoutes(options: CreateHoldsRoutesOptions = {}): Hono<
     if (!auth.ok) return auth.response;
 
     const checkoutHold = options.checkoutStore?.getHold(auth.hold.holdId);
-    if (auth.hold.status === "converted" || checkoutHold?.status === "converted") {
-      auth.hold.status = "converted";
+    if (
+      auth.hold.status === "converted" ||
+      checkoutHold?.status === "converting" ||
+      checkoutHold?.status === "converted"
+    ) {
+      if (checkoutHold?.status === "converted") {
+        auth.hold.status = "converted";
+      }
       return holdsErrorResponse(
         c,
         409,
         "HOLD_ALREADY_CONVERTED",
-        "Esta reserva ya fue convertida en orden y no puede liberarse.",
+        "Esta reserva ya fue convertida o está en proceso de checkout y no puede liberarse.",
         false,
         checkoutHold?.convertedOrderId ? { order_id: checkoutHold.convertedOrderId } : undefined,
       );
@@ -2844,11 +3031,39 @@ export function createHoldsRoutes(options: CreateHoldsRoutesOptions = {}): Hono<
     const adapter = resolveInventoryAdapter(c.env);
     await syncSingleHoldExpiration(adapter, auth.hold, nowMs);
 
+    // Re-verificar después del await por si una sesión de checkout inició la conversión concurrentemente
+    const checkoutHoldAfterAwait = options.checkoutStore?.getHold(auth.hold.holdId);
+    if (
+      checkoutHoldAfterAwait?.status === "converting" ||
+      checkoutHoldAfterAwait?.status === "converted"
+    ) {
+      return holdsErrorResponse(
+        c,
+        409,
+        "HOLD_ALREADY_CONVERTED",
+        "Esta reserva ya fue convertida o está en proceso de checkout y no puede liberarse.",
+        false,
+        checkoutHoldAfterAwait.convertedOrderId
+          ? { order_id: checkoutHoldAfterAwait.convertedOrderId }
+          : undefined,
+      );
+    }
+
     if (auth.hold.status === "active") {
-      await adapter.releaseHold(auth.hold.eventId, auth.hold.holdId);
+      // Transición síncrona ANTES del await para cerrar carrera TOCTOU contra POST /checkout/sessions
       auth.hold.status = "released";
-      if (checkoutHold && checkoutHold.status === "active") {
+      const hadActiveCheckoutHold = checkoutHoldAfterAwait?.status === "active";
+      if (hadActiveCheckoutHold) {
         options.checkoutStore?.markHoldStatus(auth.hold.holdId, "released");
+      }
+      try {
+        await adapter.releaseHold(auth.hold.eventId, auth.hold.holdId);
+      } catch (err) {
+        auth.hold.status = "active";
+        if (hadActiveCheckoutHold) {
+          options.checkoutStore?.markHoldStatus(auth.hold.holdId, "active");
+        }
+        throw err;
       }
       releasePromoUsage(auth.hold);
 

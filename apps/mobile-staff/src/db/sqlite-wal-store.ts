@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS scan_journal (
   event_id                      TEXT NOT NULL REFERENCES event_manifests(event_id) ON DELETE CASCADE,
   ticket_id                     TEXT NOT NULL,
   qr_nonce                      TEXT NOT NULL,
+  qr_payload                    TEXT NOT NULL,
   device_id                     TEXT NOT NULL,
   gate_name                     TEXT NOT NULL,
   scanned_at_ms                 INTEGER NOT NULL,
@@ -80,6 +81,34 @@ CREATE TABLE IF NOT EXISTS sync_checkpoints (
   last_sync_at_ms     INTEGER NOT NULL,
   last_server_time_ms INTEGER
 );
+
+CREATE TABLE IF NOT EXISTS cashless_wallet_snapshots (
+  event_id              TEXT NOT NULL,
+  ticket_id             TEXT NOT NULL,
+  cached_balance_cents  INTEGER NOT NULL CHECK (cached_balance_cents >= 0),
+  revoked               INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0, 1)),
+  synced_at_ms          INTEGER NOT NULL,
+  PRIMARY KEY (event_id, ticket_id)
+);
+
+CREATE TABLE IF NOT EXISTS cashless_offline_outbox (
+  idempotency_key       TEXT PRIMARY KEY,
+  event_id              TEXT NOT NULL,
+  ticket_id             TEXT NOT NULL,
+  qr_nonce              TEXT NOT NULL,
+  amount_cents          INTEGER NOT NULL CHECK (amount_cents > 0),
+  items_summary         TEXT NOT NULL,
+  device_id             TEXT NOT NULL,
+  device_sig            TEXT NOT NULL,
+  offline_seq           INTEGER NOT NULL,
+  captured_at_ms        INTEGER NOT NULL,
+  sync_state            TEXT NOT NULL CHECK (sync_state IN ('pending_sync', 'synced_applied', 'synced_replayed', 'synced_rejected')),
+  server_seq            INTEGER,
+  rejection_code        TEXT,
+  debt_flagged          INTEGER NOT NULL DEFAULT 0 CHECK (debt_flagged IN (0, 1))
+);
+CREATE INDEX IF NOT EXISTS idx_cashless_outbox_pending
+  ON cashless_offline_outbox(event_id, ticket_id, sync_state, offline_seq ASC);
 `.trim();
 
 export type LocalTicketKind = "general" | "seated" | "table" | "cortesia" | "addon";
@@ -149,6 +178,7 @@ export interface ScanJournalEntry {
   readonly eventId: string;
   readonly ticketId: string;
   readonly qrNonce: string;
+  readonly qrPayload: string;
   readonly deviceId: string;
   readonly gateName: string;
   readonly scannedAtMs: number;
@@ -160,6 +190,37 @@ export interface ScanJournalEntry {
   readonly conflictWinnerGateName: string | null;
   readonly conflictWinnerScannedAtMs: number | null;
   readonly createdAtMs: number;
+}
+
+export interface CashlessWalletSnapshotRecord {
+  readonly eventId: string;
+  readonly ticketId: string;
+  readonly cachedBalanceCents: number;
+  readonly revoked: boolean;
+  readonly syncedAtMs: number;
+}
+
+export type CashlessOutboxSyncState =
+  | "pending_sync"
+  | "synced_applied"
+  | "synced_replayed"
+  | "synced_rejected";
+
+export interface CashlessOfflineOutboxStoreRecord {
+  readonly idempotencyKey: string;
+  readonly eventId: string;
+  readonly ticketId: string;
+  readonly qrNonce: string;
+  readonly amountCents: number;
+  readonly itemsSummary: string;
+  readonly deviceId: string;
+  readonly deviceSig: string;
+  readonly offlineSeq: number;
+  readonly capturedAtMs: number;
+  readonly syncState: CashlessOutboxSyncState;
+  readonly serverSeq: number | null;
+  readonly rejectionCode: string | null;
+  readonly debtFlagged: boolean;
 }
 
 export interface SyncCheckpoint {
@@ -193,6 +254,7 @@ export interface AtomicCheckInInput {
   readonly eventId: string;
   readonly ticketId: string;
   readonly qrNonce: string;
+  readonly qrPayload: string;
   readonly keyVersion: number;
   readonly deviceId: string;
   readonly gateName: string;
@@ -283,6 +345,16 @@ export interface SqliteWalDriver {
   ): readonly ScanJournalEntry[];
   getSyncCheckpoint(eventId: string): SyncCheckpoint | null;
   listScanJournal(eventId: string): readonly ScanJournalEntry[];
+
+  // AUD3-11: Persistencia WAL durable de Cashless POS (`cashless_wallet_snapshots` + `cashless_offline_outbox`)
+  upsertCashlessWalletSnapshot(snapshot: CashlessWalletSnapshotRecord): void;
+  getCashlessWalletSnapshot(eventId: string, ticketId: string): CashlessWalletSnapshotRecord | null;
+  listCashlessWalletSnapshots(eventId?: string): readonly CashlessWalletSnapshotRecord[];
+  upsertCashlessOutboxRecord(record: CashlessOfflineOutboxStoreRecord): void;
+  deleteCashlessOutboxRecord(idempotencyKey: string): void;
+  getCashlessOutboxRecord(idempotencyKey: string): CashlessOfflineOutboxStoreRecord | null;
+  listCashlessOutboxRecords(eventId?: string): readonly CashlessOfflineOutboxStoreRecord[];
+  getMaxCashlessOfflineSeq(deviceId: string): number;
 }
 
 interface EventWalPartition {
@@ -381,6 +453,8 @@ export class InMemoryWalStaffStore implements SqliteWalDriver {
 
   private initialized = false;
   private readonly partitions = new Map<string, EventWalPartition>();
+  private readonly cashlessSnapshots = new Map<string, CashlessWalletSnapshotRecord>();
+  private readonly cashlessOutboxByKey = new Map<string, CashlessOfflineOutboxStoreRecord>();
 
   constructor() {
     this.initialize();
@@ -743,6 +817,7 @@ export class InMemoryWalStaffStore implements SqliteWalDriver {
       eventId: input.eventId,
       ticketId: input.ticketId,
       qrNonce: input.qrNonce,
+      qrPayload: input.qrPayload,
       deviceId: input.deviceId,
       gateName: input.gateName,
       scannedAtMs: input.scannedAtMs,
@@ -1023,5 +1098,105 @@ export class InMemoryWalStaffStore implements SqliteWalDriver {
     return Array.from(partition.scanJournalById.values()).sort((a, b) =>
       compareCheckInPrecedence(a, b),
     );
+  }
+
+  upsertCashlessWalletSnapshot(snapshot: CashlessWalletSnapshotRecord): void {
+    this.assertInitialized();
+    if (!isValidUuid(snapshot.eventId) || !isValidUuid(snapshot.ticketId)) {
+      throw new RangeError("eventId y ticketId deben ser UUIDs válidos en cashless_wallet_snapshots.");
+    }
+    if (!Number.isSafeInteger(snapshot.cachedBalanceCents) || snapshot.cachedBalanceCents < 0) {
+      throw new RangeError(`cachedBalanceCents inválido: ${snapshot.cachedBalanceCents}`);
+    }
+    assertValidTimestampMs(snapshot.syncedAtMs, "syncedAtMs");
+    this.cashlessSnapshots.set(`${snapshot.eventId}:${snapshot.ticketId}`, {
+      eventId: snapshot.eventId,
+      ticketId: snapshot.ticketId,
+      cachedBalanceCents: snapshot.cachedBalanceCents,
+      revoked: Boolean(snapshot.revoked),
+      syncedAtMs: snapshot.syncedAtMs,
+    });
+  }
+
+  getCashlessWalletSnapshot(eventId: string, ticketId: string): CashlessWalletSnapshotRecord | null {
+    this.assertInitialized();
+    return this.cashlessSnapshots.get(`${eventId}:${ticketId}`) ?? null;
+  }
+
+  listCashlessWalletSnapshots(eventId?: string): readonly CashlessWalletSnapshotRecord[] {
+    this.assertInitialized();
+    const out: CashlessWalletSnapshotRecord[] = [];
+    for (const snap of this.cashlessSnapshots.values()) {
+      if (eventId === undefined || snap.eventId === eventId) {
+        out.push(snap);
+      }
+    }
+    return out;
+  }
+
+  upsertCashlessOutboxRecord(record: CashlessOfflineOutboxStoreRecord): void {
+    this.assertInitialized();
+    if (!record.idempotencyKey || !isValidUuid(record.eventId) || !isValidUuid(record.ticketId)) {
+      throw new RangeError("Identificadores inválidos en cashless_offline_outbox.");
+    }
+    if (!Number.isSafeInteger(record.amountCents) || record.amountCents <= 0) {
+      throw new RangeError(`amountCents inválido en cashless_offline_outbox: ${record.amountCents}`);
+    }
+    if (!Number.isSafeInteger(record.offlineSeq) || record.offlineSeq < 1) {
+      throw new RangeError(`offlineSeq inválido en cashless_offline_outbox: ${record.offlineSeq}`);
+    }
+    assertValidTimestampMs(record.capturedAtMs, "capturedAtMs");
+    this.cashlessOutboxByKey.set(record.idempotencyKey, {
+      idempotencyKey: record.idempotencyKey,
+      eventId: record.eventId,
+      ticketId: record.ticketId,
+      qrNonce: record.qrNonce,
+      amountCents: record.amountCents,
+      itemsSummary: record.itemsSummary,
+      deviceId: record.deviceId,
+      deviceSig: record.deviceSig,
+      offlineSeq: record.offlineSeq,
+      capturedAtMs: record.capturedAtMs,
+      syncState: record.syncState,
+      serverSeq: record.serverSeq,
+      rejectionCode: record.rejectionCode,
+      debtFlagged: Boolean(record.debtFlagged),
+    });
+  }
+
+  deleteCashlessOutboxRecord(idempotencyKey: string): void {
+    this.assertInitialized();
+    this.cashlessOutboxByKey.delete(idempotencyKey);
+  }
+
+  getCashlessOutboxRecord(idempotencyKey: string): CashlessOfflineOutboxStoreRecord | null {
+    this.assertInitialized();
+    return this.cashlessOutboxByKey.get(idempotencyKey) ?? null;
+  }
+
+  listCashlessOutboxRecords(eventId?: string): readonly CashlessOfflineOutboxStoreRecord[] {
+    this.assertInitialized();
+    const out: CashlessOfflineOutboxStoreRecord[] = [];
+    for (const record of this.cashlessOutboxByKey.values()) {
+      if (eventId === undefined || record.eventId === eventId) {
+        out.push(record);
+      }
+    }
+    out.sort((a, b) => {
+      if (a.offlineSeq !== b.offlineSeq) return a.offlineSeq - b.offlineSeq;
+      return a.capturedAtMs - b.capturedAtMs;
+    });
+    return out;
+  }
+
+  getMaxCashlessOfflineSeq(deviceId: string): number {
+    this.assertInitialized();
+    let maxSeq = 0;
+    for (const record of this.cashlessOutboxByKey.values()) {
+      if (record.deviceId === deviceId && record.offlineSeq > maxSeq) {
+        maxSeq = record.offlineSeq;
+      }
+    }
+    return maxSeq;
   }
 }

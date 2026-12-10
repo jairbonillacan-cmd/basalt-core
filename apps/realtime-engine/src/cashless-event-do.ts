@@ -12,6 +12,11 @@
  */
 
 import { DurableObject } from "cloudflare:workers";
+import {
+  decodeBase64UrlStrict,
+  importEd25519PublicKey,
+  isValidUuid,
+} from "@eventos/ticketing-domain";
 
 export const CASHLESS_DEFAULT_OFFLINE_CAP_CENTS = 30_000;
 export const CASHLESS_DEFAULT_OFFLINE_MAX_TX_COUNT = 2;
@@ -22,6 +27,10 @@ const MIN_DEVICE_SIG_LEN = 16;
 const MAX_DEVICE_SIG_LEN = 256;
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const CONTROL_CHAR_RE = /[\r\n\0]/;
+const TEXT_ENCODER = new TextEncoder();
+const ED25519_SPKI_PREFIX = new Uint8Array([
+  0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+]);
 
 export interface CashlessDebitInput {
   readonly ticketId: string;
@@ -39,6 +48,7 @@ export type CashlessDebitResult =
     };
 
 export interface CashlessOfflineDebitInput {
+  readonly eventId?: string | undefined;
   readonly ticketId: string;
   readonly amountCents: number;
   readonly idempotencyKey: string;
@@ -46,6 +56,16 @@ export interface CashlessOfflineDebitInput {
   readonly deviceSig: string;
   readonly offlineSeq?: number | undefined;
   readonly capturedAtMs?: number | undefined;
+}
+
+export interface CashlessPosDeviceRegistrationResult {
+  readonly registered: true;
+  readonly deviceId: string;
+}
+
+export interface CashlessPosDeviceRevocationResult {
+  readonly revoked: boolean;
+  readonly deviceId: string;
 }
 
 export type CashlessOfflineDebitOutcome =
@@ -180,6 +200,36 @@ function isValidDeviceSig(value: unknown): value is string {
   return trimmed.length >= MIN_DEVICE_SIG_LEN && trimmed.length <= MAX_DEVICE_SIG_LEN;
 }
 
+function isStrictEd25519SpkiPublicKey(spkiB64Url: string): boolean {
+  const bytes = decodeBase64UrlStrict(spkiB64Url);
+  if (!bytes || bytes.byteLength !== 44) return false;
+  for (let i = 0; i < ED25519_SPKI_PREFIX.length; i += 1) {
+    if (bytes[i] !== ED25519_SPKI_PREFIX[i]) return false;
+  }
+  return true;
+}
+
+function buildOfflineDebitSigningMessage(input: {
+  readonly eventId: string;
+  readonly ticketId: string;
+  readonly amountCents: number;
+  readonly idempotencyKey: string;
+  readonly deviceId: string;
+  readonly offlineSeq: number;
+  readonly capturedAtMs: number;
+}): string {
+  return [
+    "cashless-offline-v1",
+    input.eventId,
+    input.ticketId,
+    String(input.amountCents),
+    input.idempotencyKey,
+    input.deviceId,
+    String(input.offlineSeq),
+    String(input.capturedAtMs),
+  ].join("|");
+}
+
 function toSafeBigIntNumber(value: bigint, label: string): number {
   if (value < -MAX_SAFE_BIGINT || value > MAX_SAFE_BIGINT) {
     throw new RangeError(`${label} excede entero seguro JS: ${value.toString()}`);
@@ -214,17 +264,39 @@ export class CashlessEventDO extends DurableObject<Env> {
 
         CREATE TABLE IF NOT EXISTS event_meta (
           singleton_id      INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+          event_id          TEXT,
           closeout_frozen   INTEGER NOT NULL DEFAULT 0 CHECK (closeout_frozen IN (0, 1)),
           frozen_at         INTEGER,
           offline_cap_cents INTEGER NOT NULL DEFAULT 30000 CHECK (offline_cap_cents >= 0),
           updated_at        INTEGER NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS authorized_pos_devices (
+          device_id              TEXT PRIMARY KEY,
+          public_key_spki_b64url TEXT NOT NULL,
+          revoked_at_ms          INTEGER,
+          created_at_ms          INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS offline_debit_tracker (
+          id               INTEGER PRIMARY KEY AUTOINCREMENT,
+          ticket_id        TEXT NOT NULL,
+          device_id        TEXT NOT NULL,
+          offline_seq      INTEGER NOT NULL,
+          amount_cents     INTEGER NOT NULL CHECK (amount_cents > 0),
+          reconciled_at_ms INTEGER NOT NULL,
+          UNIQUE (device_id, offline_seq)
+        );
+
         CREATE INDEX IF NOT EXISTS idx_tx_idempotency_ticket_seq
           ON tx_idempotency(ticket_id, seq ASC);
+        CREATE INDEX IF NOT EXISTS idx_offline_debit_tracker_ticket
+          ON offline_debit_tracker(ticket_id);
+        CREATE INDEX IF NOT EXISTS idx_offline_debit_tracker_device_seq
+          ON offline_debit_tracker(device_id, offline_seq DESC);
       `);
 
-      // Migración idempotente en caliente para instancias SQLite creadas antes de F3-001
+      // Migración idempotente en caliente para instancias SQLite creadas antes de F3-001 / AUD3-10
       const columns = this.ctx.storage.sql
         .exec<{ name: string }>("PRAGMA table_info(tx_idempotency)")
         .toArray();
@@ -243,9 +315,17 @@ export class CashlessEventDO extends DurableObject<Env> {
         this.ctx.storage.sql.exec("ALTER TABLE tx_idempotency ADD COLUMN device_sig TEXT");
       }
 
+      const metaColumns = this.ctx.storage.sql
+        .exec<{ name: string }>("PRAGMA table_info(event_meta)")
+        .toArray();
+      const metaColNames = new Set(metaColumns.map((c) => String(c.name)));
+      if (!metaColNames.has("event_id")) {
+        this.ctx.storage.sql.exec("ALTER TABLE event_meta ADD COLUMN event_id TEXT");
+      }
+
       this.ctx.storage.sql.exec(
-        `INSERT OR IGNORE INTO event_meta (singleton_id, closeout_frozen, frozen_at, offline_cap_cents, updated_at)
-         VALUES (1, 0, NULL, ?, ?)`,
+        `INSERT OR IGNORE INTO event_meta (singleton_id, event_id, closeout_frozen, frozen_at, offline_cap_cents, updated_at)
+         VALUES (1, NULL, 0, NULL, ?, ?)`,
         CASHLESS_DEFAULT_OFFLINE_CAP_CENTS,
         Date.now(),
       );
@@ -253,17 +333,24 @@ export class CashlessEventDO extends DurableObject<Env> {
   }
 
   private readEventMetaSync(): {
+    readonly eventId: string | null;
     readonly closeoutFrozen: boolean;
     readonly frozenAtMs: number | null;
     readonly offlineCapCents: number;
   } {
     const rows = this.ctx.storage.sql
-      .exec<{ closeout_frozen: number; frozen_at: number | null; offline_cap_cents: number }>(
-        "SELECT closeout_frozen, frozen_at, offline_cap_cents FROM event_meta WHERE singleton_id = 1",
+      .exec<{
+        event_id: string | null;
+        closeout_frozen: number;
+        frozen_at: number | null;
+        offline_cap_cents: number;
+      }>(
+        "SELECT event_id, closeout_frozen, frozen_at, offline_cap_cents FROM event_meta WHERE singleton_id = 1",
       )
       .toArray();
     if (rows.length === 0) {
       return {
+        eventId: null,
         closeoutFrozen: false,
         frozenAtMs: null,
         offlineCapCents: CASHLESS_DEFAULT_OFFLINE_CAP_CENTS,
@@ -271,10 +358,86 @@ export class CashlessEventDO extends DurableObject<Env> {
     }
     const row = rows[0]!;
     return {
+      eventId: row.event_id === null ? null : String(row.event_id),
       closeoutFrozen: Number(row.closeout_frozen) !== 0,
       frozenAtMs: row.frozen_at === null ? null : Number(row.frozen_at),
       offlineCapCents: Number(row.offline_cap_cents),
     };
+  }
+
+  /**
+   * Registra la llave pública Ed25519 SPKI autorizada de un dispositivo POS de barra (`AUD3-10`).
+   * Importa y valida la llave pública vía WebCrypto ANTES de tocar SQLite (cero `await` en `transactionSync`).
+   */
+  async registerPosDevice(
+    deviceId: string,
+    publicKeySpkiB64Url: string,
+    eventId?: string,
+  ): Promise<CashlessPosDeviceRegistrationResult> {
+    if (!isValidIdentifier(deviceId)) {
+      throw new RangeError("deviceId inválido en cashless registerPosDevice.");
+    }
+    const trimmedKey = typeof publicKeySpkiB64Url === "string" ? publicKeySpkiB64Url.trim() : "";
+    if (!isStrictEd25519SpkiPublicKey(trimmedKey)) {
+      throw new RangeError("publicKeySpkiB64Url debe ser una llave pública Ed25519 SPKI válida (44 bytes).");
+    }
+    if (eventId !== undefined && !isValidUuid(eventId)) {
+      throw new RangeError("eventId UUID inválido en cashless registerPosDevice.");
+    }
+    // Verifica que WebCrypto acepte la llave pública SPKI antes de persistir
+    await importEd25519PublicKey(trimmedKey);
+
+    const nowMs = Date.now();
+    return this.ctx.storage.transactionSync<CashlessPosDeviceRegistrationResult>(() => {
+      if (eventId !== undefined) {
+        const meta = this.readEventMetaSync();
+        if (meta.eventId !== null && meta.eventId !== eventId) {
+          throw new RangeError("EVENT_ID_MISMATCH: CashlessEventDO vinculado a otro eventId.");
+        }
+        if (meta.eventId === null) {
+          this.ctx.storage.sql.exec(
+            "UPDATE event_meta SET event_id = ?, updated_at = ? WHERE singleton_id = 1 AND event_id IS NULL",
+            eventId,
+            nowMs,
+          );
+        }
+      }
+
+      this.ctx.storage.sql.exec(
+        `INSERT INTO authorized_pos_devices (device_id, public_key_spki_b64url, revoked_at_ms, created_at_ms)
+         VALUES (?, ?, NULL, ?)
+         ON CONFLICT(device_id) DO UPDATE SET
+           public_key_spki_b64url = excluded.public_key_spki_b64url,
+           revoked_at_ms = NULL`,
+        deviceId,
+        trimmedKey,
+        nowMs,
+      );
+      return { registered: true, deviceId };
+    });
+  }
+
+  /**
+   * Revoca un dispositivo POS de barra para bloquear inmediatamente cualquier nuevo recibo offline firmado con su llave.
+   */
+  async revokePosDevice(deviceId: string): Promise<CashlessPosDeviceRevocationResult> {
+    if (!isValidIdentifier(deviceId)) {
+      throw new RangeError("deviceId inválido en cashless revokePosDevice.");
+    }
+    const nowMs = Date.now();
+    return this.ctx.storage.transactionSync<CashlessPosDeviceRevocationResult>(() => {
+      const rows = this.ctx.storage.sql
+        .exec<{ device_id: string }>(
+          `UPDATE authorized_pos_devices
+           SET revoked_at_ms = ?
+           WHERE device_id = ? AND revoked_at_ms IS NULL
+           RETURNING device_id`,
+          nowMs,
+          deviceId,
+        )
+        .toArray();
+      return { revoked: rows.length > 0, deviceId };
+    });
   }
 
   private computeInvariantM4Sync(): CashlessInvariantM4Report {
@@ -575,32 +738,152 @@ export class CashlessEventDO extends DurableObject<Env> {
   }
 
   /**
-   * Reconcilia un lote de débitos offline capturados en barra (ADR-007 + PRD RF-13).
-   * - 100% síncrono en `transactionSync` (cero `await`).
-   * - Respeta idempotencia estricta por `idempotencyKey` (5× replay = 1 solo descuento).
-   * - Verifica tope offline por transacción (`<= 30_000` centavos / `$300 MXN`) y `deviceSig` obligatorio.
-   * - Jamás deja saldo negativo (`CHECK (balance_cents >= 0)` + `"CASHLESS_INSUFFICIENT_FUNDS"` / `"WALLET_FROZEN"`).
+   * Reconcilia un lote de débitos offline capturados en barra (ADR-007 + PRD RF-13 + AUD3-10).
+   * - Fase previa (fuera de `transactionSync`): verifica criptográficamente `deviceSig` Ed25519 vía WebCrypto
+   *   contra la llave pública SPKI registrada del dispositivo POS sobre el mensaje canónico
+   *   `cashless-offline-v1|${eventId}|${ticketId}|${amountCents}|${idempotencyKey}|${deviceId}|${offlineSeq}|${capturedAtMs}`.
+   * - Fase atómica (100% síncrona en `transactionSync`, cero `await`):
+   *   - Re-verifica que el dispositivo siga autorizado y no revocado.
+   *   - Idempotencia estricta por `idempotencyKey` (5× replay = 1 solo descuento).
+   *   - `offline_seq` estrictamente monotónico por `device_id` persistido en `offline_debit_tracker`.
+   *   - Tope offline acumulativo T7 (`<= $300 MXN` y máx. `2` tx por `ticket_id`) a través de TODOS los lotes.
+   *   - Jamás deja saldo negativo (`CHECK (balance_cents >= 0)`).
    */
   async reconcileOfflineDebits(
     debits: readonly CashlessOfflineDebitInput[],
+    eventId?: string,
   ): Promise<CashlessOfflineReconcileResult> {
     if (!Array.isArray(debits) || debits.length === 0 || debits.length > CASHLESS_MAX_OFFLINE_BATCH) {
       throw new RangeError(
         `Lote offline cashless inválido: se esperan entre 1 y ${CASHLESS_MAX_OFFLINE_BATCH} débitos.`,
       );
     }
+    if (eventId !== undefined && !isValidUuid(eventId)) {
+      throw new RangeError("eventId UUID inválido en cashless reconcileOfflineDebits.");
+    }
+
+    // Fase 1 (antes de transactionSync): leer llaves públicas registradas y verificar firmas Ed25519 vía WebCrypto
+    const preMeta = this.readEventMetaSync();
+    let boundEventId: string | null = null;
+    if (eventId !== undefined) {
+      if (preMeta.eventId === null || preMeta.eventId === eventId) {
+        boundEventId = eventId;
+      }
+    } else if (preMeta.eventId !== null) {
+      boundEventId = preMeta.eventId;
+    } else if (
+      typeof this.ctx.id.name === "string" &&
+      this.ctx.id.name.startsWith("cashless:")
+    ) {
+      const candidate = this.ctx.id.name.slice("cashless:".length);
+      if (isValidUuid(candidate)) {
+        boundEventId = candidate;
+      }
+    }
+
+    const uniqueDeviceIds = new Set<string>();
+    for (const item of debits) {
+      if (item && isValidIdentifier(item.deviceId)) {
+        uniqueDeviceIds.add(item.deviceId);
+      }
+    }
+
+    const deviceKeys = new Map<string, { readonly spki: string; readonly key: CryptoKey }>();
+    for (const devId of uniqueDeviceIds) {
+      const rows = this.ctx.storage.sql
+        .exec<{ public_key_spki_b64url: string; revoked_at_ms: number | null }>(
+          "SELECT public_key_spki_b64url, revoked_at_ms FROM authorized_pos_devices WHERE device_id = ?",
+          devId,
+        )
+        .toArray();
+      if (rows.length === 0 || rows[0]!.revoked_at_ms !== null) {
+        continue;
+      }
+      const spki = String(rows[0]!.public_key_spki_b64url);
+      try {
+        const key = await importEd25519PublicKey(spki);
+        deviceKeys.set(devId, { spki, key });
+      } catch {
+        // Llave corrupta: fail-closed
+      }
+    }
+
+    const signatureVerified: boolean[] = new Array<boolean>(debits.length).fill(false);
+    for (let idx = 0; idx < debits.length; idx += 1) {
+      const item = debits[idx];
+      if (
+        !item ||
+        boundEventId === null ||
+        (item.eventId !== undefined && item.eventId !== boundEventId) ||
+        !isValidIdentifier(item.ticketId) ||
+        !isValidIdentifier(item.idempotencyKey) ||
+        !isValidIdentifier(item.deviceId) ||
+        !isValidDeviceSig(item.deviceSig) ||
+        !Number.isSafeInteger(item.amountCents) ||
+        item.amountCents <= 0 ||
+        typeof item.offlineSeq !== "number" ||
+        !Number.isSafeInteger(item.offlineSeq) ||
+        item.offlineSeq < 1 ||
+        typeof item.capturedAtMs !== "number" ||
+        !Number.isSafeInteger(item.capturedAtMs) ||
+        item.capturedAtMs < 0
+      ) {
+        continue;
+      }
+
+      const devKey = deviceKeys.get(item.deviceId);
+      if (!devKey) {
+        continue;
+      }
+
+      const sigBytes = decodeBase64UrlStrict(item.deviceSig.trim());
+      if (!sigBytes || sigBytes.byteLength !== 64) {
+        continue;
+      }
+
+      const message = buildOfflineDebitSigningMessage({
+        eventId: boundEventId,
+        ticketId: item.ticketId,
+        amountCents: item.amountCents,
+        idempotencyKey: item.idempotencyKey,
+        deviceId: item.deviceId,
+        offlineSeq: item.offlineSeq,
+        capturedAtMs: item.capturedAtMs,
+      });
+
+      try {
+        const ok = await globalThis.crypto.subtle.verify(
+          { name: "Ed25519" },
+          devKey.key,
+          new Uint8Array(sigBytes),
+          TEXT_ENCODER.encode(message),
+        );
+        signatureVerified[idx] = ok;
+      } catch {
+        signatureVerified[idx] = false;
+      }
+    }
+
     const nowMs = Date.now();
+    // Fase 2 (100% síncrona en SQLite, cero `await`)
     return this.ctx.storage.transactionSync<CashlessOfflineReconcileResult>(() => {
       const meta = this.readEventMetaSync();
+      if (boundEventId !== null && meta.eventId === null) {
+        this.ctx.storage.sql.exec(
+          "UPDATE event_meta SET event_id = ?, updated_at = ? WHERE singleton_id = 1 AND event_id IS NULL",
+          boundEventId,
+          nowMs,
+        );
+      }
+
       const results: CashlessOfflineDebitOutcome[] = [];
-      const batchAppliedCountByTicket = new Map<string, number>();
-      const batchAppliedAmountByTicket = new Map<string, bigint>();
       const offlineCapBigInt = BigInt(meta.offlineCapCents);
       let applied = 0;
       let replayed = 0;
       let rejected = 0;
 
-      for (const item of debits) {
+      for (let idx = 0; idx < debits.length; idx += 1) {
+        const item = debits[idx];
         const safeKey = typeof item?.idempotencyKey === "string" ? item.idempotencyKey : "";
         const safeTicket = typeof item?.ticketId === "string" ? item.ticketId : "";
         const safeAmount =
@@ -608,21 +891,38 @@ export class CashlessEventDO extends DurableObject<Env> {
             ? item.amountCents
             : 0;
 
-        if (
-          !item ||
-          !isValidIdentifier(item.ticketId) ||
-          !isValidIdentifier(item.idempotencyKey) ||
-          !isValidIdentifier(item.deviceId) ||
-          !isValidDeviceSig(item.deviceSig) ||
-          !Number.isSafeInteger(item.amountCents) ||
-          item.amountCents <= 0
-        ) {
+        if (!item || !signatureVerified[idx]) {
           rejected += 1;
           results.push({
             ok: false,
             idempotencyKey: safeKey,
             ticketId: safeTicket,
             amountCents: safeAmount,
+            code: "INVALID_OFFLINE_DEBIT",
+            balanceCents: 0,
+          });
+          continue;
+        }
+
+        // Re-verificar autorización activa dentro de transactionSync (cierra TOCTOU ante revokePosDevice concurrente)
+        const devRow = this.ctx.storage.sql
+          .exec<{ public_key_spki_b64url: string; revoked_at_ms: number | null }>(
+            "SELECT public_key_spki_b64url, revoked_at_ms FROM authorized_pos_devices WHERE device_id = ?",
+            item.deviceId,
+          )
+          .toArray();
+        const verifiedSpki = deviceKeys.get(item.deviceId)?.spki;
+        if (
+          devRow.length === 0 ||
+          devRow[0]!.revoked_at_ms !== null ||
+          devRow[0]!.public_key_spki_b64url !== verifiedSpki
+        ) {
+          rejected += 1;
+          results.push({
+            ok: false,
+            idempotencyKey: item.idempotencyKey,
+            ticketId: item.ticketId,
+            amountCents: item.amountCents,
             code: "INVALID_OFFLINE_DEBIT",
             balanceCents: 0,
           });
@@ -684,14 +984,42 @@ export class CashlessEventDO extends DurableObject<Env> {
           continue;
         }
 
-        // Defensa en profundidad T7: tope por transacción + acumulado <= $300 MXN y máx. 2 tx por ticketId en el lote
-        const prevBatchCount = batchAppliedCountByTicket.get(item.ticketId) ?? 0;
-        const prevBatchAmount = batchAppliedAmountByTicket.get(item.ticketId) ?? 0n;
-        const projectedBatchAmount = prevBatchAmount + BigInt(item.amountCents);
+        // Enforce `offline_seq` estrictamente monotónico por `device_id` (anti-replay / anti-rollback)
+        const maxSeqRow = this.ctx.storage.sql
+          .exec<{ max_seq: number | null }>(
+            "SELECT MAX(offline_seq) AS max_seq FROM offline_debit_tracker WHERE device_id = ?",
+            item.deviceId,
+          )
+          .one();
+        if (maxSeqRow.max_seq !== null && item.offlineSeq! <= Number(maxSeqRow.max_seq)) {
+          rejected += 1;
+          results.push({
+            ok: false,
+            idempotencyKey: item.idempotencyKey,
+            ticketId: item.ticketId,
+            amountCents: item.amountCents,
+            code: "INVALID_OFFLINE_DEBIT",
+            balanceCents: 0,
+          });
+          continue;
+        }
+
+        // Defensa en profundidad T7 PERSISTENTE entre lotes: <= $300 MXN y máx. 2 tx offline por ticketId
+        const trackerStats = this.ctx.storage.sql
+          .exec<{ tx_count: number; total_amount: number }>(
+            `SELECT COUNT(*) AS tx_count, COALESCE(SUM(amount_cents), 0) AS total_amount
+             FROM offline_debit_tracker
+             WHERE ticket_id = ?`,
+            item.ticketId,
+          )
+          .one();
+        const prevTicketCount = Number(trackerStats.tx_count);
+        const prevTicketAmount = BigInt(Number(trackerStats.total_amount));
+        const projectedTicketAmount = prevTicketAmount + BigInt(item.amountCents);
         if (
           item.amountCents > meta.offlineCapCents ||
-          prevBatchCount >= CASHLESS_DEFAULT_OFFLINE_MAX_TX_COUNT ||
-          projectedBatchAmount > offlineCapBigInt
+          prevTicketCount >= CASHLESS_DEFAULT_OFFLINE_MAX_TX_COUNT ||
+          projectedTicketAmount > offlineCapBigInt
         ) {
           rejected += 1;
           results.push({
@@ -797,9 +1125,19 @@ export class CashlessEventDO extends DurableObject<Env> {
           )
           .one();
 
+        this.ctx.storage.sql.exec(
+          `INSERT INTO offline_debit_tracker (
+             ticket_id, device_id, offline_seq, amount_cents, reconciled_at_ms
+           )
+           VALUES (?, ?, ?, ?, ?)`,
+          item.ticketId,
+          item.deviceId,
+          item.offlineSeq!,
+          item.amountCents,
+          nowMs,
+        );
+
         applied += 1;
-        batchAppliedCountByTicket.set(item.ticketId, prevBatchCount + 1);
-        batchAppliedAmountByTicket.set(item.ticketId, projectedBatchAmount);
         results.push({
           ok: true,
           idempotencyKey: item.idempotencyKey,

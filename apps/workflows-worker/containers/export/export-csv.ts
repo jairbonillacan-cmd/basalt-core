@@ -12,8 +12,22 @@
 import { cents, type Cents } from "@eventos/ticketing-domain";
 
 export const EXPORT_CONTAINER_ROW_THRESHOLD = 10_000;
+export const MAX_EXPORT_ROWS = 100_000;
+export const MAX_EXPORT_BYTES = 32 * 1024 * 1024; // 32 MiB
 const DEFAULT_CHUNK_ROWS = 500;
+const MAX_BUFFER_CHARS_BEFORE_FLUSH = 65_536;
 const CRLF = "\r\n";
+
+export class ExportLimitExceededError extends Error {
+  readonly code = "EXPORT_PAYLOAD_TOO_LARGE" as const;
+  readonly limitKind: "rows" | "bytes";
+
+  constructor(limitKind: "rows" | "bytes", message: string) {
+    super(message);
+    this.name = "ExportLimitExceededError";
+    this.limitKind = limitKind;
+  }
+}
 
 const CSV_FORMULA_TRIGGER_RE = /^[=+\-@]/;
 const CSV_LEADING_CTRL_RE = /^[\t\r\n]/;
@@ -235,7 +249,11 @@ function tryCreateSha256DigestStream(): DigestStreamLike | null {
  */
 export async function generateOrdersExportCsv(
   rows: Iterable<ExportOrderCsvRow> | AsyncIterable<ExportOrderCsvRow>,
-  options: { readonly chunkSizeRows?: number | undefined } = {},
+  options: {
+    readonly chunkSizeRows?: number | undefined;
+    readonly maxRows?: number | undefined;
+    readonly maxBytes?: number | undefined;
+  } = {},
 ): Promise<MaterializedCsvExport> {
   const chunkSize =
     typeof options.chunkSizeRows === "number" &&
@@ -244,6 +262,18 @@ export async function generateOrdersExportCsv(
     options.chunkSizeRows <= 5_000
       ? options.chunkSizeRows
       : DEFAULT_CHUNK_ROWS;
+  const maxRows =
+    typeof options.maxRows === "number" &&
+    Number.isSafeInteger(options.maxRows) &&
+    options.maxRows >= 0
+      ? options.maxRows
+      : MAX_EXPORT_ROWS;
+  const maxBytes =
+    typeof options.maxBytes === "number" &&
+    Number.isSafeInteger(options.maxBytes) &&
+    options.maxBytes >= 1
+      ? options.maxBytes
+      : MAX_EXPORT_BYTES;
 
   const chunks: Uint8Array[] = [];
   let rowCount = 0;
@@ -253,7 +283,27 @@ export async function generateOrdersExportCsv(
   const digestStream = tryCreateSha256DigestStream();
   const digestWriter = digestStream ? digestStream.getWriter() : null;
 
+  const abortDigestSafely = async (): Promise<void> => {
+    if (digestStream) {
+      // Evita unhandledrejection en workerd cuando DigestStream.digest rechaza tras abort()
+      digestStream.digest.catch(() => {});
+    }
+    if (!digestWriter) return;
+    try {
+      await digestWriter.abort();
+    } catch {
+      // Ignorar si ya estaba cerrado/abortado
+    }
+  };
+
   const emitBytes = async (bytes: Uint8Array): Promise<void> => {
+    if (byteLength + bytes.byteLength > maxBytes) {
+      await abortDigestSafely();
+      throw new ExportLimitExceededError(
+        "bytes",
+        `La exportación CSV excede el límite máximo de ${maxBytes} bytes.`,
+      );
+    }
     chunks.push(bytes);
     byteLength += bytes.byteLength;
     if (digestWriter) {
@@ -267,10 +317,17 @@ export async function generateOrdersExportCsv(
   let bufferedRows = 0;
 
   for await (const row of rows) {
+    if (rowCount >= maxRows) {
+      await abortDigestSafely();
+      throw new ExportLimitExceededError(
+        "rows",
+        `La exportación CSV excede el límite máximo de ${maxRows} filas.`,
+      );
+    }
     buffer += serializeExportOrderCsvRow(row);
     rowCount += 1;
     bufferedRows += 1;
-    if (bufferedRows >= chunkSize) {
+    if (bufferedRows >= chunkSize || buffer.length >= MAX_BUFFER_CHARS_BEFORE_FLUSH) {
       await emitBytes(TEXT_ENCODER.encode(buffer));
       buffer = "";
       bufferedRows = 0;

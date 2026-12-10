@@ -12,13 +12,21 @@ import {
   basisPoints,
   calculateOrderBreakdown,
   cents,
+  decodeBase64UrlStrict,
   encodeBase64Url,
   feeSimulateRequestSchema,
   formatMxnCents,
+  generateEventSigningKeyPair,
+  generateQrNonce,
   generateUuidV7,
+  importEd25519PrivateKey,
+  importEd25519PublicKey,
   isValidUuid,
+  signTicketQr,
   toSafeNumber,
   type Cents,
+  type EventSigningKeyPair,
+  type LineItemKind,
 } from "@eventos/ticketing-domain";
 import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -29,7 +37,8 @@ import {
   createWellKnownWebAuthnHandler,
 } from "./auth";
 import type { AuthService } from "./auth/service";
-import type { TrustTier } from "./auth/types";
+import { readOptionalEnvValue, type TrustTier } from "./auth/types";
+import { requireAuth } from "./middleware/rbac";
 import { InMemoryTurnstileReplayStore } from "./middleware/turnstile";
 import { createAiCopilotRoutes } from "./features/ai-copilot";
 import {
@@ -96,12 +105,16 @@ import {
 import {
   createStudioFinanceRoutes,
   createStudioFinanceStore,
+  type ExportContainerDispatcher,
   type FinanceTicketRecord,
+  type StudioExportJobDto,
   type StudioFinanceStore,
 } from "./routes/v1/studio-finance";
 import {
   createWaitlistResaleRoutes,
   createWaitlistResaleStore,
+  type EventSigningKeyMaterial,
+  type WaitlistResaleController,
   type WaitlistResaleStore,
 } from "./routes/v1/waitlist-resale";
 import { createWalletsRoutes, createWalletsStore, type WalletsStore } from "./routes/v1/wallets";
@@ -159,12 +172,77 @@ function errorResponse(
 
 const ALLOWED_DEV_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 const ALLOWED_PROD_ORIGINS = new Set(["https://eventos.now", "https://studio.eventos.now"]);
-const DEFAULT_STAFF_PUBLIC_KEY_B64URL = encodeBase64Url(
-  new Uint8Array([
-    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
-    ...new Uint8Array(32).fill(0x11),
-  ]),
-);
+
+// RFC 8410 DER SubjectPublicKeyInfo prefix for raw 32-byte Ed25519 public key
+const ED25519_SPKI_PREFIX = new Uint8Array([
+  0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+]);
+
+async function deriveEd25519KeyMaterialFromPkcs8(
+  pkcs8B64Url: string,
+  explicitPublicKeySpkiB64Url?: string,
+): Promise<EventSigningKeyMaterial | null> {
+  const pkcs8Bytes = decodeBase64UrlStrict(pkcs8B64Url);
+  if (!pkcs8Bytes || pkcs8Bytes.byteLength < 32) return null;
+  try {
+    const privateKey = await importEd25519PrivateKey(pkcs8Bytes);
+    if (explicitPublicKeySpkiB64Url) {
+      const publicKey = await importEd25519PublicKey(explicitPublicKeySpkiB64Url);
+      return {
+        keyVersion: 1,
+        privateKey,
+        publicKey,
+        publicKeySpkiB64Url: explicitPublicKeySpkiB64Url,
+      };
+    }
+    const extractablePrivate = await globalThis.crypto.subtle.importKey(
+      "pkcs8",
+      new Uint8Array(pkcs8Bytes),
+      { name: "Ed25519" },
+      true,
+      ["sign"],
+    );
+    const jwk = await globalThis.crypto.subtle.exportKey("jwk", extractablePrivate);
+    if (typeof jwk.x !== "string" || jwk.x.length === 0) return null;
+    const rawPubBytes = decodeBase64UrlStrict(jwk.x);
+    if (!rawPubBytes || rawPubBytes.byteLength !== 32) return null;
+    const spkiBytes = new Uint8Array(ED25519_SPKI_PREFIX.byteLength + 32);
+    spkiBytes.set(ED25519_SPKI_PREFIX, 0);
+    spkiBytes.set(rawPubBytes, ED25519_SPKI_PREFIX.byteLength);
+    const publicKeySpkiB64Url = encodeBase64Url(spkiBytes);
+    const publicKey = await importEd25519PublicKey(publicKeySpkiB64Url);
+    return {
+      keyVersion: 1,
+      privateKey,
+      publicKey,
+      publicKeySpkiB64Url,
+    };
+  } catch {
+    return null;
+  }
+}
+
+interface AllocatedOrderTicketRecord {
+  readonly ticketId: string;
+  readonly orderId: string;
+  readonly orderCode: string;
+  readonly eventId: string;
+  readonly organizationId: string;
+  readonly eventTitle: string;
+  readonly releaseId: string;
+  readonly tierName: string;
+  readonly kind: LineItemKind;
+  readonly seatLabel: string | null;
+  readonly ownerUserId: string;
+  readonly ownerEmailNormalized: string;
+  readonly holderName: string;
+  readonly keyVersion: number;
+  readonly qrNonceB64Url: string;
+  readonly qrPayload: string;
+  status: "valid" | "checked_in" | "transferred" | "revoked" | "refunded";
+  readonly issuedAtIso: string;
+  updatedAtIso: string;
+}
 
 function resolveEnvironmentName(env: Env | undefined): string {
   if (!env) return "production";
@@ -185,12 +263,6 @@ function maskEmailForStudio(email: string): string {
   const atIdx = trimmed.indexOf("@");
   if (atIdx <= 0) return "***";
   return `${trimmed[0]}***${trimmed.slice(atIdx)}`;
-}
-
-function randomQrNonceB64Url(): string {
-  const bytes = new Uint8Array(new ArrayBuffer(8));
-  globalThis.crypto.getRandomValues(bytes);
-  return encodeBase64Url(bytes);
 }
 
 function mapTrustTierToNumeric(tier: TrustTier): 1 | 2 | 3 {
@@ -479,6 +551,75 @@ export function createApiCoreApp(): ApiCoreAppBundle {
   const walletsStore = createWalletsStore();
 
   let holdsController: HoldsRuntimeController | null = null;
+  let waitlistResaleController: WaitlistResaleController | null = null;
+
+  // AUD1-05 / AUD2-03: Resolución de llave Ed25519 REAL (cero llave dummy 0x11).
+  // En prod/staging/unset exige ED25519_SIGNING_PRIVATE_KEY_B64URL (fail-closed); en dev/test genera par efímero real.
+  let cachedEnvKeySource: string | null = null;
+  let cachedEnvKeyMaterial: EventSigningKeyMaterial | null = null;
+  let devEphemeralKeyPair: EventSigningKeyPair | null = null;
+
+  const resolveEventSigningKeyMaterial = async (
+    env: Env | undefined,
+  ): Promise<EventSigningKeyMaterial | null> => {
+    const privB64 = readOptionalEnvValue(env, "ED25519_SIGNING_PRIVATE_KEY_B64URL");
+    const pubB64 = readOptionalEnvValue(env, "ED25519_SIGNING_PUBLIC_KEY_B64URL");
+    if (privB64) {
+      const cacheKey = `${privB64}::${pubB64 ?? ""}`;
+      if (cachedEnvKeySource === cacheKey && cachedEnvKeyMaterial) {
+        return cachedEnvKeyMaterial;
+      }
+      const derived = await deriveEd25519KeyMaterialFromPkcs8(privB64, pubB64);
+      if (!derived) return null;
+      cachedEnvKeySource = cacheKey;
+      cachedEnvKeyMaterial = derived;
+      return derived;
+    }
+
+    const envName = resolveEnvironmentName(env);
+    if (envName !== "development" && envName !== "test") {
+      return null;
+    }
+
+    if (!devEphemeralKeyPair) {
+      devEphemeralKeyPair = await generateEventSigningKeyPair();
+    }
+    return {
+      keyVersion: 1,
+      privateKey: devEphemeralKeyPair.privateKey,
+      publicKey: devEphemeralKeyPair.publicKey,
+      publicKeySpkiB64Url: devEphemeralKeyPair.publicKeySpkiB64Url,
+    };
+  };
+
+  // Registro canónico de boletos emitidos por orden y por ticketId (compartido por handleOrderPaid, transfers/resales y GET /api/v1/me/tickets)
+  const allocatedTicketsByOrder = new Map<string, readonly AllocatedOrderTicketRecord[]>();
+  const issuedTicketsById = new Map<string, AllocatedOrderTicketRecord>();
+
+  const updateIssuedTicketStatus = (
+    ticketId: string,
+    status: AllocatedOrderTicketRecord["status"],
+    atMs: number,
+  ): void => {
+    const rec = issuedTicketsById.get(ticketId);
+    if (!rec) return;
+    rec.status = status;
+    rec.updatedAtIso = new Date(atMs).toISOString();
+  };
+
+  // Seguimiento de eventos conocidos en staffStore para inyectar su llave Ed25519 real al atender requests
+  const knownStaffEventIds = new Set<string>();
+  const ensureStaffEventPublicKey = async (
+    eventId: string,
+    env: Env | undefined,
+  ): Promise<EventSigningKeyMaterial | null> => {
+    const keyMaterial = await resolveEventSigningKeyMaterial(env);
+    if (!keyMaterial) return null;
+    if (staffStore.getEvent(eventId)) {
+      staffStore.setEventPublicKey(eventId, keyMaterial.keyVersion, keyMaterial.publicKeySpkiB64Url);
+    }
+    return keyMaterial;
+  };
 
   // Sembrar organizaciones canónicas del catálogo en onboardingStore, authService y checkoutStore
   const nowSeedIso = "2026-12-01T12:00:00.000Z";
@@ -542,7 +683,7 @@ export function createApiCoreApp(): ApiCoreAppBundle {
     }
   }
 
-  // Sembrar evento flagship Solaris + boletos demo en staffStore alineados con studioFinanceStore
+  // Sembrar evento flagship Solaris + boletos demo en staffStore (sin llave dummy 0x11; llave Ed25519 real se deriva por entorno)
   const solarisEventId = "019b04a2-8c1e-7a21-b410-9f4a20260101";
   const solarisOrgId = "019b04a2-8c1e-7a21-b410-9f4a20260011";
   const seededSolarisTickets = studioFinanceStore.listTicketsByEvent(solarisOrgId, solarisEventId);
@@ -551,7 +692,7 @@ export function createApiCoreApp(): ApiCoreAppBundle {
     organizationId: solarisOrgId,
     eventTitle: "Solaris Sessions · Vinícola El Marqués",
     activeKeyVersion: 1,
-    publicKeysByVersion: { 1: DEFAULT_STAFF_PUBLIC_KEY_B64URL },
+    publicKeysByVersion: {},
     tickets: seededSolarisTickets.map((t) => ({
       ticketId: t.ticketId,
       qrNonce: t.qrNonceB64Url,
@@ -559,6 +700,17 @@ export function createApiCoreApp(): ApiCoreAppBundle {
       holderName: "Camila Mendoza",
       status: t.status === "revoked" ? "revoked" : "valid",
     })),
+  });
+  knownStaffEventIds.add(solarisEventId);
+  waitlistResaleStore.registerEvent({
+    eventId: solarisEventId,
+    organizationId: solarisOrgId,
+    slug: "solaris-sessions-vinicola-el-marques",
+    title: "Solaris Sessions · Vinícola El Marqués",
+    resaleMaxCapBps: 10_000,
+    allowResale: true,
+    allowTransfer: true,
+    keyVersion: 1,
   });
 
   const syncOrgCrossSlice = (org: OnboardingOrganizationRecord): void => {
@@ -619,15 +771,85 @@ export function createApiCoreApp(): ApiCoreAppBundle {
         organizationId: event.organizationId,
         eventTitle: event.title,
         activeKeyVersion: 1,
-        publicKeysByVersion: { 1: DEFAULT_STAFF_PUBLIC_KEY_B64URL },
+        publicKeysByVersion: {},
+      });
+      knownStaffEventIds.add(event.id);
+    }
+    if (!waitlistResaleStore.getEvent(event.id)) {
+      waitlistResaleStore.registerEvent({
+        eventId: event.id,
+        organizationId: event.organizationId,
+        slug: event.slug,
+        title: event.title,
+        resaleMaxCapBps: 10_000,
+        allowResale: true,
+        allowTransfer: true,
+        keyVersion: 1,
       });
     }
   };
 
   const handleOrderPaid = async (event: OrderPaidEvent, env?: Env): Promise<void> => {
-    // 1. Finalizar hold en InventoryCoordinator (idempotente vía finalizedHolds; impide liberación por DELETE o alarma 10m)
+    const envName = resolveEnvironmentName(env);
+    const isLocalDev = envName === "development" || envName === "test";
+
+    // 1. AUD2-04: Finalizar hold en InventoryCoordinator y VERIFICAR `finalized.finalized` (fail-closed anti-oversell)
     if (event.holdId && holdsController) {
-      await holdsController.markHoldSold(event.holdId, event.orderId, env);
+      const finalized = await holdsController.markHoldSold(event.holdId, event.orderId, env);
+      if (!finalized.finalized) {
+        console.warn(
+          JSON.stringify({
+            service: "eventos-api-core",
+            domain: "checkout",
+            event: "oversell_prevented",
+            outcome: "deny",
+            orderId: event.orderId,
+            holdId: event.holdId,
+            eventId: event.eventId,
+            organizationId: event.organizationId,
+            timestamp: event.paidAt,
+          }),
+        );
+        if (event.gateway !== "free" && env) {
+          const workflowsSvc: unknown = Reflect.get(env, "WORKFLOWS_SVC");
+          const refundFn: unknown =
+            workflowsSvc && typeof workflowsSvc === "object"
+              ? Reflect.get(workflowsSvc, "triggerRefundAndRevoke")
+              : undefined;
+          if (typeof refundFn === "function") {
+            const stripeAcct = onboardingStore.getPaymentAccount(
+              event.organizationId,
+              "stripe_connect",
+            );
+            await (
+              refundFn as (payload: Record<string, unknown>) => Promise<{ readonly workflowId: string }>
+            ).call(workflowsSvc, {
+              orderId: event.orderId,
+              eventId: event.eventId,
+              organizationId: event.organizationId,
+              actorUserId: "00000000-0000-7000-8000-000000000000",
+              reason: "oversell_prevented",
+              provider: event.gateway,
+              externalPaymentId: event.externalTxId,
+              ...(event.gateway === "stripe_connect" && stripeAcct?.externalAccountId
+                ? { stripeAccountId: stripeAcct.externalAccountId }
+                : {}),
+              refundApplicationFee: true,
+              amountCents: toSafeNumber(event.buyerTotalCents),
+              originalAmountCents: toSafeNumber(event.buyerTotalCents),
+              idempotencyKey: `refund-${event.orderId}`,
+              tickets: [],
+            });
+          } else if (!isLocalDev) {
+            throw new Error("OVERSELL_REFUND_WORKFLOW_UNAVAILABLE");
+          }
+        }
+        checkoutStore.transitionOrderStatus(event.orderId, "refunded", {
+          updatedAt: event.paidAt,
+        });
+        // Jamás emitir boletos si el hold no pudo finalizarse
+        return;
+      }
     }
 
     const order = checkoutStore.getOrderById(event.orderId);
@@ -637,10 +859,18 @@ export function createApiCoreApp(): ApiCoreAppBundle {
       studioEventsStore.getEventById(event.eventId);
     const eventTitle = hold?.eventTitle ?? eventInfo?.title ?? "Evento eventos.now";
     const buyerName = event.buyerName ?? order?.buyerName ?? "Asistente";
+    const buyerEmailNormalized = (event.buyerEmail ?? order?.buyerEmail ?? "guest@eventos.now")
+      .trim()
+      .toLowerCase();
+
+    // AUD1-05 / AUD2-03: Resolver llave Ed25519 real (fail-closed fuera de dev/test si falta)
+    const keyMaterial = await resolveEventSigningKeyMaterial(env);
+    if (!keyMaterial) {
+      throw new Error("SIGNING_KEY_UNAVAILABLE");
+    }
 
     // Guard idempotente ante reintentos de webhook (ej. fallo transitorio en WORKFLOWS_SVC):
-    // si la orden ya fue materializada en studioFinanceStore, saltar Pasos 2-4 para impedir
-    // doble comisión RP y boletos/qrNonces huérfanos en staffStore que un reembolso no revocaría.
+    // si la orden ya fue materializada en studioFinanceStore, reutilizar los boletos canónicos sin duplicar RP ni Staff.
     const alreadyMaterialized =
       studioFinanceStore.getOrderForOrg(event.organizationId, event.orderId) !== null;
 
@@ -669,30 +899,32 @@ export function createApiCoreApp(): ApiCoreAppBundle {
       }
 
       const ticketsToIssue: Array<{
+        readonly releaseId: string;
         readonly ticketTypeName: string;
-        readonly kind: "general" | "seated" | "table" | "cortesia";
+        readonly kind: LineItemKind;
+        readonly unitPriceCents: Cents;
       }> = [];
       if (hold && hold.items.length > 0) {
         for (const item of hold.items) {
-          const staffKind =
-            item.kind === "table"
-              ? "table"
-              : item.kind === "seated"
-                ? "seated"
-                : item.kind === "cortesia"
-                  ? "cortesia"
-                  : "general";
           for (let i = 0; i < item.qty; i += 1) {
-            ticketsToIssue.push({ ticketTypeName: item.name, kind: staffKind });
+            ticketsToIssue.push({
+              releaseId: item.releaseId,
+              ticketTypeName: item.name,
+              kind: item.kind,
+              unitPriceCents: item.unitPriceCents,
+            });
           }
         }
       } else {
-        ticketsToIssue.push({ ticketTypeName: "Acceso General", kind: "general" });
+        ticketsToIssue.push({
+          releaseId: generateUuidV7(),
+          ticketTypeName: "Acceso General",
+          kind: "general",
+          unitPriceCents: event.buyerTotalCents,
+        });
       }
 
-      const buyerEmailMasked = maskEmailForStudio(
-        event.buyerEmail ?? order?.buyerEmail ?? "guest@eventos.now",
-      );
+      const buyerEmailMasked = maskEmailForStudio(buyerEmailNormalized);
       const methodMap: Record<string, "spei" | "card" | "apple_pay" | "google_pay" | "mp_wallet" | "free"> = {
         spei: "spei",
         card: "card",
@@ -721,7 +953,7 @@ export function createApiCoreApp(): ApiCoreAppBundle {
         createdAt: event.paidAt,
       });
 
-      // 4. Emitir boletos + qrNonces canónicos en studioFinanceStore Y staffStore
+      // 4. Emitir boletos canónicos firmados con Ed25519 real en studioFinanceStore, staffStore, waitlistResaleStore, walletsStore y meTickets
       if (!studioFinanceStore.getEventForOrg(event.organizationId, event.eventId)) {
         studioFinanceStore.seedEvent({
           id: event.eventId,
@@ -736,16 +968,60 @@ export function createApiCoreApp(): ApiCoreAppBundle {
           eventId: event.eventId,
           organizationId: event.organizationId,
           eventTitle,
-          activeKeyVersion: 1,
-          publicKeysByVersion: { 1: DEFAULT_STAFF_PUBLIC_KEY_B64URL },
+          activeKeyVersion: keyMaterial.keyVersion,
+          publicKeysByVersion: { [keyMaterial.keyVersion]: keyMaterial.publicKeySpkiB64Url },
+        });
+        knownStaffEventIds.add(event.eventId);
+      } else {
+        staffStore.setEventPublicKey(
+          event.eventId,
+          keyMaterial.keyVersion,
+          keyMaterial.publicKeySpkiB64Url,
+        );
+      }
+      if (!waitlistResaleStore.getEvent(event.eventId)) {
+        waitlistResaleStore.registerEvent({
+          eventId: event.eventId,
+          organizationId: event.organizationId,
+          slug: hold?.eventSlug ?? eventInfo?.slug ?? `event-${event.eventId.slice(0, 8)}`,
+          title: eventTitle,
+          resaleMaxCapBps: 10_000,
+          allowResale: true,
+          allowTransfer: true,
+          keyVersion: keyMaterial.keyVersion,
         });
       }
 
+      const matchedAuthUser = authService.store.getUserByEmail(buyerEmailNormalized);
+      const ownerUserId =
+        event.buyerUserId ?? order?.buyerUserId ?? matchedAuthUser?.id ?? generateUuidV7();
+      const paidAtMs = Date.parse(event.paidAt) || Date.now();
       const stripeAcct = onboardingStore.getPaymentAccount(event.organizationId, "stripe_connect");
       const financeTickets: FinanceTicketRecord[] = [];
+      const canonicalAllocated: AllocatedOrderTicketRecord[] = [];
+
       for (const unit of ticketsToIssue) {
         const ticketId = generateUuidV7();
-        const qrNonceB64Url = randomQrNonceB64Url();
+        const nonceBytes = generateQrNonce();
+        const signedQr = await signTicketQr({
+          ticketId,
+          eventId: event.eventId,
+          keyVersion: keyMaterial.keyVersion,
+          privateKey: keyMaterial.privateKey,
+          nonceBytes,
+        });
+        const qrNonceB64Url = signedQr.nonceB64Url;
+        const staffKind =
+          unit.kind === "table"
+            ? "table"
+            : unit.kind === "seated"
+              ? "seated"
+              : unit.kind === "cortesia"
+                ? "cortesia"
+                : unit.kind === "addon"
+                  ? "addon"
+                  : "general";
+
         financeTickets.push({
           ticketId,
           orderId: event.orderId,
@@ -759,13 +1035,74 @@ export function createApiCoreApp(): ApiCoreAppBundle {
           {
             ticketId,
             qrNonce: qrNonceB64Url,
-            ticketTypeKind: unit.kind,
+            ticketTypeKind: staffKind,
             holderName: buyerName,
             status: "valid",
+            keyVersion: keyMaterial.keyVersion,
           },
-          Date.parse(event.paidAt) || Date.now(),
+          paidAtMs,
         );
+        waitlistResaleStore.seedTicket({
+          ticketId,
+          orderId: event.orderId,
+          eventId: event.eventId,
+          organizationId: event.organizationId,
+          ownerUserId,
+          ownerEmail: buyerEmailNormalized,
+          holderName: buyerName,
+          ticketTypeKind: unit.kind,
+          tierName: unit.ticketTypeName,
+          seatLabel: null,
+          faceValueCents: unit.unitPriceCents,
+          keyVersion: keyMaterial.keyVersion,
+          qrNonceB64Url,
+          qrPayload: signedQr.payload,
+          status: "valid",
+          createdAtMs: paidAtMs,
+        });
+        walletsStore.upsertTicket({
+          ticketId,
+          orderId: event.orderId,
+          orderCode: event.orderCode,
+          eventId: event.eventId,
+          organizationId: event.organizationId,
+          ownerUserId,
+          eventTitle,
+          venueName: "eventos.now",
+          eventDateLabel: event.paidAt.slice(0, 16).replace("T", " · "),
+          startsAtIso: event.paidAt,
+          holderName: buyerName,
+          tierName: unit.ticketTypeName,
+          seatLabel: null,
+          qrPayload: signedQr.payload,
+          updatedAtMs: paidAtMs,
+        });
+
+        const allocatedRec: AllocatedOrderTicketRecord = {
+          ticketId,
+          orderId: event.orderId,
+          orderCode: event.orderCode,
+          eventId: event.eventId,
+          organizationId: event.organizationId,
+          eventTitle,
+          releaseId: unit.releaseId,
+          tierName: unit.ticketTypeName,
+          kind: unit.kind,
+          seatLabel: null,
+          ownerUserId,
+          ownerEmailNormalized: buyerEmailNormalized,
+          holderName: buyerName,
+          keyVersion: keyMaterial.keyVersion,
+          qrNonceB64Url,
+          qrPayload: signedQr.payload,
+          status: "valid",
+          issuedAtIso: event.paidAt,
+          updatedAtIso: event.paidAt,
+        };
+        canonicalAllocated.push(allocatedRec);
+        issuedTicketsById.set(ticketId, allocatedRec);
       }
+      allocatedTicketsByOrder.set(event.orderId, canonicalAllocated);
 
       studioFinanceStore.seedOrder(
         {
@@ -793,49 +1130,64 @@ export function createApiCoreApp(): ApiCoreAppBundle {
       );
     }
 
-    // 5. Despachar OrderFulfillmentWorkflow vía Service Binding WORKFLOWS_SVC cuando esté enlazado
-    if (env) {
-      const workflowsSvc: unknown = Reflect.get(env, "WORKFLOWS_SVC");
-      const triggerFn: unknown =
-        workflowsSvc && typeof workflowsSvc === "object"
-          ? Reflect.get(workflowsSvc, "triggerOrderFulfillment")
-          : undefined;
-      if (typeof triggerFn === "function") {
-        const fulfillmentItems =
-          hold && hold.items.length > 0
-            ? hold.items.map((item) => ({
-                releaseId: item.releaseId,
-                tierName: item.name,
-                kind: item.kind,
-                qty: item.qty,
-                unitPriceCents: toSafeNumber(item.unitPriceCents),
-              }))
-            : [
-                {
-                  releaseId: generateUuidV7(),
-                  tierName: "Acceso General",
-                  kind: "general" as const,
-                  qty: 1,
-                  unitPriceCents: toSafeNumber(event.buyerTotalCents),
-                },
-              ];
-        await (
-          triggerFn as (payload: Record<string, unknown>) => Promise<{ readonly workflowId: string }>
-        ).call(workflowsSvc, {
-          orderId: event.orderId,
-          eventId: event.eventId,
-          eventTitle,
-          orderCode: event.orderCode,
-          provider: event.gateway,
-          externalTxId: event.externalTxId,
-          buyerEmail: event.buyerEmail ?? order?.buyerEmail ?? "guest@eventos.now",
-          buyerName,
-          currency: "MXN",
-          totalCents: toSafeNumber(event.buyerTotalCents),
-          items: fulfillmentItems,
-        });
+    // 5. AUD1-05 / AUD2-03: Despachar OrderFulfillmentWorkflow vía WORKFLOWS_SVC pasando los `allocatedTickets` canónicos
+    //    Fail-closed en entornos no-dev si WORKFLOWS_SVC.triggerOrderFulfillment no está enlazado (error reintentable).
+    const workflowsSvc: unknown = env ? Reflect.get(env, "WORKFLOWS_SVC") : undefined;
+    const triggerFn: unknown =
+      workflowsSvc && typeof workflowsSvc === "object"
+        ? Reflect.get(workflowsSvc, "triggerOrderFulfillment")
+        : undefined;
+
+    if (typeof triggerFn !== "function") {
+      if (!isLocalDev) {
+        throw new Error("WORKFLOWS_SVC_UNAVAILABLE");
       }
+      return;
     }
+
+    const fulfillmentItems =
+      hold && hold.items.length > 0
+        ? hold.items.map((item) => ({
+            releaseId: item.releaseId,
+            tierName: item.name,
+            kind: item.kind,
+            qty: item.qty,
+            unitPriceCents: toSafeNumber(item.unitPriceCents),
+          }))
+        : [
+            {
+              releaseId: generateUuidV7(),
+              tierName: "Acceso General",
+              kind: "general" as const,
+              qty: 1,
+              unitPriceCents: toSafeNumber(event.buyerTotalCents),
+            },
+          ];
+
+    const canonicalTicketsForWorkflow = allocatedTicketsByOrder.get(event.orderId) ?? [];
+    await (
+      triggerFn as (payload: Record<string, unknown>) => Promise<{ readonly workflowId: string }>
+    ).call(workflowsSvc, {
+      orderId: event.orderId,
+      eventId: event.eventId,
+      eventTitle,
+      orderCode: event.orderCode,
+      provider: event.gateway,
+      externalTxId: event.externalTxId,
+      buyerEmail: buyerEmailNormalized,
+      buyerName,
+      currency: "MXN",
+      totalCents: toSafeNumber(event.buyerTotalCents),
+      items: fulfillmentItems,
+      allocatedTickets: canonicalTicketsForWorkflow.map((t) => ({
+        ticketId: t.ticketId,
+        qrNonceB64Url: t.qrNonceB64Url,
+        releaseId: t.releaseId,
+        tierName: t.tierName,
+        kind: t.kind,
+        seatLabel: t.seatLabel,
+      })),
+    });
   };
 
   const handleWebhookDisputeOrRefund = async (
@@ -856,9 +1208,12 @@ export function createApiCoreApp(): ApiCoreAppBundle {
       revokedAtIso: input.occurredAtIso,
     });
     const revokedMs = Date.parse(input.occurredAtIso) || Date.now();
+    const ticketRevokedStatus = input.status === "disputed" ? "revoked" : "refunded";
     for (const rec of revoked) {
       staffStore.revokeTicketNonce(rec.eventId, rec.qrNonceB64Url, rec.reason, revokedMs);
       walletsStore.revokeTicket(rec.ticketId, rec.reason, revokedMs);
+      waitlistResaleStore.revokeTicket(rec.ticketId, ticketRevokedStatus, revokedMs);
+      updateIssuedTicketStatus(rec.ticketId, ticketRevokedStatus, revokedMs);
     }
     const financeOrder = studioFinanceStore.getOrderForOrg(input.organizationId, input.orderId);
     if (financeOrder) {
@@ -946,6 +1301,91 @@ export function createApiCoreApp(): ApiCoreAppBundle {
   );
 
   apiApp.get("/api/v1/me/summary", createMeSummaryHandler(authService));
+
+  // AUD1-07: GET /api/v1/me/tickets — Boletos canónicos emitidos al usuario autenticado (Cache-Control: private, no-store)
+  apiApp.get("/api/v1/me/tickets", requireAuth(authService), (c) => {
+    const user = c.get("authUser");
+    if (!user) {
+      return errorResponse(c, 401, "AUTH_REQUIRED", "Sesión autenticada requerida.", false);
+    }
+    const normalizedEmail = user.emailVerified && user.email ? user.email.trim().toLowerCase() : null;
+    const byId = new Map<
+      string,
+      {
+        readonly ticketId: string;
+        readonly orderId: string;
+        readonly orderCode: string | null;
+        readonly eventId: string;
+        readonly eventTitle: string;
+        readonly tierName: string;
+        readonly seatLabel: string | null;
+        readonly holderName: string;
+        readonly status: string;
+        readonly keyVersion: number;
+        readonly qrNonce: string;
+        readonly qrPayload: string;
+        readonly issuedAtIso: string;
+        readonly updatedAtIso: string;
+      }
+    >();
+
+    for (const rec of issuedTicketsById.values()) {
+      if (
+        rec.ownerUserId === user.id ||
+        (normalizedEmail !== null && rec.ownerEmailNormalized === normalizedEmail)
+      ) {
+        byId.set(rec.ticketId, {
+          ticketId: rec.ticketId,
+          orderId: rec.orderId,
+          orderCode: rec.orderCode,
+          eventId: rec.eventId,
+          eventTitle: rec.eventTitle,
+          tierName: rec.tierName,
+          seatLabel: rec.seatLabel,
+          holderName: rec.holderName,
+          status: rec.status,
+          keyVersion: rec.keyVersion,
+          qrNonce: rec.qrNonceB64Url,
+          qrPayload: rec.qrPayload,
+          issuedAtIso: rec.issuedAtIso,
+          updatedAtIso: rec.updatedAtIso,
+        });
+      }
+    }
+
+    const managedTickets = waitlistResaleStore.listTicketsByOwner({
+      userId: user.id,
+      emailNormalized: normalizedEmail,
+    });
+    for (const managed of managedTickets) {
+      if (byId.has(managed.ticketId)) continue;
+      const ev = waitlistResaleStore.getEvent(managed.eventId);
+      const orderRec = checkoutStore.getOrderById(managed.orderId);
+      byId.set(managed.ticketId, {
+        ticketId: managed.ticketId,
+        orderId: managed.orderId,
+        orderCode: orderRec?.orderCode ?? null,
+        eventId: managed.eventId,
+        eventTitle: ev?.title ?? "Evento eventos.now",
+        tierName: managed.tierName,
+        seatLabel: managed.seatLabel,
+        holderName: managed.holderName,
+        status: managed.status,
+        keyVersion: managed.keyVersion,
+        qrNonce: managed.qrNonceB64Url,
+        qrPayload: managed.qrPayload,
+        issuedAtIso: new Date(managed.createdAtMs).toISOString(),
+        updatedAtIso: new Date(managed.updatedAtMs).toISOString(),
+      });
+    }
+
+    const tickets = [...byId.values()].sort((a, b) =>
+      b.issuedAtIso.localeCompare(a.issuedAtIso),
+    );
+    c.header("Cache-Control", "private, no-store");
+    return c.json({ tickets, total: tickets.length }, 200);
+  });
+
   apiApp.get("/.well-known/webauthn", createWellKnownWebAuthnHandler(authService));
   apiApp.route("/api/v1/auth", createAuthRoutes(authService));
   apiApp.route(
@@ -988,6 +1428,9 @@ export function createApiCoreApp(): ApiCoreAppBundle {
       onPaymentAccountChanged: (acct) => {
         checkoutStore.upsertPaymentAccount(acct);
       },
+      onPaymentAccountDeleted: (orgId, provider) => {
+        checkoutStore.deletePaymentAccount(orgId, provider);
+      },
     }),
   );
   apiApp.route(
@@ -1005,6 +1448,11 @@ export function createApiCoreApp(): ApiCoreAppBundle {
     createCheckoutRoutes({
       store: checkoutStore,
       onboardingStore,
+      authService,
+      extendHold: (holdId, newTtlSeconds, env) =>
+        holdsController
+          ? holdsController.extendHold(holdId, newTtlSeconds, env)
+          : Promise.resolve({ extended: false, reason: "holds_unavailable" }),
       turnstileReplayStore,
       onOrderPaid: handleOrderPaid,
     }),
@@ -1018,16 +1466,37 @@ export function createApiCoreApp(): ApiCoreAppBundle {
       onEventSynced: syncStudioEventCrossSlice,
     }),
   );
+  const workflowsExportDispatcher: ExportContainerDispatcher = {
+    async runMassiveExport(input, env) {
+      if (env) {
+        const workflowsSvc: unknown = Reflect.get(env, "WORKFLOWS_SVC");
+        const runExportFn: unknown =
+          workflowsSvc && typeof workflowsSvc === "object"
+            ? Reflect.get(workflowsSvc, "runMassiveExport")
+            : undefined;
+        if (typeof runExportFn === "function") {
+          return (await (
+            runExportFn as (payload: typeof input) => Promise<StudioExportJobDto>
+          ).call(workflowsSvc, input));
+        }
+      }
+      throw new Error("EXPORT_CONTAINER_UNAVAILABLE");
+    },
+  };
   apiApp.route(
     "/api/v1/studio",
     createStudioFinanceRoutes({
       authService,
       store: studioFinanceStore,
+      exportDispatcher: workflowsExportDispatcher,
       onNoncesRevoked: (records) => {
         for (const rec of records) {
           const revokedMs = Date.parse(rec.revokedAtIso) || Date.now();
+          const ticketStatus = rec.reason === "chargeback_dispute" ? "revoked" : "refunded";
           staffStore.revokeTicketNonce(rec.eventId, rec.qrNonceB64Url, rec.reason, revokedMs);
           walletsStore.revokeTicket(rec.ticketId, rec.reason, revokedMs);
+          waitlistResaleStore.revokeTicket(rec.ticketId, ticketStatus, revokedMs);
+          updateIssuedTicketStatus(rec.ticketId, ticketStatus, revokedMs);
         }
       },
       onOrderStatusChanged: ({ orgId, orderId, status, refundedAtIso }) => {
@@ -1079,6 +1548,10 @@ export function createApiCoreApp(): ApiCoreAppBundle {
     createWaitlistResaleRoutes({
       authService,
       store: waitlistResaleStore,
+      onControllerReady: (ctrl) => {
+        waitlistResaleController = ctrl;
+      },
+      resolveEventSigningKey: async (_eventId, env) => resolveEventSigningKeyMaterial(env),
       turnstile: { replayStore: turnstileReplayStore },
       onTicketNonceRevoked: (ev) => {
         staffStore.revokeTicketNonce(ev.eventId, ev.oldQrNonceB64Url, ev.reason, ev.revokedAtMs);
@@ -1095,6 +1568,45 @@ export function createApiCoreApp(): ApiCoreAppBundle {
           ev.revokedAtMs,
         );
         walletsStore.revokeTicket(ev.oldTicketId, ev.walletRevokeReason, ev.revokedAtMs);
+        // AUD2-02: Registrar boleto hijo T2 bajo el orderId original en studioFinanceStore
+        // para que un reembolso o disputa posterior revoque también al boleto transferido/revendido!
+        studioFinanceStore.addTicketToOrder(ev.orderId, {
+          ticketId: ev.newTicketId,
+          orderId: ev.orderId,
+          eventId: ev.eventId,
+          organizationId: ev.organizationId,
+          qrNonceB64Url: ev.newQrNonceB64Url,
+          status: "valid",
+        });
+        updateIssuedTicketStatus(
+          ev.oldTicketId,
+          ev.reason === "transfer" ? "transferred" : "revoked",
+          ev.revokedAtMs,
+        );
+        const parentTicket = issuedTicketsById.get(ev.oldTicketId);
+        const orderRec = checkoutStore.getOrderById(ev.orderId);
+        const evRecord = waitlistResaleStore.getEvent(ev.eventId);
+        issuedTicketsById.set(ev.newTicketId, {
+          ticketId: ev.newTicketId,
+          orderId: ev.orderId,
+          orderCode: parentTicket?.orderCode ?? orderRec?.orderCode ?? "EV-TRANSFER",
+          eventId: ev.eventId,
+          organizationId: ev.organizationId,
+          eventTitle: parentTicket?.eventTitle ?? evRecord?.title ?? "Evento eventos.now",
+          releaseId: parentTicket?.releaseId ?? ev.eventId,
+          tierName: ev.tierName,
+          kind: ev.ticketTypeKind,
+          seatLabel: ev.seatLabel,
+          ownerUserId: ev.newOwnerUserId,
+          ownerEmailNormalized: ev.newOwnerEmailNormalized,
+          holderName: ev.newHolderName,
+          keyVersion: parentTicket?.keyVersion ?? 1,
+          qrNonceB64Url: ev.newQrNonceB64Url,
+          qrPayload: ev.newQrPayload,
+          status: "valid",
+          issuedAtIso: ev.revokedAtIso,
+          updatedAtIso: ev.revokedAtIso,
+        });
       },
     }),
   );
@@ -1110,14 +1622,76 @@ export function createApiCoreApp(): ApiCoreAppBundle {
     }),
   );
   apiApp.route("/api/v1", createWalletsRoutes({ authService, store: walletsStore }));
-  apiApp.route("/api/v1/staff", createStaffRoutes({ store: staffStore }));
+
+  // Asegurar llave Ed25519 real derivada para eventos Staff antes de servir auth/manifest/scans
+  apiApp.use("/api/v1/staff/*", async (c, next) => {
+    for (const eventId of knownStaffEventIds) {
+      const ev = staffStore.getEvent(eventId);
+      if (ev && Object.keys(ev.publicKeysByVersion).length === 0) {
+        await ensureStaffEventPublicKey(eventId, c.env);
+      }
+    }
+    await next();
+  });
+  apiApp.route(
+    "/api/v1/staff",
+    createStaffRoutes({
+      store: staffStore,
+      onTicketCheckedIn: (ev) => {
+        waitlistResaleStore.markTicketCheckedIn(ev.ticketId, ev.scannedAtMs);
+        updateIssuedTicketStatus(ev.ticketId, "checked_in", ev.scannedAtMs);
+      },
+    }),
+  );
   apiApp.route(
     "/api/webhooks",
     createWebhookRoutes({
       store: checkoutStore,
+      onboardingStore,
       onOrderPaid: handleOrderPaid,
       onOrderDisputed: handleOrderDisputed,
       onOrderRefunded: handleOrderRefunded,
+      onResalePaymentSettled: async (ev, env) => {
+        if (!waitlistResaleController) return { handled: false };
+        const result = await waitlistResaleController.completeResalePurchaseFromWebhook({
+          resaleOrderId: ev.resaleOrderId,
+          receivedAmountCents: ev.receivedAmountCents,
+          currency: ev.currency,
+          paidAtMs: ev.paidAtMs,
+          env,
+        });
+        if (!result.ok) {
+          if (result.status === 404 && result.code === "RESALE_ORDER_NOT_FOUND") {
+            return { handled: false };
+          }
+          return {
+            handled: true,
+            ok: false,
+            status: result.status,
+            code: result.code,
+            message: result.message,
+            retryable: result.retryable,
+          };
+        }
+        return {
+          handled: true,
+          ok: true,
+          listingId: result.listingId,
+          newTicketId: result.newTicketId,
+        };
+      },
+      onResalePaymentFailed: (ev) => {
+        waitlistResaleController?.releaseResaleReservation({
+          resaleOrderId: ev.resaleOrderId,
+          reason:
+            ev.reason === "expired"
+              ? "expired"
+              : ev.reason === "cancelled"
+                ? "payment_cancelled"
+                : "payment_failed",
+          nowMs: ev.failedAtMs,
+        });
+      },
     }),
   );
 

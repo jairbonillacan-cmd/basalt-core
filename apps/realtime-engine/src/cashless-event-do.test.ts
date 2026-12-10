@@ -12,9 +12,14 @@
  *    `getWalletLedger`) llevando carteras elegibles a `$0` y preservando M4 (`balance === SUM(ledger) === 0`).
  */
 
-import { env, runInDurableObject } from "cloudflare:test";
-import { generateUuidV7 } from "@eventos/ticketing-domain";
+import { createExecutionContext, env, runInDurableObject } from "cloudflare:test";
+import {
+  encodeBase64Url,
+  generateEventSigningKeyPair,
+  generateUuidV7,
+} from "@eventos/ticketing-domain";
 import { describe, expect, it } from "vitest";
+import RealtimeEngineEntrypoint from "./index";
 import {
   CASHLESS_DEFAULT_OFFLINE_CAP_CENTS,
   CASHLESS_DEFAULT_OFFLINE_MAX_TX_COUNT,
@@ -30,6 +35,46 @@ import {
   type CashlessOfflineReconcileResult,
   type CashlessWalletLedger,
 } from "./cashless-event-do";
+
+const TEXT_ENCODER = new TextEncoder();
+
+async function signTestOfflineDebit(
+  privateKey: CryptoKey,
+  input: {
+    readonly eventId: string;
+    readonly ticketId: string;
+    readonly amountCents: number;
+    readonly idempotencyKey: string;
+    readonly deviceId: string;
+    readonly offlineSeq: number;
+    readonly capturedAtMs: number;
+  },
+): Promise<CashlessOfflineDebitInput> {
+  const message = [
+    "cashless-offline-v1",
+    input.eventId,
+    input.ticketId,
+    String(input.amountCents),
+    input.idempotencyKey,
+    input.deviceId,
+    String(input.offlineSeq),
+    String(input.capturedAtMs),
+  ].join("|");
+  const sig = await globalThis.crypto.subtle.sign(
+    { name: "Ed25519" },
+    privateKey,
+    TEXT_ENCODER.encode(message),
+  );
+  return {
+    ticketId: input.ticketId,
+    amountCents: input.amountCents,
+    idempotencyKey: input.idempotencyKey,
+    deviceId: input.deviceId,
+    deviceSig: encodeBase64Url(new Uint8Array(sig)),
+    offlineSeq: input.offlineSeq,
+    capturedAtMs: input.capturedAtMs,
+  };
+}
 
 /**
  * PRNG determinista Mulberry32 (aritmética entera pura, cero Math.random()) para
@@ -59,9 +104,16 @@ describe("@rf13-cashless - CashlessEventDO (M4 Invariant, 5x Idempotency, Offlin
     const walletCount = 10;
     const tickets = Array.from({ length: walletCount }, () => generateUuidV7());
     const shadowBalance = new Map<string, number>(tickets.map((id) => [id, 0]));
+    const shadowOfflineCount = new Map<string, number>(tickets.map((id) => [id, 0]));
+    const shadowOfflineAmount = new Map<string, number>(tickets.map((id) => [id, 0]));
     const shadowFrozen = new Set<string>();
     const appliedDebits: Array<{ ticketId: string; amountCents: number; key: string; deviceId: string }> = [];
     const debitLatenciesMs: number[] = [];
+
+    // Registrar llave Ed25519 real del dispositivo POS offline antes del estrés
+    const offlinePosKeyPair = await generateEventSigningKeyPair();
+    await cashless.registerPosDevice("barra-offline-01", offlinePosKeyPair.publicKeySpkiB64Url, eventId);
+    let nextOfflineSeq = 0;
 
     // 240 operaciones estresadas mezclando topUp, debit online, replay idempotente, offline reconcile y freeze
     for (let step = 0; step < 240; step += 1) {
@@ -120,24 +172,30 @@ describe("@rf13-cashless - CashlessEventDO (M4 Invariant, 5x Idempotency, Offlin
           expect(replay.replayed).toBe(true);
         }
       } else if (opRoll < 96) {
-        // Reconciliación offline acotada (puede incluir intentos > cap o sobregiro)
+        // Reconciliación offline acotada con firma Ed25519 real + tracking acumulativo T7 entre lotes
         const amountCents = nextInt(rng, 1, 70) * 500; // $5 a $350 MXN (algunos > $300 cap!)
         const key = `offline-${step}-${ticketId}`;
-        const batch: CashlessOfflineDebitInput[] = [
-          {
-            ticketId,
-            amountCents,
-            idempotencyKey: key,
-            deviceId: "barra-offline-01",
-            deviceSig: `devsig-ed25519-${step.toString().padStart(6, "0")}`,
-            offlineSeq: step + 1,
-          },
-        ];
-        const rec: CashlessOfflineReconcileResult = await cashless.reconcileOfflineDebits(batch);
+        nextOfflineSeq += 1;
+        const signedDebit = await signTestOfflineDebit(offlinePosKeyPair.privateKey, {
+          eventId,
+          ticketId,
+          amountCents,
+          idempotencyKey: key,
+          deviceId: "barra-offline-01",
+          offlineSeq: nextOfflineSeq,
+          capturedAtMs: 1_765_000_000_000 + step * 1_000,
+        });
+        const rec: CashlessOfflineReconcileResult = await cashless.reconcileOfflineDebits([signedDebit], eventId);
         const outcome: CashlessOfflineDebitOutcome = rec.results[0]!;
         const cur = shadowBalance.get(ticketId) ?? 0;
+        const prevOffCount = shadowOfflineCount.get(ticketId) ?? 0;
+        const prevOffAmount = shadowOfflineAmount.get(ticketId) ?? 0;
 
-        if (amountCents > CASHLESS_DEFAULT_OFFLINE_CAP_CENTS) {
+        if (
+          amountCents > CASHLESS_DEFAULT_OFFLINE_CAP_CENTS ||
+          prevOffCount >= CASHLESS_DEFAULT_OFFLINE_MAX_TX_COUNT ||
+          prevOffAmount + amountCents > CASHLESS_DEFAULT_OFFLINE_CAP_CENTS
+        ) {
           expect(outcome.ok).toBe(false);
           if (!outcome.ok) expect(outcome.code).toBe("CASHLESS_OFFLINE_CAP_EXCEEDED");
         } else if (shadowFrozen.has(ticketId)) {
@@ -152,6 +210,8 @@ describe("@rf13-cashless - CashlessEventDO (M4 Invariant, 5x Idempotency, Offlin
             expect(outcome.replayed).toBe(false);
             expect(outcome.newBalanceCents).toBe(cur - amountCents);
             shadowBalance.set(ticketId, cur - amountCents);
+            shadowOfflineCount.set(ticketId, prevOffCount + 1);
+            shadowOfflineAmount.set(ticketId, prevOffAmount + amountCents);
           }
         }
       } else {
@@ -356,97 +416,112 @@ describe("@rf13-cashless - CashlessEventDO (M4 Invariant, 5x Idempotency, Offlin
     await cashless.topUp(ticketFrozen, 50_000, generateUuidV7());
     await cashless.freezeWallet(ticketFrozen);
 
+    const posKeyPair = await generateEventSigningKeyPair();
+    await cashless.registerPosDevice("pos-bar-02", posKeyPair.publicKeySpkiB64Url, eventId);
+
+    const baseCapturedAtMs = 1_765_500_000_000;
     const key1 = generateUuidV7();
     const key2 = generateUuidV7();
     const batch: CashlessOfflineDebitInput[] = [
-      {
+      await signTestOfflineDebit(posKeyPair.privateKey, {
+        eventId,
         ticketId: ticketOk,
         amountCents: 15_000,
         idempotencyKey: key1,
         deviceId: "pos-bar-02",
-        deviceSig: "ed25519-sig-offline-receipt-0001",
         offlineSeq: 1,
-      },
-      {
+        capturedAtMs: baseCapturedAtMs + 1_000,
+      }),
+      await signTestOfflineDebit(posKeyPair.privateKey, {
+        eventId,
         ticketId: ticketOk,
         amountCents: 15_000, // acumulado 15_000 + 15_000 = 30_000 (exacto $300.00 MXN, 2 tx) -> OK
         idempotencyKey: key2,
         deviceId: "pos-bar-02",
-        deviceSig: "ed25519-sig-offline-receipt-0002",
         offlineSeq: 2,
-      },
-      {
+        capturedAtMs: baseCapturedAtMs + 2_000,
+      }),
+      await signTestOfflineDebit(posKeyPair.privateKey, {
+        eventId,
         ticketId: ticketOk,
-        amountCents: 100, // 3ª tx offline del mismo boleto en el lote -> CASHLESS_OFFLINE_CAP_EXCEEDED
+        amountCents: 100, // 3ª tx offline del mismo boleto -> CASHLESS_OFFLINE_CAP_EXCEEDED
         idempotencyKey: generateUuidV7(),
         deviceId: "pos-bar-02",
-        deviceSig: "ed25519-sig-offline-receipt-0003",
         offlineSeq: 3,
-      },
-      {
+        capturedAtMs: baseCapturedAtMs + 3_000,
+      }),
+      await signTestOfflineDebit(posKeyPair.privateKey, {
+        eventId,
         ticketId: ticketCumOver,
         amountCents: 20_000, // 1ª tx OK
         idempotencyKey: generateUuidV7(),
         deviceId: "pos-bar-02",
-        deviceSig: "ed25519-sig-offline-receipt-0004",
         offlineSeq: 4,
-      },
-      {
+        capturedAtMs: baseCapturedAtMs + 4_000,
+      }),
+      await signTestOfflineDebit(posKeyPair.privateKey, {
+        eventId,
         ticketId: ticketCumOver,
         amountCents: 15_000, // acumulado 35_000 > 30_000 -> CASHLESS_OFFLINE_CAP_EXCEEDED (defensa en profundidad T7)
         idempotencyKey: generateUuidV7(),
         deviceId: "pos-bar-02",
-        deviceSig: "ed25519-sig-offline-receipt-0005",
         offlineSeq: 5,
-      },
-      {
+        capturedAtMs: baseCapturedAtMs + 5_000,
+      }),
+      await signTestOfflineDebit(posKeyPair.privateKey, {
+        eventId,
         ticketId: ticketThreeSmall,
         amountCents: 1_000, // 1ª tx pequeña OK
         idempotencyKey: generateUuidV7(),
         deviceId: "pos-bar-02",
-        deviceSig: "ed25519-sig-offline-receipt-0006",
         offlineSeq: 6,
-      },
-      {
+        capturedAtMs: baseCapturedAtMs + 6_000,
+      }),
+      await signTestOfflineDebit(posKeyPair.privateKey, {
+        eventId,
         ticketId: ticketThreeSmall,
         amountCents: 1_000, // 2ª tx pequeña OK
         idempotencyKey: generateUuidV7(),
         deviceId: "pos-bar-02",
-        deviceSig: "ed25519-sig-offline-receipt-0007",
         offlineSeq: 7,
-      },
-      {
+        capturedAtMs: baseCapturedAtMs + 7_000,
+      }),
+      await signTestOfflineDebit(posKeyPair.privateKey, {
+        eventId,
         ticketId: ticketThreeSmall,
         amountCents: 100, // 3ª tx aunque monto acumulado ($21) << $300 -> CASHLESS_OFFLINE_CAP_EXCEEDED
         idempotencyKey: generateUuidV7(),
         deviceId: "pos-bar-02",
-        deviceSig: "ed25519-sig-offline-receipt-0008",
         offlineSeq: 8,
-      },
-      {
+        capturedAtMs: baseCapturedAtMs + 8_000,
+      }),
+      await signTestOfflineDebit(posKeyPair.privateKey, {
+        eventId,
         ticketId: ticketCumOver,
         amountCents: 30_001, // 1 sola tx > $300.00 MXN -> CASHLESS_OFFLINE_CAP_EXCEEDED
         idempotencyKey: generateUuidV7(),
         deviceId: "pos-bar-02",
-        deviceSig: "ed25519-sig-offline-receipt-0009",
         offlineSeq: 9,
-      },
-      {
+        capturedAtMs: baseCapturedAtMs + 9_000,
+      }),
+      await signTestOfflineDebit(posKeyPair.privateKey, {
+        eventId,
         ticketId: ticketLow,
         amountCents: 12_000, // excede saldo real (10_000) -> rechazado sin saldo negativo
         idempotencyKey: generateUuidV7(),
         deviceId: "pos-bar-02",
-        deviceSig: "ed25519-sig-offline-receipt-0010",
         offlineSeq: 10,
-      },
-      {
+        capturedAtMs: baseCapturedAtMs + 10_000,
+      }),
+      await signTestOfflineDebit(posKeyPair.privateKey, {
+        eventId,
         ticketId: ticketFrozen,
         amountCents: 5_000, // wallet congelada -> WALLET_FROZEN
         idempotencyKey: generateUuidV7(),
         deviceId: "pos-bar-02",
-        deviceSig: "ed25519-sig-offline-receipt-0011",
         offlineSeq: 11,
-      },
+        capturedAtMs: baseCapturedAtMs + 11_000,
+      }),
       {
         ticketId: ticketLow,
         amountCents: 5_000,
@@ -454,10 +529,11 @@ describe("@rf13-cashless - CashlessEventDO (M4 Invariant, 5x Idempotency, Offlin
         deviceId: "pos-bar-02",
         deviceSig: "short", // deviceSig inválido (< 16 chars)
         offlineSeq: 12,
+        capturedAtMs: baseCapturedAtMs + 12_000,
       },
     ];
 
-    const firstPass = await cashless.reconcileOfflineDebits(batch);
+    const firstPass = await cashless.reconcileOfflineDebits(batch, eventId);
     expect(firstPass.processed).toBe(12);
     expect(firstPass.applied).toBe(5);
     expect(firstPass.replayed).toBe(0);
@@ -506,7 +582,7 @@ describe("@rf13-cashless - CashlessEventDO (M4 Invariant, 5x Idempotency, Offlin
       (e) => e.offlineMode,
     );
     expect(offlineEntries).toHaveLength(2);
-    expect(offlineEntries[0]?.deviceSig).toBe("ed25519-sig-offline-receipt-0001");
+    expect(offlineEntries[0]?.deviceSig).toBe(batch[0]!.deviceSig);
 
     const m4 = await cashless.verifyInvariantM4();
     expect(m4.ok).toBe(true);
@@ -639,5 +715,169 @@ describe("@rf13-cashless - CashlessEventDO (M4 Invariant, 5x Idempotency, Offlin
     const finalM4 = await cashless.verifyInvariantM4();
     expect(finalM4.ok).toBe(true);
     expect(finalM4.violations).toHaveLength(0);
+  });
+
+  it("@rf13-cashless AUD3-10: rejects forged/unsigned/revoked Ed25519 POS deviceSig, non-monotonic offlineSeq, and prevents cross-batch T7 ($300 / 2 tx) cap bypass", async () => {
+    const eventId = generateUuidV7();
+    const otherEventId = generateUuidV7();
+    const ticketSplit = generateUuidV7();
+    const ticketAmountSplit = generateUuidV7();
+    const rpcWorker = new RealtimeEngineEntrypoint(createExecutionContext(), env);
+
+    const legitPosKey = await generateEventSigningKeyPair();
+    const roguePosKey = await generateEventSigningKeyPair();
+
+    await rpcWorker.cashlessTopUp(eventId, ticketSplit, 100_000, generateUuidV7());
+    await rpcWorker.cashlessTopUp(eventId, ticketAmountSplit, 100_000, generateUuidV7());
+    await rpcWorker.cashlessRegisterPosDevice(eventId, "pos-authorized-1", legitPosKey.publicKeySpkiB64Url);
+
+    const t0 = 1_765_600_000_000;
+
+    // 1. Firma forjada / string arbitrario / firmada con llave no registrada / evento cruzado -> INVALID_OFFLINE_DEBIT
+    const fakeStringSig: CashlessOfflineDebitInput = {
+      ticketId: ticketSplit,
+      amountCents: 5_000,
+      idempotencyKey: generateUuidV7(),
+      deviceId: "pos-authorized-1",
+      deviceSig: "ed25519-forged-non-crypto-placeholder-sig",
+      offlineSeq: 1,
+      capturedAtMs: t0,
+    };
+    const rogueSigned = await signTestOfflineDebit(roguePosKey.privateKey, {
+      eventId,
+      ticketId: ticketSplit,
+      amountCents: 5_000,
+      idempotencyKey: generateUuidV7(),
+      deviceId: "pos-authorized-1",
+      offlineSeq: 2,
+      capturedAtMs: t0 + 1_000,
+    });
+    const unregisteredDevice = await signTestOfflineDebit(roguePosKey.privateKey, {
+      eventId,
+      ticketId: ticketSplit,
+      amountCents: 5_000,
+      idempotencyKey: generateUuidV7(),
+      deviceId: "pos-unregistered-99",
+      offlineSeq: 1,
+      capturedAtMs: t0 + 2_000,
+    });
+    const crossEventSigned = await signTestOfflineDebit(legitPosKey.privateKey, {
+      eventId: otherEventId,
+      ticketId: ticketSplit,
+      amountCents: 5_000,
+      idempotencyKey: generateUuidV7(),
+      deviceId: "pos-authorized-1",
+      offlineSeq: 3,
+      capturedAtMs: t0 + 3_000,
+    });
+
+    const badPass = await rpcWorker.cashlessReconcileOfflineDebits(eventId, [
+      fakeStringSig,
+      rogueSigned,
+      unregisteredDevice,
+      crossEventSigned,
+    ]);
+    expect(badPass.applied).toBe(0);
+    expect(badPass.rejected).toBe(4);
+    expect(badPass.results.every((r) => !r.ok && r.code === "INVALID_OFFLINE_DEBIT")).toBe(true);
+    expect((await rpcWorker.cashlessGetBalance(eventId, ticketSplit)).balanceCents).toBe(100_000);
+
+    // 2. Dividir transacciones en lotes separados NO puede evadir el tope T7 ($300 MXN / máx 2 tx)
+    const batch1Tx1 = await signTestOfflineDebit(legitPosKey.privateKey, {
+      eventId,
+      ticketId: ticketSplit,
+      amountCents: 10_000,
+      idempotencyKey: generateUuidV7(),
+      deviceId: "pos-authorized-1",
+      offlineSeq: 10,
+      capturedAtMs: t0 + 10_000,
+    });
+    const r1 = await rpcWorker.cashlessReconcileOfflineDebits(eventId, [batch1Tx1]);
+    expect(r1.applied).toBe(1);
+
+    // offlineSeq no monotónico (9 <= 10) con nuevo idempotencyKey -> INVALID_OFFLINE_DEBIT
+    const rollbackSeqTx = await signTestOfflineDebit(legitPosKey.privateKey, {
+      eventId,
+      ticketId: ticketSplit,
+      amountCents: 5_000,
+      idempotencyKey: generateUuidV7(),
+      deviceId: "pos-authorized-1",
+      offlineSeq: 9,
+      capturedAtMs: t0 + 11_000,
+    });
+    const rRollback = await rpcWorker.cashlessReconcileOfflineDebits(eventId, [rollbackSeqTx]);
+    expect(rRollback.applied).toBe(0);
+    expect(rRollback.results[0]).toMatchObject({ ok: false, code: "INVALID_OFFLINE_DEBIT" });
+
+    // 2ª tx en lote separado -> OK (2/2 tx, $200 acumulado)
+    const batch2Tx2 = await signTestOfflineDebit(legitPosKey.privateKey, {
+      eventId,
+      ticketId: ticketSplit,
+      amountCents: 10_000,
+      idempotencyKey: generateUuidV7(),
+      deviceId: "pos-authorized-1",
+      offlineSeq: 11,
+      capturedAtMs: t0 + 12_000,
+    });
+    const r2 = await rpcWorker.cashlessReconcileOfflineDebits(eventId, [batch2Tx2]);
+    expect(r2.applied).toBe(1);
+
+    // 3ª tx en un tercer lote separado -> RECHAZADA por tope persistente de 2 tx (CASHLESS_OFFLINE_CAP_EXCEEDED)
+    const batch3Tx3 = await signTestOfflineDebit(legitPosKey.privateKey, {
+      eventId,
+      ticketId: ticketSplit,
+      amountCents: 100,
+      idempotencyKey: generateUuidV7(),
+      deviceId: "pos-authorized-1",
+      offlineSeq: 12,
+      capturedAtMs: t0 + 13_000,
+    });
+    const r3 = await rpcWorker.cashlessReconcileOfflineDebits(eventId, [batch3Tx3]);
+    expect(r3.applied).toBe(0);
+    expect(r3.results[0]).toMatchObject({ ok: false, code: "CASHLESS_OFFLINE_CAP_EXCEEDED" });
+
+    // Tope de monto ($300) también persiste entre lotes separados ($200 en lote A + $150 en lote B -> RECHAZADO)
+    const amt1 = await signTestOfflineDebit(legitPosKey.privateKey, {
+      eventId,
+      ticketId: ticketAmountSplit,
+      amountCents: 20_000,
+      idempotencyKey: generateUuidV7(),
+      deviceId: "pos-authorized-1",
+      offlineSeq: 13,
+      capturedAtMs: t0 + 14_000,
+    });
+    expect((await rpcWorker.cashlessReconcileOfflineDebits(eventId, [amt1])).applied).toBe(1);
+
+    const amt2Over = await signTestOfflineDebit(legitPosKey.privateKey, {
+      eventId,
+      ticketId: ticketAmountSplit,
+      amountCents: 15_000,
+      idempotencyKey: generateUuidV7(),
+      deviceId: "pos-authorized-1",
+      offlineSeq: 14,
+      capturedAtMs: t0 + 15_000,
+    });
+    const rAmt2 = await rpcWorker.cashlessReconcileOfflineDebits(eventId, [amt2Over]);
+    expect(rAmt2.applied).toBe(0);
+    expect(rAmt2.results[0]).toMatchObject({ ok: false, code: "CASHLESS_OFFLINE_CAP_EXCEEDED" });
+
+    // 3. Revocar dispositivo POS bloquea inmediatamente nuevos débitos firmados por esa llave
+    const revokeRes = await rpcWorker.cashlessRevokePosDevice(eventId, "pos-authorized-1");
+    expect(revokeRes).toEqual({ revoked: true, deviceId: "pos-authorized-1" });
+
+    const postRevokeTx = await signTestOfflineDebit(legitPosKey.privateKey, {
+      eventId,
+      ticketId: ticketAmountSplit,
+      amountCents: 5_000,
+      idempotencyKey: generateUuidV7(),
+      deviceId: "pos-authorized-1",
+      offlineSeq: 15,
+      capturedAtMs: t0 + 16_000,
+    });
+    const rPostRevoke = await rpcWorker.cashlessReconcileOfflineDebits(eventId, [postRevokeTx]);
+    expect(rPostRevoke.applied).toBe(0);
+    expect(rPostRevoke.results[0]).toMatchObject({ ok: false, code: "INVALID_OFFLINE_DEBIT" });
+
+    expect((await rpcWorker.cashlessVerifyInvariantM4(eventId)).ok).toBe(true);
   });
 });

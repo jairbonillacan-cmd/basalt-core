@@ -1,6 +1,7 @@
 /**
- * Entrypoint `apps/realtime-engine` (`WorkerEntrypoint<Env>` + 3 SQLite Durable Objects).
- * Implementa `RealtimeServiceRpc` (api-contracts.md §4) y terminación WSS `/ws` en shards.
+ * Entrypoint `apps/realtime-engine` (`WorkerEntrypoint<Env>` + 4 SQLite Durable Objects).
+ * Implementa `RealtimeServiceRpc` (api-contracts.md §4) y terminación WSS `/ws` en shards
+ * con enrutamiento HMAC-SHA256 server-side (`AUD2-09`) y `WaitingRoomDO` durable (`AUD2-07`).
  */
 
 import { WorkerEntrypoint } from "cloudflare:workers";
@@ -15,6 +16,8 @@ import {
   type CashlessInvariantM4Report,
   type CashlessOfflineDebitInput,
   type CashlessOfflineReconcileResult,
+  type CashlessPosDeviceRegistrationResult,
+  type CashlessPosDeviceRevocationResult,
   type CashlessWalletLedger,
 } from "./cashless-event-do";
 import { FanOutShardDO, type RealtimeServerFrame } from "./fanout-shard-do";
@@ -23,22 +26,29 @@ import {
   type CreateHoldInput,
   type CreateHoldResult,
   type EventInventorySnapshot,
+  type ExtendHoldResult,
   type SeedReleaseInput,
   type SeedUnitInput,
 } from "./inventory-coordinator-do";
 import {
   WAITING_ROOM_SHARD_COUNT,
-  WaitingRoomService,
-  resolveWaitingRoomShard,
+  computeKeyedShard,
+  resolveShardRoutingSecret,
+  signWaitingRoomWsTicket,
+  verifyQueuePassToken,
+  verifyWaitingRoomWsTicket,
   type AdmitWaitingRoomBatchRpcInput,
   type AdmitWaitingRoomBatchRpcResult,
   type JoinWaitingRoomRpcInput,
-  type VerifyQueuePassRpcInput,
   type VerifyQueuePassResult,
+  type VerifyQueuePassRpcInput,
+  type WaitingRoomConfig,
   type WaitingRoomJoinOutcome,
+  type WaitingRoomMetrics,
 } from "./waiting-room";
+import { WaitingRoomDO, type WaitingRoomStatusSnapshot } from "./waiting-room-do";
 
-export { CashlessEventDO, FanOutShardDO, InventoryCoordinatorDO };
+export { CashlessEventDO, FanOutShardDO, InventoryCoordinatorDO, WaitingRoomDO };
 
 const CLIENT_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 
@@ -53,26 +63,12 @@ function assertValidEventId(eventId: string): void {
   }
 }
 
-function computeDeterministicShard(eventId: string, clientId: string, shardCount: number): number {
-  const input = `${eventId}:${clientId}`;
-  let hash = 2166136261;
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0) % Math.max(1, shardCount);
-}
-
 export default class RealtimeEngineEntrypoint extends WorkerEntrypoint<Env> {
-  private waitingRoomService: WaitingRoomService | null = null;
-
-  private getWaitingRoomService(): WaitingRoomService {
-    if (!this.waitingRoomService) {
-      this.waitingRoomService = new WaitingRoomService({
-        fanoutShardNamespace: this.env.FANOUT_SHARD,
-      });
-    }
-    return this.waitingRoomService;
+  private resolveShardSecret(): Uint8Array | null {
+    return resolveShardRoutingSecret(
+      readOptionalEnvString(this.env, "SHARD_ROUTING_SECRET"),
+      readOptionalEnvString(this.env, "ENVIRONMENT"),
+    );
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -95,13 +91,27 @@ export default class RealtimeEngineEntrypoint extends WorkerEntrypoint<Env> {
           { status: 400 },
         );
       }
+
+      const shardSecretBytes = this.resolveShardSecret();
+      if (!shardSecretBytes) {
+        return Response.json(
+          {
+            error: {
+              code: "SHARD_ROUTING_UNAVAILABLE",
+              message: "SHARD_ROUTING_SECRET no configurado en producción.",
+            },
+          },
+          { status: 503, headers: { "Cache-Control": "private, no-store" } },
+        );
+      }
+
       const channel = url.searchParams.get("channel");
       const isWaitingRoom = channel === "waiting_room";
       const shardCount = isWaitingRoom
         ? Number(this.env.DROP_FANOUT_SHARDS ?? String(WAITING_ROOM_SHARD_COUNT)) ||
           WAITING_ROOM_SHARD_COUNT
         : Number(this.env.DEFAULT_FANOUT_SHARDS ?? "8") || 8;
-      const explicitShard = isWaitingRoom ? null : url.searchParams.get("shard");
+
       const rawClientId = url.searchParams.get("clientId");
       if (rawClientId !== null && !CLIENT_ID_RE.test(rawClientId)) {
         return Response.json(
@@ -109,17 +119,84 @@ export default class RealtimeEngineEntrypoint extends WorkerEntrypoint<Env> {
           { status: 400 },
         );
       }
-      const clientId = rawClientId ?? crypto.randomUUID();
-      const shardIndex = isWaitingRoom
-        ? resolveWaitingRoomShard(eventId, clientId, shardCount)
-        : explicitShard !== null
-          ? Math.max(0, Number.parseInt(explicitShard, 10) || 0) % shardCount
-          : computeDeterministicShard(eventId, clientId, shardCount);
+
+      if (isWaitingRoom) {
+        const wsTicket = url.searchParams.get("wsTicket");
+        if (!wsTicket || wsTicket.trim().length === 0) {
+          return Response.json(
+            {
+              error: {
+                code: "WS_TICKET_REQUIRED",
+                message: "Se requiere wsTicket firmado para conectarse a waiting_room.",
+              },
+            },
+            { status: 401, headers: { "Cache-Control": "private, no-store" } },
+          );
+        }
+        if (!rawClientId) {
+          return Response.json(
+            {
+              error: {
+                code: "WS_TICKET_MISMATCH",
+                message: "Parámetro clientId obligatorio para validar wsTicket de waiting_room.",
+              },
+            },
+            { status: 403, headers: { "Cache-Control": "private, no-store" } },
+          );
+        }
+
+        const expectedShard = await computeKeyedShard({
+          secretBytes: shardSecretBytes,
+          channel: "waiting_room",
+          eventId,
+          clientId: rawClientId,
+          shardCount,
+        });
+        const ticketCheck = await verifyWaitingRoomWsTicket({
+          ticket: wsTicket,
+          secretBytes: shardSecretBytes,
+          expectedEventId: eventId,
+          expectedClientId: rawClientId,
+          expectedShard,
+          shardCount,
+        });
+        if (!ticketCheck.ok) {
+          return Response.json(
+            {
+              error: {
+                code: ticketCheck.code,
+                message: "Ticket WebSocket de fila virtual inválido, expirado o no corresponde a la sesión.",
+              },
+            },
+            { status: ticketCheck.status, headers: { "Cache-Control": "private, no-store" } },
+          );
+        }
+
+        const shardStub = this.env.FANOUT_SHARD.getByName(`shard:${eventId}:${expectedShard}`);
+        const forwardedUrl = new URL(request.url);
+        forwardedUrl.searchParams.delete("wsTicket");
+        forwardedUrl.searchParams.set("shard", String(expectedShard));
+        forwardedUrl.searchParams.set("clientId", rawClientId);
+        return shardStub.fetch(new Request(forwardedUrl.toString(), request));
+      }
+
+      // seat_map (o canal default): JAMÁS aceptar ?shard=N ni derivar deterministamente desde ?clientId=
+      // (RE-AUD-02: evita que un atacante pruebe `hello.shard` para clavar tráfico en un solo shard).
+      const seatMapClientId = rawClientId ?? crypto.randomUUID();
+      const seatMapShardNonce = crypto.randomUUID();
+      const shardIndex = await computeKeyedShard({
+        secretBytes: shardSecretBytes,
+        channel: "seat_map",
+        eventId,
+        clientId: seatMapShardNonce,
+        shardCount,
+      });
 
       const shardStub = this.env.FANOUT_SHARD.getByName(`shard:${eventId}:${shardIndex}`);
       const forwardedUrl = new URL(request.url);
+      forwardedUrl.searchParams.delete("wsTicket");
       forwardedUrl.searchParams.set("shard", String(shardIndex));
-      forwardedUrl.searchParams.set("clientId", clientId);
+      forwardedUrl.searchParams.set("clientId", seatMapClientId);
       return shardStub.fetch(new Request(forwardedUrl.toString(), request));
     }
 
@@ -143,6 +220,16 @@ export default class RealtimeEngineEntrypoint extends WorkerEntrypoint<Env> {
     assertValidEventId(input.eventId);
     const stub = this.env.INVENTORY_COORDINATOR.getByName(`event:${input.eventId}`);
     return stub.createHold(input);
+  }
+
+  async extendInventoryHold(
+    eventId: string,
+    holdToken: string,
+    newTtlSeconds: number,
+  ): Promise<ExtendHoldResult> {
+    assertValidEventId(eventId);
+    const stub = this.env.INVENTORY_COORDINATOR.getByName(`event:${eventId}`);
+    return stub.extendHold(holdToken, newTtlSeconds);
   }
 
   async releaseHold(eventId: string, holdToken: string): Promise<{ readonly released: boolean; readonly seq: number }> {
@@ -221,13 +308,32 @@ export default class RealtimeEngineEntrypoint extends WorkerEntrypoint<Env> {
     return stub.getBalance(ticketId);
   }
 
+  async cashlessRegisterPosDevice(
+    eventId: string,
+    deviceId: string,
+    publicKeySpkiB64Url: string,
+  ): Promise<CashlessPosDeviceRegistrationResult> {
+    assertValidEventId(eventId);
+    const stub = this.env.CASHLESS_EVENT.getByName(`cashless:${eventId}`);
+    return stub.registerPosDevice(deviceId, publicKeySpkiB64Url, eventId);
+  }
+
+  async cashlessRevokePosDevice(
+    eventId: string,
+    deviceId: string,
+  ): Promise<CashlessPosDeviceRevocationResult> {
+    assertValidEventId(eventId);
+    const stub = this.env.CASHLESS_EVENT.getByName(`cashless:${eventId}`);
+    return stub.revokePosDevice(deviceId);
+  }
+
   async cashlessReconcileOfflineDebits(
     eventId: string,
     debits: readonly CashlessOfflineDebitInput[],
   ): Promise<CashlessOfflineReconcileResult> {
     assertValidEventId(eventId);
     const stub = this.env.CASHLESS_EVENT.getByName(`cashless:${eventId}`);
-    return stub.reconcileOfflineDebits(debits);
+    return stub.reconcileOfflineDebits(debits, eventId);
   }
 
   async cashlessVerifyInvariantM4(eventId: string): Promise<CashlessInvariantM4Report> {
@@ -265,33 +371,110 @@ export default class RealtimeEngineEntrypoint extends WorkerEntrypoint<Env> {
     return stub.getWalletLedger(ticketId);
   }
 
-  async joinWaitingRoom(input: JoinWaitingRoomRpcInput): Promise<WaitingRoomJoinOutcome> {
+  async configureWaitingRoom(config: WaitingRoomConfig): Promise<WaitingRoomMetrics> {
+    assertValidEventId(config.eventId);
     const defaultShardCount =
       Number(this.env.DROP_FANOUT_SHARDS ?? String(WAITING_ROOM_SHARD_COUNT)) ||
       WAITING_ROOM_SHARD_COUNT;
-    return this.getWaitingRoomService().joinWaitingRoom({
-      ...input,
-      shardCount: input.shardCount ?? defaultShardCount,
+    const stub = this.env.WAITING_ROOM.getByName(`waiting-room:${config.eventId}`);
+    return stub.configure({
+      ...config,
+      shardCount: config.shardCount ?? defaultShardCount,
     });
+  }
+
+  async joinWaitingRoom(input: JoinWaitingRoomRpcInput): Promise<WaitingRoomJoinOutcome> {
+    assertValidEventId(input.eventId);
+    if (!CLIENT_ID_RE.test(input.sessionId)) {
+      return { ok: false, code: "INVALID_SESSION_ID" };
+    }
+    const shardSecretBytes = this.resolveShardSecret();
+    if (!shardSecretBytes) {
+      throw new Error("SHARD_ROUTING_UNAVAILABLE: SHARD_ROUTING_SECRET no configurado en producción.");
+    }
+    const shardCount =
+      input.shardCount ??
+      (Number(this.env.DROP_FANOUT_SHARDS ?? String(WAITING_ROOM_SHARD_COUNT)) ||
+        WAITING_ROOM_SHARD_COUNT);
+    const resolvedShard = await computeKeyedShard({
+      secretBytes: shardSecretBytes,
+      channel: "waiting_room",
+      eventId: input.eventId,
+      clientId: input.sessionId,
+      shardCount,
+    });
+
+    const stub = this.env.WAITING_ROOM.getByName(`waiting-room:${input.eventId}`);
+    const outcome = await stub.join({
+      ...input,
+      shardCount,
+      resolvedShard,
+    });
+    if (!outcome.ok) {
+      return outcome;
+    }
+
+    const wsTicket = await signWaitingRoomWsTicket({
+      secretBytes: shardSecretBytes,
+      eventId: outcome.eventId,
+      clientId: outcome.sessionId,
+      shard: outcome.shard,
+      nowMs: input.nowMs ?? Date.now(),
+    });
+    return {
+      ...outcome,
+      wsTicket,
+    };
   }
 
   async admitWaitingRoomBatch(
     input: Omit<AdmitWaitingRoomBatchRpcInput, "secret"> & { readonly secret?: string | undefined },
   ): Promise<AdmitWaitingRoomBatchRpcResult> {
-    return this.getWaitingRoomService().admitWaitingRoomBatch({
+    assertValidEventId(input.eventId);
+    const stub = this.env.WAITING_ROOM.getByName(`waiting-room:${input.eventId}`);
+    return stub.admitNextBatch({
       ...input,
       secret: input.secret ?? readOptionalEnvString(this.env, "QUEUE_PASS_HMAC_SECRET"),
       environment: input.environment ?? readOptionalEnvString(this.env, "ENVIRONMENT"),
     });
   }
 
+  async promoteWaitingRoomBatch(
+    input: Omit<AdmitWaitingRoomBatchRpcInput, "secret"> & { readonly secret?: string | undefined },
+  ): Promise<AdmitWaitingRoomBatchRpcResult> {
+    return this.admitWaitingRoomBatch(input);
+  }
+
+  async getWaitingRoomStatus(
+    eventId: string,
+    sessionId?: string,
+    nowMs?: number,
+  ): Promise<WaitingRoomStatusSnapshot> {
+    assertValidEventId(eventId);
+    const stub = this.env.WAITING_ROOM.getByName(`waiting-room:${eventId}`);
+    return stub.getStatus(sessionId, nowMs);
+  }
+
   async verifyQueuePass(
     input: Omit<VerifyQueuePassRpcInput, "secret"> & { readonly secret?: string | undefined },
   ): Promise<VerifyQueuePassResult> {
-    return this.getWaitingRoomService().verifyQueuePass({
+    const secret = input.secret ?? readOptionalEnvString(this.env, "QUEUE_PASS_HMAC_SECRET");
+    const environment = input.environment ?? readOptionalEnvString(this.env, "ENVIRONMENT");
+    if (typeof input.expectedEventId !== "string" || !isValidUuid(input.expectedEventId)) {
+      return verifyQueuePassToken({
+        token: input.token,
+        expectedEventId: input.expectedEventId,
+        expectedSessionId: input.expectedSessionId,
+        secret,
+        environment,
+        nowMs: input.nowMs,
+      });
+    }
+    const stub = this.env.WAITING_ROOM.getByName(`waiting-room:${input.expectedEventId}`);
+    return stub.verifyQueuePass({
       ...input,
-      secret: input.secret ?? readOptionalEnvString(this.env, "QUEUE_PASS_HMAC_SECRET"),
-      environment: input.environment ?? readOptionalEnvString(this.env, "ENVIRONMENT"),
+      secret,
+      environment,
     });
   }
 }

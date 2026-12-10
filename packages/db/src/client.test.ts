@@ -58,7 +58,11 @@ describe("packages/db — Dual Hyperdrive & RLS context helpers", () => {
     await writeHandle.close();
 
     const journal = readMigrationJournal();
-    expect(journal.map((e) => e.tag)).toEqual(["0000_initial_schema", "0001_rls_and_roles"]);
+    expect(journal.map((e) => e.tag)).toEqual([
+      "0000_initial_schema",
+      "0001_rls_and_roles",
+      "0002_rls_hardening",
+    ]);
     expect(schema.events).toBeDefined();
     expect(schema.ticketReleases).toBeDefined();
     expect(schema.inventoryUnits).toBeDefined();

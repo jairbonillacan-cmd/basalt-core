@@ -57,13 +57,18 @@ const STRIPE_ACCOUNT_ID_RE = /^acct_[A-Za-z0-9_]{6,64}$/;
 const MP_PAYMENT_ID_RE = /^[0-9]{1,32}$/;
 const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9_.:-]{8,255}$/;
 
-type RefundRevokeReason = "refund" | "event_cancelled" | "chargeback_dispute";
+type RefundRevokeReason =
+  | "refund"
+  | "event_cancelled"
+  | "chargeback_dispute"
+  | "oversell_prevented";
 type RefundGatewayProvider = "stripe_connect" | "mercadopago" | "free";
 type RefundOrderFinalStatus = "refunded" | "disputed";
 type RefundAuditAction =
   | "order.refunded_and_revoked"
   | "event.cancelled_order_revoked"
-  | "order.disputed_and_revoked";
+  | "order.disputed_and_revoked"
+  | "order.oversell_auto_refunded";
 
 type RefundStripeChargeMode = "destination" | "direct";
 
@@ -71,6 +76,7 @@ const VALID_REASONS = new Set<RefundRevokeReason>([
   "refund",
   "event_cancelled",
   "chargeback_dispute",
+  "oversell_prevented",
 ]);
 
 const VALID_PROVIDERS = new Set<RefundGatewayProvider>([
@@ -449,6 +455,8 @@ function resolveAuditAction(reason: RefundRevokeReason): RefundAuditAction {
       return "order.disputed_and_revoked";
     case "event_cancelled":
       return "event.cancelled_order_revoked";
+    case "oversell_prevented":
+      return "order.oversell_auto_refunded";
     case "refund":
       return "order.refunded_and_revoked";
   }
@@ -604,9 +612,10 @@ export function validateRefundParams(params: RefundRevokeParams): {
     }
   }
 
+  const allowEmptyTickets = params.reason === "oversell_prevented";
   if (
     !Array.isArray(params.tickets) ||
-    params.tickets.length === 0 ||
+    (!allowEmptyTickets && params.tickets.length === 0) ||
     params.tickets.length > MAX_TICKETS_PER_REFUND
   ) {
     throw new NonRetryableError(
@@ -902,12 +911,16 @@ function renderRefundNotificationEmail(input: {
       ? `Actualización de disputa en tu orden ${input.orderCode}`
       : input.reason === "event_cancelled"
         ? `Evento cancelado y reembolso iniciado · Orden ${input.orderCode}`
-        : `Reembolso confirmado · Orden ${input.orderCode}`;
+        : input.reason === "oversell_prevented"
+          ? `Reembolso automático por inventario agotado · Orden ${input.orderCode}`
+          : `Reembolso confirmado · Orden ${input.orderCode}`;
 
   const bodyCopy =
     input.reason === "chargeback_dispute"
       ? `Registramos un contracargo bancario en la orden ${input.orderCode} para ${input.eventTitle}. Tus ${input.revokedCount} código(s) QR fueron revocados de forma permanente.`
-      : `Procesamos tu reembolso por ${formattedAmount} de la orden ${input.orderCode} para ${input.eventTitle}. Tus ${input.revokedCount} código(s) QR anteriores han sido revocados de inmediato y ya no permiten acceso.`;
+      : input.reason === "oversell_prevented"
+        ? `Tu reserva para ${input.eventTitle} expiró antes de confirmarse el pago, por lo que iniciamos el reembolso automático íntegro por ${formattedAmount} en la orden ${input.orderCode}.`
+        : `Procesamos tu reembolso por ${formattedAmount} de la orden ${input.orderCode} para ${input.eventTitle}. Tus ${input.revokedCount} código(s) QR anteriores han sido revocados de inmediato y ya no permiten acceso.`;
 
   const html = `<!doctype html>
 <html lang="es-MX">

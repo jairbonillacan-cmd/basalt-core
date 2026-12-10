@@ -29,6 +29,7 @@ import {
 } from "@eventos/ticketing-domain";
 import { Hono } from "hono";
 import { describe, expect, it, vi } from "vitest";
+import { TEST_UNBOUND_FETCHER } from "../../test-env-helpers";
 import { centsToDecimalString } from "../../adapters/mercadopago";
 import { sha256Bytes, utf8Encode } from "../../auth/crypto";
 import {
@@ -52,6 +53,8 @@ const DEV_ENV: Env = {
   BETTER_AUTH_URL: "http://127.0.0.1:8787",
   TURNSTILE_ALLOWED_HOSTNAMES: "eventos.now,studio.eventos.now",
   EMAIL_FROM_TRANSACTIONAL: "tickets@eventos.now",
+  WORKFLOWS_SVC: TEST_UNBOUND_FETCHER,
+  REALTIME: TEST_UNBOUND_FETCHER,
 };
 
 const PROD_ENV: Env = {
@@ -117,6 +120,7 @@ async function seedOrder(
     readonly gatewayIntentId: string;
     readonly status?: CheckoutOrderStatus;
     readonly unitPriceCents?: bigint;
+    readonly expectedCollectorId?: string | null;
     readonly nowMs: number;
   },
 ): Promise<CheckoutOrderRecord> {
@@ -152,6 +156,12 @@ async function seedOrder(
     gateway: options.gateway,
     paymentMethod: options.gateway === "mercadopago" ? "mercadopago" : "card",
     gatewayIntentId: options.gatewayIntentId,
+    expectedCollectorId:
+      options.gateway === "mercadopago"
+        ? (options.expectedCollectorId !== undefined
+            ? options.expectedCollectorId
+            : "collector_test_mp_01")
+        : null,
     currency: "MXN",
     buyerTotalCents: calc.buyerTotalCents,
     applicationFeeCents: calc.applicationFeeCents,
@@ -233,6 +243,8 @@ describe("apps/api-core/src/routes/webhooks - @rf05-checkout Stripe & Mercado Pa
             id: paymentId,
             status: "approved",
             transactionAmount: centsToDecimalString(mpOrder.buyerTotalCents),
+            applicationFee: centsToDecimalString(mpOrder.applicationFeeCents),
+            collectorId: "collector_test_mp_01",
             currencyId: "MXN",
             externalReference: mpOrder.id,
           }),
@@ -519,6 +531,8 @@ describe("apps/api-core/src/routes/webhooks - @rf05-checkout Stripe & Mercado Pa
             id: paymentId,
             status: "approved",
             transactionAmount: centsToDecimalString(mpNoReqOrder.buyerTotalCents),
+            applicationFee: centsToDecimalString(mpNoReqOrder.applicationFeeCents),
+            collectorId: "collector_test_mp_01",
             currencyId: "MXN",
             externalReference: mpNoReqOrder.id,
           }),
@@ -592,6 +606,8 @@ describe("apps/api-core/src/routes/webhooks - @rf05-checkout Stripe & Mercado Pa
               id: paymentId,
               status: "approved",
               transactionAmount: centsToDecimalString(mpOrder.buyerTotalCents),
+              applicationFee: centsToDecimalString(mpOrder.applicationFeeCents),
+              collectorId: "collector_test_mp_01",
               currencyId: "MXN",
               externalReference: mpOrder.id,
             };
@@ -1026,6 +1042,291 @@ describe("apps/api-core/src/routes/webhooks - @rf05-checkout Stripe & Mercado Pa
       expect(secondAttempt.status).toBe(200);
       expect(store.getOrderById(retryOrder.id)?.status).toBe("paid");
       expect(paidCalls.filter((e) => e.orderId === retryOrder.id)).toHaveLength(1);
+    } finally {
+      infoSpy.mockRestore();
+    }
+  });
+
+  it("AUD1-06: rejects MP application_fee=0/missing and mismatched collector_id with 422 AMOUNT_MISMATCH, and deduplicates replays with mutated unsigned JSON body id", async () => {
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      const nowMs = Date.parse("2026-12-10T18:00:00.000Z");
+      const nowSec = Math.floor(nowMs / 1_000);
+      const store = createCheckoutStore();
+
+      const mpOrder = await seedOrder(store, {
+        gateway: "mercadopago",
+        gatewayIntentId: "mp_aud106_pay_01",
+        expectedCollectorId: "collector_expected_884422",
+        nowMs,
+      });
+      store.upsertPaymentAccount({
+        id: generateUuidV7(nowMs),
+        organizationId: mpOrder.organizationId,
+        provider: "mercadopago",
+        externalAccountId: "collector_expected_884422",
+        oauthTokensEnc: null,
+        chargesEnabled: true,
+        payoutsEnabled: true,
+        speiEnabled: false,
+        country: "MX",
+        defaultCurrency: "MXN",
+        expiresAt: null,
+        connectedAt: new Date(nowMs).toISOString(),
+        updatedAt: new Date(nowMs).toISOString(),
+      });
+
+      let mockMpResponse: {
+        id: string;
+        status: string;
+        transactionAmount: string;
+        currencyId: string;
+        externalReference: string;
+        collectorId?: string;
+        applicationFee?: number | string;
+      } = {
+        id: "mp_aud106_pay_01",
+        status: "approved",
+        transactionAmount: centsToDecimalString(mpOrder.buyerTotalCents),
+        currencyId: "MXN",
+        externalReference: mpOrder.id,
+        collectorId: "collector_expected_884422",
+        applicationFee: 0,
+      };
+      const paidCalls: OrderPaidEvent[] = [];
+
+      const app = buildWebhookApp(
+        {
+          store,
+          mpWebhookSecretOverride: MP_WH_SECRET,
+          fetchMercadoPagoPayment: async () => mockMpResponse,
+          onOrderPaid: (ev) => {
+            paidCalls.push(ev);
+          },
+          now: () => nowMs,
+        },
+        () => nowMs,
+      );
+
+      // 1. application_fee = 0 when order.applicationFeeCents > 0n -> 422 AMOUNT_MISMATCH
+      const sigZeroFee = await signMpHeader({
+        secret: MP_WH_SECRET,
+        dataId: "mp_aud106_pay_01",
+        requestId: "req-aud106-zero-fee",
+        tsSec: nowSec,
+      });
+      const resZeroFee = await app.fetch(
+        new Request("https://api.eventos.now/api/webhooks/mercadopago?data.id=mp_aud106_pay_01", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-signature": sigZeroFee,
+            "x-request-id": "req-aud106-zero-fee",
+          },
+          body: JSON.stringify({
+            id: "mp_evt_zero_fee_01",
+            type: "payment",
+            action: "payment.updated",
+            data: { id: "mp_aud106_pay_01" },
+          }),
+        }),
+        PROD_ENV,
+      );
+      expect(resZeroFee.status).toBe(422);
+      expect(apiErrorEnvelopeSchema.parse(await resZeroFee.json()).error.code).toBe(
+        "AMOUNT_MISMATCH",
+      );
+      expect(store.getOrderById(mpOrder.id)?.status).toBe("pending_payment");
+
+      // 2. Mismatched collector_id -> 422 AMOUNT_MISMATCH
+      mockMpResponse = {
+        ...mockMpResponse,
+        collectorId: "collector_attacker_999999",
+        applicationFee: centsToDecimalString(mpOrder.applicationFeeCents),
+      };
+      const sigBadCollector = await signMpHeader({
+        secret: MP_WH_SECRET,
+        dataId: "mp_aud106_pay_01",
+        requestId: "req-aud106-bad-collector",
+        tsSec: nowSec,
+      });
+      const resBadCollector = await app.fetch(
+        new Request("https://api.eventos.now/api/webhooks/mercadopago?data.id=mp_aud106_pay_01", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-signature": sigBadCollector,
+            "x-request-id": "req-aud106-bad-collector",
+          },
+          body: JSON.stringify({
+            id: "mp_evt_bad_collector_01",
+            type: "payment",
+            action: "payment.updated",
+            data: { id: "mp_aud106_pay_01" },
+          }),
+        }),
+        PROD_ENV,
+      );
+      expect(resBadCollector.status).toBe(422);
+      expect(apiErrorEnvelopeSchema.parse(await resBadCollector.json()).error.code).toBe(
+        "AMOUNT_MISMATCH",
+      );
+      expect(store.getOrderById(mpOrder.id)?.status).toBe("pending_payment");
+
+      // 3. Valid collector_id + exact application_fee -> 200 paid; replay with mutated unsigned JSON body `id` -> deduplicated: true
+      mockMpResponse = {
+        ...mockMpResponse,
+        collectorId: "collector_expected_884422",
+        applicationFee: centsToDecimalString(mpOrder.applicationFeeCents),
+      };
+      const sigValid = await signMpHeader({
+        secret: MP_WH_SECRET,
+        dataId: "mp_aud106_pay_01",
+        requestId: "req-aud106-valid-01",
+        tsSec: nowSec,
+      });
+      const resValid = await app.fetch(
+        new Request("https://api.eventos.now/api/webhooks/mercadopago?data.id=mp_aud106_pay_01", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-signature": sigValid,
+            "x-request-id": "req-aud106-valid-01",
+          },
+          body: JSON.stringify({
+            id: "mp_evt_original_id_01",
+            type: "payment",
+            action: "payment.updated",
+            data: { id: "mp_aud106_pay_01" },
+          }),
+        }),
+        PROD_ENV,
+      );
+      expect(resValid.status).toBe(200);
+      expect(store.getOrderById(mpOrder.id)?.status).toBe("paid");
+      expect(paidCalls).toHaveLength(1);
+
+      const resMutatedBodyId = await app.fetch(
+        new Request("https://api.eventos.now/api/webhooks/mercadopago?data.id=mp_aud106_pay_01", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-signature": sigValid,
+            "x-request-id": "req-aud106-valid-01",
+          },
+          body: JSON.stringify({
+            id: "mp_evt_MUTATED_UNSIGNED_999",
+            type: "payment",
+            action: "payment.updated",
+            data: { id: "mp_aud106_pay_01" },
+          }),
+        }),
+        PROD_ENV,
+      );
+      expect(resMutatedBodyId.status).toBe(200);
+      expect(await resMutatedBodyId.json()).toMatchObject({
+        ok: true,
+        deduplicated: true,
+        orderId: mpOrder.id,
+      });
+      expect(paidCalls).toHaveLength(1);
+
+      // 4. Finding #4 (fail-closed): even after Org disconnects MP account (orgMpAccount === null),
+      //    foreign collector_id MUST STILL be rejected 422 AMOUNT_MISMATCH (never fail-open!),
+      //    and an order with neither expectedCollectorId nor active orgMpAccount ALSO fails closed 422.
+      const disconnectedOrder = await seedOrder(store, {
+        gateway: "mercadopago",
+        gatewayIntentId: "mp_disconnected_pay_01",
+        expectedCollectorId: "collector_expected_884422",
+        nowMs,
+      });
+      store.deletePaymentAccount(disconnectedOrder.organizationId, "mercadopago");
+      mockMpResponse = {
+        id: "mp_disconnected_pay_01",
+        status: "approved",
+        transactionAmount: centsToDecimalString(disconnectedOrder.buyerTotalCents),
+        applicationFee: centsToDecimalString(disconnectedOrder.applicationFeeCents),
+        currencyId: "MXN",
+        externalReference: disconnectedOrder.id,
+        collectorId: "collector_attacker_other_org",
+      };
+      const sigDiscBad = await signMpHeader({
+        secret: MP_WH_SECRET,
+        dataId: "mp_disconnected_pay_01",
+        requestId: "req-disc-bad-collector",
+        tsSec: nowSec,
+      });
+      const resDiscBad = await app.fetch(
+        new Request(
+          "https://api.eventos.now/api/webhooks/mercadopago?data.id=mp_disconnected_pay_01",
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-signature": sigDiscBad,
+              "x-request-id": "req-disc-bad-collector",
+            },
+            body: JSON.stringify({
+              id: "mp_evt_disc_bad_01",
+              type: "payment",
+              action: "payment.updated",
+              data: { id: "mp_disconnected_pay_01" },
+            }),
+          },
+        ),
+        PROD_ENV,
+      );
+      expect(resDiscBad.status).toBe(422);
+      expect(apiErrorEnvelopeSchema.parse(await resDiscBad.json()).error.code).toBe(
+        "AMOUNT_MISMATCH",
+      );
+      expect(store.getOrderById(disconnectedOrder.id)?.status).toBe("pending_payment");
+
+      const orphanNoCollectorOrder = await seedOrder(store, {
+        gateway: "mercadopago",
+        gatewayIntentId: "mp_orphan_nocollector_01",
+        expectedCollectorId: null,
+        nowMs,
+      });
+      mockMpResponse = {
+        id: "mp_orphan_nocollector_01",
+        status: "approved",
+        transactionAmount: centsToDecimalString(orphanNoCollectorOrder.buyerTotalCents),
+        applicationFee: centsToDecimalString(orphanNoCollectorOrder.applicationFeeCents),
+        currencyId: "MXN",
+        externalReference: orphanNoCollectorOrder.id,
+        collectorId: "collector_attacker_other_org",
+      };
+      const sigOrphan = await signMpHeader({
+        secret: MP_WH_SECRET,
+        dataId: "mp_orphan_nocollector_01",
+        requestId: "req-orphan-nocollector",
+        tsSec: nowSec,
+      });
+      const resOrphan = await app.fetch(
+        new Request(
+          "https://api.eventos.now/api/webhooks/mercadopago?data.id=mp_orphan_nocollector_01",
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-signature": sigOrphan,
+              "x-request-id": "req-orphan-nocollector",
+            },
+            body: JSON.stringify({
+              id: "mp_evt_orphan_01",
+              type: "payment",
+              action: "payment.updated",
+              data: { id: "mp_orphan_nocollector_01" },
+            }),
+          },
+        ),
+        PROD_ENV,
+      );
+      expect(resOrphan.status).toBe(422);
+      expect(apiErrorEnvelopeSchema.parse(await resOrphan.json()).error.code).toBe(
+        "AMOUNT_MISMATCH",
+      );
     } finally {
       infoSpy.mockRestore();
     }

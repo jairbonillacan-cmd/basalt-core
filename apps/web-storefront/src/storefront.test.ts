@@ -1,5 +1,5 @@
 import { calculateOrderBreakdown, cents, formatMxnCents } from "@eventos/ticketing-domain";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildSeoDirectoryTabs } from "./data/catalog";
 import { renderOgCardResponse } from "./features/share-canvas/og-edge";
 import { buildHomeJsonLd, buildTaxonomyJsonLd } from "./routes/taxonomy/-jsonld";
@@ -13,6 +13,89 @@ import {
   parsePurgeTagsPayload,
 } from "./server/edge-cache";
 import { serializeJsonLdSafe } from "./utils/jsonld-safe";
+
+const mockHandlerFetch = vi.hoisted(() =>
+  vi.fn(async (req: Request): Promise<Response> => {
+    const u = new URL(req.url);
+    return new Response(`<html><body>rendered:${u.origin}${u.pathname}${u.search}</body></html>`, {
+      status: 200,
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    });
+  }),
+);
+
+vi.mock("@tanstack/react-start/server-entry", () => ({
+  default: {
+    fetch: (req: Request) => mockHandlerFetch(req),
+  },
+}));
+
+import storefrontServer from "./server";
+
+class InMemoryCache implements Cache {
+  readonly entries = new Map<string, Response>();
+
+  private keyOf(request: RequestInfo | URL): string {
+    if (typeof request === "string") return request;
+    if (request instanceof URL) return request.toString();
+    return request.url;
+  }
+
+  async match(request: RequestInfo | URL): Promise<Response | undefined> {
+    const found = this.entries.get(this.keyOf(request));
+    return found ? found.clone() : undefined;
+  }
+
+  async put(request: RequestInfo | URL, response: Response): Promise<void> {
+    this.entries.set(this.keyOf(request), response.clone());
+  }
+
+  async delete(request: RequestInfo | URL): Promise<boolean> {
+    return this.entries.delete(this.keyOf(request));
+  }
+
+  async add(_request: RequestInfo | URL): Promise<void> {}
+  async addAll(_requests: RequestInfo[]): Promise<void> {}
+  async keys(): Promise<readonly Request[]> {
+    return Array.from(this.entries.keys(), (u) => new Request(u));
+  }
+  async matchAll(): Promise<readonly Response[]> {
+    return Array.from(this.entries.values(), (r) => r.clone());
+  }
+}
+
+class InMemoryCacheStorage implements CacheStorage {
+  readonly stores = new Map<string, InMemoryCache>();
+
+  async open(cacheName: string): Promise<Cache> {
+    let store = this.stores.get(cacheName);
+    if (!store) {
+      store = new InMemoryCache();
+      this.stores.set(cacheName, store);
+    }
+    return store;
+  }
+
+  async has(cacheName: string): Promise<boolean> {
+    return this.stores.has(cacheName);
+  }
+
+  async delete(cacheName: string): Promise<boolean> {
+    return this.stores.delete(cacheName);
+  }
+
+  async keys(): Promise<string[]> {
+    return Array.from(this.stores.keys());
+  }
+
+  async match(request: RequestInfo | URL): Promise<Response | undefined> {
+    for (const store of this.stores.values()) {
+      const hit = await store.match(request);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+}
 
 describe("apps/web-storefront - /fees calculator domain parity", () => {
   it("produces exact VIP SPEI and General Card figures rendered by /fees", () => {
@@ -146,9 +229,46 @@ describe("apps/web-storefront - F1-001 SEO taxonomy, JSON-LD, sitemaps & edge ca
     expect(
       authorizePurgeRequest(
         new Request("http://localhost:3000/_internal/cache/purge", { method: "POST" }),
-        {},
+        { ENVIRONMENT: "development" },
       ),
     ).toEqual({ ok: true });
+    expect(
+      authorizePurgeRequest(
+        new Request("http://localhost:3000/_internal/cache/purge", { method: "POST" }),
+        { ENVIRONMENT: "test" },
+      ),
+    ).toEqual({ ok: true });
+    // AUD3-09: ENVIRONMENT ausente/vacío falla cerrado incluso en loopback
+    expect(
+      authorizePurgeRequest(
+        new Request("http://localhost:3000/_internal/cache/purge", { method: "POST" }),
+        {},
+      ),
+    ).toEqual({
+      ok: false,
+      status: 403,
+      error: "PURGE_SECRET_NOT_CONFIGURED",
+    });
+    expect(
+      authorizePurgeRequest(
+        new Request("http://localhost:3000/_internal/cache/purge", { method: "POST" }),
+        undefined,
+      ),
+    ).toEqual({
+      ok: false,
+      status: 403,
+      error: "PURGE_SECRET_NOT_CONFIGURED",
+    });
+    expect(
+      authorizePurgeRequest(
+        new Request("http://localhost:3000/_internal/cache/purge", { method: "POST" }),
+        { ENVIRONMENT: "   " },
+      ),
+    ).toEqual({
+      ok: false,
+      status: 403,
+      error: "PURGE_SECRET_NOT_CONFIGURED",
+    });
     expect(
       authorizePurgeRequest(
         new Request("http://localhost:3000/_internal/cache/purge", { method: "POST" }),
@@ -214,5 +334,245 @@ describe("apps/web-storefront - F1-001 SEO taxonomy, JSON-LD, sitemaps & edge ca
     for (const entry of orgTab?.entries ?? []) {
       expect(entry.href).toMatch(/^\/o\/[a-z0-9-]+$/);
     }
+  });
+});
+
+describe("apps/web-storefront - Track D security remediations (AUD3-07, AUD3-08, AUD3-09)", () => {
+  const originalCachesDescriptor = Object.getOwnPropertyDescriptor(globalThis, "caches");
+
+  const installInMemoryCaches = (): InMemoryCacheStorage => {
+    const storage = new InMemoryCacheStorage();
+    Object.defineProperty(globalThis, "caches", {
+      value: storage,
+      configurable: true,
+      writable: true,
+    });
+    return storage;
+  };
+
+  afterEach(() => {
+    mockHandlerFetch.mockClear();
+    if (originalCachesDescriptor) {
+      Object.defineProperty(globalThis, "caches", originalCachesDescriptor);
+    } else {
+      Reflect.deleteProperty(globalThis, "caches");
+    }
+  });
+
+  it("AUD3-07: isolates custom-host cache keys from platform origin, preserves Vary: Host + Accept-Encoding, and strips unallowlisted queries before handler.fetch", async () => {
+    const cacheStorage = installInMemoryCaches();
+    const prodEnv = { ENVIRONMENT: "production" };
+
+    // 1. Custom host sobre URL de plataforma + query maliciosa no permitida
+    const customMiss = await storefrontServer.fetch(
+      new Request("https://eventos.now/?evil=1&utm_source=poison", {
+        headers: { Host: "boletos.solaris.mx" },
+      }),
+      prodEnv,
+    );
+    expect(customMiss.status).toBe(200);
+    expect(customMiss.headers.get("X-Cache")).toBe("MISS");
+    expect(customMiss.headers.get("X-Eventos-Custom-Host")).toBe("boletos.solaris.mx");
+    const missVaryTokens = (customMiss.headers.get("Vary") ?? "")
+      .split(",")
+      .map((t) => t.trim().toLowerCase());
+    expect(missVaryTokens).toContain("host");
+    expect(missVaryTokens).toContain("accept-encoding");
+    // Query no permitida jamás llega a handler.fetch
+    expect(mockHandlerFetch).toHaveBeenCalledTimes(1);
+    const firstCalledReq = mockHandlerFetch.mock.calls[0]?.[0];
+    expect(firstCalledReq?.url).toBe("https://boletos.solaris.mx/o/solaris-mx");
+    expect(new URL(firstCalledReq?.url ?? "https://invalid").search).toBe("");
+    const customMissBody = await customMiss.text();
+    expect(customMissBody).toContain("rendered:https://boletos.solaris.mx/o/solaris-mx");
+    expect(customMissBody).not.toContain("evil=1");
+
+    // Verificar llave almacenada estrictamente bajo https://boletos.solaris.mx/ (jamás https://eventos.now/)
+    const htmlStore = cacheStorage.stores.get("eventos-storefront-html");
+    expect(htmlStore?.entries.has("https://boletos.solaris.mx/")).toBe(true);
+    expect(htmlStore?.entries.has("https://eventos.now/")).toBe(false);
+
+    // 2. Segunda petición al custom host hace HIT y preserva Vary: Host, Accept-Encoding
+    const customHit = await storefrontServer.fetch(
+      new Request("https://eventos.now/?another_evil=2", {
+        headers: { Host: "boletos.solaris.mx" },
+      }),
+      prodEnv,
+    );
+    expect(customHit.status).toBe(200);
+    expect(customHit.headers.get("X-Cache")).toBe("HIT");
+    const hitVaryTokens = (customHit.headers.get("Vary") ?? "")
+      .split(",")
+      .map((t) => t.trim().toLowerCase());
+    expect(hitVaryTokens).toContain("host");
+    expect(hitVaryTokens).toContain("accept-encoding");
+    expect(mockHandlerFetch).toHaveBeenCalledTimes(1);
+
+    // 3. Petición de plataforma `GET https://eventos.now/` NUNCA recibe el HTML cacheado del custom host
+    const platformRes = await storefrontServer.fetch(
+      new Request("https://eventos.now/"),
+      prodEnv,
+    );
+    expect(platformRes.status).toBe(200);
+    expect(platformRes.headers.get("X-Cache")).toBe("MISS");
+    expect(platformRes.headers.get("X-Eventos-Custom-Host")).toBeNull();
+    expect(mockHandlerFetch).toHaveBeenCalledTimes(2);
+    expect(mockHandlerFetch.mock.calls[1]?.[0]?.url).toBe("https://eventos.now/");
+    expect(await platformRes.text()).toContain("rendered:https://eventos.now/");
+
+    // 4. custom_host_seo (/robots.txt) y custom_host_platform_route (/fees) tampoco envenenan plataforma
+    const customRobots = await storefrontServer.fetch(
+      new Request("https://eventos.now/robots.txt?evil=1", {
+        headers: { Host: "boletos.solaris.mx" },
+      }),
+      prodEnv,
+    );
+    expect(customRobots.status).toBe(200);
+    expect(await customRobots.text()).toContain("Sitemap: https://boletos.solaris.mx/sitemap.xml");
+    expect((customRobots.headers.get("Vary") ?? "").toLowerCase()).toContain("host");
+    expect((customRobots.headers.get("Vary") ?? "").toLowerCase()).toContain("accept-encoding");
+
+    const platformRobots = await storefrontServer.fetch(
+      new Request("https://eventos.now/robots.txt"),
+      prodEnv,
+    );
+    expect(platformRobots.status).toBe(200);
+    expect(platformRobots.headers.get("X-Cache")).toBe("MISS");
+    expect(await platformRobots.text()).toContain("https://eventos.now/sitemap-index.xml");
+
+    const customFees = await storefrontServer.fetch(
+      new Request("https://eventos.now/fees?evil=1", {
+        headers: { Host: "boletos.solaris.mx" },
+      }),
+      prodEnv,
+    );
+    expect(customFees.status).toBe(200);
+    expect((customFees.headers.get("Vary") ?? "").toLowerCase()).toContain("host");
+    expect((customFees.headers.get("Vary") ?? "").toLowerCase()).toContain("accept-encoding");
+
+    const platformFees = await storefrontServer.fetch(
+      new Request("https://eventos.now/fees"),
+      prodEnv,
+    );
+    expect(platformFees.status).toBe(200);
+    expect(platformFees.headers.get("X-Cache")).toBe("MISS");
+    expect(platformFees.headers.get("X-Eventos-Custom-Host")).toBeNull();
+  });
+
+  it("AUD3-08: enforces custom-host validation, tenant isolation, and purge restriction across non-GET/HEAD HTTP methods", async () => {
+    installInMemoryCaches();
+    const prodEnv = { ENVIRONMENT: "production", CACHE_PURGE_SECRET: "s3cr3t" };
+
+    // 1. POST (y otros métodos mutantes) con Host malformado -> 400 INVALID_HOST_HEADER
+    for (const method of ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"] as const) {
+      const malformedRes = await storefrontServer.fetch(
+        new Request("https://eventos.now/login", {
+          method,
+          headers: { Host: "boletos.solaris.mx, evil.com" },
+        }),
+        prodEnv,
+      );
+      expect(malformedRes.status, `Expected 400 for ${method} with malformed Host`).toBe(400);
+      const body = (await malformedRes.json()) as { error?: { code?: string } };
+      expect(body.error?.code).toBe("INVALID_HOST_HEADER");
+    }
+
+    // 2. POST con host personalizado desconocido -> 404
+    for (const method of ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"] as const) {
+      const unknownRes = await storefrontServer.fetch(
+        new Request("https://unknown-tenant.mx/checkout", { method }),
+        prodEnv,
+      );
+      expect(unknownRes.status, `Expected 404 for ${method} on unknown host`).toBe(404);
+    }
+
+    // 3. POST con rutas cross-org o globales en custom host -> 404 fail-closed
+    const forbiddenPaths = [
+      "/e/nocturna-fest-parque-bicentenario",
+      "/o/distrito-vivo",
+      "/r/mateo-distrito",
+      "/cdmx",
+    ];
+    for (const path of forbiddenPaths) {
+      const crossOrgRes = await storefrontServer.fetch(
+        new Request(`https://boletos.solaris.mx${path}`, {
+          method: "POST",
+          body: JSON.stringify({ probe: true }),
+          headers: { "Content-Type": "application/json" },
+        }),
+        prodEnv,
+      );
+      expect(crossOrgRes.status, `Expected 404 for POST ${path} on custom host`).toBe(404);
+    }
+
+    // 4. POST /_internal/cache/purge jamás es accesible vía custom host (ni con secreto válido)
+    const customDirectPurge = await storefrontServer.fetch(
+      new Request("https://boletos.solaris.mx/_internal/cache/purge", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer s3cr3t",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ tags: ["feed"] }),
+      }),
+      prodEnv,
+    );
+    expect(customDirectPurge.status).toBe(404);
+
+    const spoofedHostPurge = await storefrontServer.fetch(
+      new Request("https://eventos.now/_internal/cache/purge", {
+        method: "POST",
+        headers: {
+          Host: "boletos.solaris.mx",
+          Authorization: "Bearer s3cr3t",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ tags: ["feed"] }),
+      }),
+      prodEnv,
+    );
+    expect(spoofedHostPurge.status).toBe(404);
+
+    // Ninguna de las solicitudes bloqueadas alcanzó handler.fetch
+    expect(mockHandlerFetch).not.toHaveBeenCalled();
+
+    // 5. Control positivo: POST /_internal/cache/purge en host de plataforma con secreto válido -> 200
+    const validPlatformPurge = await storefrontServer.fetch(
+      new Request("https://eventos.now/_internal/cache/purge", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer s3cr3t",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ tags: ["feed"] }),
+      }),
+      prodEnv,
+    );
+    expect(validPlatformPurge.status).toBe(200);
+  });
+
+  it("AUD3-09: fails closed on loopback cache purge when ENVIRONMENT is unset", async () => {
+    installInMemoryCaches();
+
+    const unsetEnvRes = await storefrontServer.fetch(
+      new Request("http://localhost:3000/_internal/cache/purge", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tags: ["feed"] }),
+      }),
+      {},
+    );
+    expect(unsetEnvRes.status).toBeGreaterThanOrEqual(400);
+    expect(unsetEnvRes.status).not.toBe(200);
+
+    const explicitDevRes = await storefrontServer.fetch(
+      new Request("http://localhost:3000/_internal/cache/purge", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tags: ["feed"] }),
+      }),
+      { ENVIRONMENT: "development" },
+    );
+    expect(explicitDevRes.status).toBe(200);
   });
 });

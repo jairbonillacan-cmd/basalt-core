@@ -39,6 +39,7 @@ import {
   type CashlessOfflineOutboxRecord,
   type CashlessPosChargeInput,
   type CashlessPosChargeResult,
+  type CashlessPosDeviceKeyStorage,
   type CashlessPosEngineOptions,
   type CashlessPosErrorCode,
   type CashlessPosFeedbackSpec,
@@ -50,6 +51,7 @@ import {
   type CashlessPosOnlineDebitResponse,
   type CashlessPosTransport,
   type CashlessTicketOfflineQuota,
+  type PersistedPosDeviceKeyMaterial,
 } from "./index";
 
 function flipOneCharInSignature(payload: string): string {
@@ -802,5 +804,163 @@ describe("@rf13-cashless - Expo Bar Cashless POS (Offline $300 / Max 2 Tx Cap, E
     expect(flushReport.applied).toBe(205);
     expect(flushReport.rejected).toBe(0);
     expect(flushReport.pendingRemaining).toBe(0);
+  });
+
+  it("@rf13-cashless AUD3-11: survives app restart over shared SqliteWalDriver + deviceKeyStorage preserving pending outbox, $300/2tx T7 quota, wallet snapshots & monotonic offlineSeq", async () => {
+    const eventId = generateUuidV7();
+    const ticketId = generateUuidV7();
+    const keyPair = await generateEventSigningKeyPair();
+    const sharedStore = new InMemoryWalStaffStore();
+
+    const qr = await signTicketQr({
+      ticketId,
+      eventId,
+      keyVersion: 1,
+      privateKey: keyPair.privateKey,
+      nonceBytes: generateQrNonce(),
+    });
+
+    sharedStore.loadManifestBatch({
+      eventId,
+      eventTitle: "Solaris Restart Test",
+      activeKeyVersion: 1,
+      publicKeysByVersion: { 1: keyPair.publicKeySpkiB64Url },
+      cursor: "1",
+      tickets: [],
+    });
+
+    // Persistencia simulada de Expo SecureStore para el par Ed25519 del dispositivo POS
+    const persistedKeys = new Map<string, PersistedPosDeviceKeyMaterial>();
+    const deviceKeyStorage: CashlessPosDeviceKeyStorage = {
+      load(deviceId) {
+        return persistedKeys.get(deviceId) ?? null;
+      },
+      save(deviceId, material) {
+        persistedKeys.set(deviceId, material);
+      },
+    };
+
+    const server = createSimulatedCashlessServer(new Map<string, number>([[ticketId, 50_000]]));
+
+    // Instancia 1 (antes de cerrar/reiniciar la app Expo)
+    const posBeforeRestart = new CashlessPosEngine({
+      store: sharedStore,
+      deviceId: "bar-pos-restart-01",
+      deviceKeyStorage,
+      transport: server.transport,
+      isOnline: false,
+    });
+    posBeforeRestart.seedWalletBalanceSnapshot(eventId, ticketId, 50_000, false);
+
+    const tx1Key = generateUuidV7();
+    const tx1 = await posBeforeRestart.chargeBar({
+      eventId,
+      qrPayload: qr.payload,
+      amountCents: 20_000,
+      idempotencyKey: tx1Key,
+      itemsSummary: "2x Mezcal",
+    });
+    expect(tx1.ok).toBe(true);
+    const pubKeyBefore = await posBeforeRestart.getDevicePublicKeySpkiB64Url();
+
+    // Instancia 2 (reinicio completo de CashlessPosEngine sobre el MISMO SqliteWalDriver + deviceKeyStorage)
+    const posAfterRestart = new CashlessPosEngine({
+      store: sharedStore,
+      deviceId: "bar-pos-restart-01",
+      deviceKeyStorage,
+      transport: server.transport,
+      isOnline: false,
+    });
+
+    // 1. Snapshot de saldo, llave Ed25519 del dispositivo y outbox pendiente sobrevivieron al reinicio
+    expect(posAfterRestart.getWalletBalanceSnapshot(eventId, ticketId)?.cachedBalanceCents).toBe(50_000);
+    expect(await posAfterRestart.getDevicePublicKeySpkiB64Url()).toBe(pubKeyBefore);
+    const pendingAfterRestart = posAfterRestart.listPendingOfflineDebits(eventId);
+    expect(pendingAfterRestart).toHaveLength(1);
+    expect(pendingAfterRestart[0]?.idempotencyKey).toBe(tx1Key);
+    expect(pendingAfterRestart[0]?.offlineSeq).toBe(1);
+
+    // 2. Cuota T7 ($300 / 2 tx) sigue intacta: cobrar $100.01 más DEBE fallar con OFFLINE_AMOUNT_CAP_EXCEEDED
+    const quotaAfterRestart = posAfterRestart.getOfflineQuota(eventId, ticketId);
+    expect(quotaAfterRestart.pendingTxCount).toBe(1);
+    expect(quotaAfterRestart.pendingAmountCents).toBe(20_000);
+    expect(quotaAfterRestart.remainingCapCents).toBe(10_000);
+    expect(quotaAfterRestart.remainingTxCount).toBe(1);
+
+    const overCapAfterRestart = await posAfterRestart.chargeBar({
+      eventId,
+      qrPayload: qr.payload,
+      amountCents: 10_001,
+    });
+    expect(overCapAfterRestart.ok).toBe(false);
+    if (!overCapAfterRestart.ok) {
+      expect(overCapAfterRestart.code).toBe("OFFLINE_AMOUNT_CAP_EXCEEDED");
+    }
+
+    // 3. Cobro válido de $100.00 (2/2 tx, $300 acumulado) obtiene offlineSeq monotónico = 2
+    const tx2 = await posAfterRestart.chargeBar({
+      eventId,
+      qrPayload: qr.payload,
+      amountCents: 10_000,
+    });
+    expect(tx2.ok).toBe(true);
+    if (tx2.ok) {
+      expect(tx2.offlineSeq).toBe(2);
+      expect(tx2.pendingOfflineTxCount).toBe(2);
+      expect(tx2.pendingOfflineAmountCents).toBe(30_000);
+    }
+
+    // 4. 3ª tx tras reinicio -> OFFLINE_TX_COUNT_EXCEEDED
+    const tx3 = await posAfterRestart.chargeBar({
+      eventId,
+      qrPayload: qr.payload,
+      amountCents: 100,
+    });
+    expect(tx3.ok).toBe(false);
+    if (!tx3.ok) {
+      expect(tx3.code).toBe("OFFLINE_TX_COUNT_EXCEEDED");
+    }
+
+    // 5. Reconectar y reconciliar en instancia 2 -> firma deviceSig de ambos recibos verifica con la misma llave POS
+    for (const rec of posAfterRestart.listPendingOfflineDebits(eventId)) {
+      const sigOk = await verifyOfflineDebitDeviceSignature({
+        eventId,
+        ticketId: rec.ticketId,
+        amountCents: rec.amountCents,
+        idempotencyKey: rec.idempotencyKey,
+        deviceId: rec.deviceId,
+        offlineSeq: rec.offlineSeq,
+        capturedAtMs: rec.capturedAtMs,
+        deviceSig: rec.deviceSig,
+        devicePublicKeySpkiB64Url: pubKeyBefore,
+      });
+      expect(sigOk).toBe(true);
+    }
+
+    posAfterRestart.setOnline(true);
+    const flushRes = await posAfterRestart.flushPendingDebits(eventId);
+    expect(flushRes.applied).toBe(2);
+    expect(flushRes.pendingRemaining).toBe(0);
+    expect(server.balances.get(ticketId)).toBe(20_000);
+
+    // 6. Un 3er reinicio observa estado ya reconciliado (0 pendientes, saldo 20_000, offlineSeq sigue en 2)
+    const posThirdBoot = new CashlessPosEngine({
+      store: sharedStore,
+      deviceId: "bar-pos-restart-01",
+      deviceKeyStorage,
+      transport: server.transport,
+      isOnline: false,
+    });
+    expect(posThirdBoot.listPendingOfflineDebits(eventId)).toHaveLength(0);
+    expect(posThirdBoot.getWalletBalanceSnapshot(eventId, ticketId)?.cachedBalanceCents).toBe(20_000);
+    const txAfterReconcile = await posThirdBoot.chargeBar({
+      eventId,
+      qrPayload: qr.payload,
+      amountCents: 5_000,
+    });
+    expect(txAfterReconcile.ok).toBe(true);
+    if (txAfterReconcile.ok) {
+      expect(txAfterReconcile.offlineSeq).toBe(3);
+    }
   });
 });

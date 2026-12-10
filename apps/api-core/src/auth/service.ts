@@ -53,6 +53,7 @@ interface ResolvedRuntimeAuthConfig {
   readonly turnstileSecret: string | undefined;
   readonly allowedHostnamesRaw: string;
   readonly baseUrl: string;
+  readonly storefrontOrigin: string;
   readonly cookieDomain: string | undefined;
   readonly rpId: string;
   readonly extraAllowedOrigins: readonly string[] | undefined;
@@ -69,6 +70,7 @@ export interface AuthService {
   readonly otpPolicy: OtpPolicyConfig | undefined;
   nowMs(): number;
   resolveConfig(env?: Env): ResolvedRuntimeAuthConfig;
+  resolveOtpDelivery(env?: Env): OtpDeliveryAdapter | null;
   resolveSessionConfig(env?: Env): SessionConfig | null;
   authenticateRequest(
     request: Request,
@@ -103,6 +105,7 @@ export function createAuthService(options: AuthServiceOptions = {}): AuthService
       store,
       replayStore: options.turnstileReplayStore,
     });
+  const hasConfiguredOtpDelivery = options.otpDelivery !== undefined;
   const otpDelivery = options.otpDelivery ?? createNoopOtpDelivery();
   const oauthAdapter = options.oauthAdapter ?? createFailClosedOAuthAdapter();
   const nowFn = options.now ?? (() => Date.now());
@@ -138,6 +141,25 @@ export function createAuthService(options: AuthServiceOptions = {}): AuthService
     const baseUrl =
       readOptionalEnvValue(env, "BETTER_AUTH_URL") ??
       (isLocalDev ? "http://127.0.0.1:8787" : "https://api.eventos.now");
+    const defaultStorefrontOrigin = isLocalDev ? "http://localhost:3000" : "https://eventos.now";
+    const configuredStorefront = readOptionalEnvValue(env, "STOREFRONT_URL");
+    let storefrontOrigin = defaultStorefrontOrigin;
+    if (configuredStorefront) {
+      try {
+        const parsedOrigin = new URL(configuredStorefront).origin;
+        const allowedStorefrontOrigins = new Set<string>([
+          "https://eventos.now",
+          "https://studio.eventos.now",
+          ...(isLocalDev ? ["http://localhost:3000", "http://127.0.0.1:3000"] : []),
+          ...(options.extraAllowedOrigins ?? []),
+        ]);
+        if (allowedStorefrontOrigins.has(parsedOrigin)) {
+          storefrontOrigin = parsedOrigin;
+        }
+      } catch {
+        // Ignorar STOREFRONT_URL malformado y mantener origen canónico fail-closed
+      }
+    }
     const rpId =
       options.rpIdOverride ??
       readOptionalEnvValue(env, "WEBAUTHN_RP_ID") ??
@@ -149,6 +171,7 @@ export function createAuthService(options: AuthServiceOptions = {}): AuthService
       turnstileSecret,
       allowedHostnamesRaw,
       baseUrl,
+      storefrontOrigin,
       cookieDomain: options.cookieDomainOverride,
       rpId,
       extraAllowedOrigins: options.extraAllowedOrigins,
@@ -156,6 +179,16 @@ export function createAuthService(options: AuthServiceOptions = {}): AuthService
       googleClientId: readOptionalEnvValue(env, "GOOGLE_CLIENT_ID"),
       appleClientId: readOptionalEnvValue(env, "APPLE_CLIENT_ID"),
     };
+  };
+
+  const resolveOtpDelivery = (env?: Env): OtpDeliveryAdapter | null => {
+    if (hasConfiguredOtpDelivery) return otpDelivery;
+    const cfg = resolveConfig(env);
+    if (cfg.environment === "development" || cfg.environment === "test") {
+      return otpDelivery;
+    }
+    // Fail-closed fuera de development/test si no hay proveedor real de correo OTP configurado
+    return null;
   };
 
   const resolveSessionConfig = (env?: Env): SessionConfig | null => {
@@ -235,6 +268,7 @@ export function createAuthService(options: AuthServiceOptions = {}): AuthService
     otpPolicy: options.otpPolicy,
     nowMs: nowFn,
     resolveConfig,
+    resolveOtpDelivery,
     resolveSessionConfig,
     authenticateRequest,
     getOrgMembership,

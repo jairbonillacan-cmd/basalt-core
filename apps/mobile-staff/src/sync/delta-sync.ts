@@ -160,6 +160,7 @@ export interface RemoteScanSyncItemPayload {
   readonly scanId: string;
   readonly ticketId: string;
   readonly qrNonce: string;
+  readonly qrPayload: string;
   readonly scannedAtMs: number;
   readonly gateName: string;
   readonly offlineMode: boolean;
@@ -204,6 +205,7 @@ export interface RemoteScanSyncResponse {
   readonly serverUpdates: readonly ServerTicketCheckInUpdate[];
   readonly revokedNonces: readonly RevokedNonceInput[];
   readonly nextCursor: string;
+  readonly hasMore?: boolean | undefined;
   readonly serverTimeMs: number;
 }
 
@@ -404,7 +406,9 @@ export interface SyncPendingScansInput {
   readonly eventId: string;
   readonly deviceId: string;
   readonly token: string;
+  readonly verifier?: OfflineTicketVerifier | undefined;
   readonly batchSize?: number | undefined;
+  readonly maxDrainPages?: number | undefined;
   readonly maxRetries?: number | undefined;
   readonly baseDelayMs?: number | undefined;
   readonly maxDelayMs?: number | undefined;
@@ -448,6 +452,7 @@ export async function syncPendingScans(
       scanId: row.scanId,
       ticketId: row.ticketId,
       qrNonce: row.qrNonce,
+      qrPayload: row.qrPayload,
       scannedAtMs: row.scannedAtMs,
       gateName: row.gateName,
       offlineMode: row.offlineMode,
@@ -583,6 +588,35 @@ export async function syncPendingScans(
     }
   }
 
+  // AUD2-06: Si el servidor indicó hasMore === true (>2,000 actualizaciones/revocaciones pendientes),
+  // drenar automáticamente el resto de páginas vía pullManifestDelta para no perder ninguna revocación.
+  let finalCursor = response.nextCursor;
+  if (response.hasMore === true) {
+    const drainMaxPages = Math.max(1, Math.min(input.maxDrainPages ?? 25, 100));
+    let drainRemaining = true;
+    let totalDrainedPages = 0;
+    while (drainRemaining && totalDrainedPages < drainMaxPages) {
+      const prevCursor = finalCursor;
+      const drain = await pullManifestDelta({
+        store: input.store,
+        transport: input.transport,
+        eventId: input.eventId,
+        deviceId: input.deviceId,
+        token: input.token,
+        verifier: input.verifier,
+        maxPages: drainMaxPages - totalDrainedPages,
+        maxRetries: input.maxRetries,
+        baseDelayMs: input.baseDelayMs,
+        maxDelayMs: input.maxDelayMs,
+        sleep: input.sleep,
+        signal: input.signal,
+      });
+      totalDrainedPages += drain.pagesFetched;
+      finalCursor = drain.cursor;
+      drainRemaining = drain.hasMore && drain.cursor !== prevCursor;
+    }
+  }
+
   return {
     eventId: input.eventId,
     sentCount: dedupedScans.length,
@@ -591,7 +625,7 @@ export async function syncPendingScans(
     revokedCount,
     unknownCount,
     supervisorAlerts,
-    cursor: response.nextCursor,
+    cursor: finalCursor,
     attempts,
   };
 }

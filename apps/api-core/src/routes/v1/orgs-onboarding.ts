@@ -277,6 +277,9 @@ export interface OrgsOnboardingRoutesOptions {
   readonly platformAdminUserIds?: ReadonlySet<string> | undefined;
   readonly onOrganizationChanged?: ((org: OnboardingOrganizationRecord) => void) | undefined;
   readonly onPaymentAccountChanged?: ((account: StoredPaymentAccountRecord) => void) | undefined;
+  readonly onPaymentAccountDeleted?:
+    | ((orgId: string, provider: PaymentGatewayProvider) => void)
+    | undefined;
 }
 
 type PublishEventCapabilityResult =
@@ -2482,6 +2485,7 @@ export function createOrgsOnboardingRoutes(
       }
 
       store.deletePaymentAccount(orgId, rawProvider);
+      options.onPaymentAccountDeleted?.(orgId, rawProvider);
       const remainingAccounts = store.listPaymentAccountsByOrg(orgId);
       const activeRemaining = listActivePaymentProviders(orgId, remainingAccounts);
 
@@ -2489,7 +2493,7 @@ export function createOrgsOnboardingRoutes(
       const nowIso = new Date(nowMs).toISOString();
       const previousTier = org.trustTier;
       const shouldDemoteToTier1 =
-        org.trustTier === "tier_2" && activeRemaining.length === 0;
+        (org.trustTier === "tier_2" || org.trustTier === "tier_3") && activeRemaining.length === 0;
 
       const updatedOrg = store.updateOrganization(orgId, {
         ...(shouldDemoteToTier1 ? { trustTier: "tier_1", openSalesLimitCents: 0n } : {}),

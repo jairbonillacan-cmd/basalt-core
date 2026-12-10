@@ -13,7 +13,8 @@
     "bindings": [
       { "name": "INVENTORY_COORDINATOR", "class_name": "InventoryCoordinatorDO" },
       { "name": "FANOUT_SHARD", "class_name": "FanOutShardDO" },
-      { "name": "CASHLESS_EVENT", "class_name": "CashlessEventDO" }
+      { "name": "CASHLESS_EVENT", "class_name": "CashlessEventDO" },
+      { "name": "WAITING_ROOM", "class_name": "WaitingRoomDO" }
     ]
   },
   "migrations": [
@@ -24,10 +25,34 @@
         "FanOutShardDO",
         "CashlessEventDO"
       ]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": [
+        "WaitingRoomDO"
+      ]
     }
   ],
   "vars": {
     "DEFAULT_FANOUT_SHARDS": "8",
-    "DROP_FANOUT_SHARDS": "64"
+    "DROP_FANOUT_SHARDS": "64",
+    "ENVIRONMENT": "development"
+  },
+  "env": {
+    "production": {
+      "durable_objects": {
+        "bindings": [
+          { "name": "INVENTORY_COORDINATOR", "class_name": "InventoryCoordinatorDO" },
+          { "name": "FANOUT_SHARD", "class_name": "FanOutShardDO" },
+          { "name": "CASHLESS_EVENT", "class_name": "CashlessEventDO" },
+          { "name": "WAITING_ROOM", "class_name": "WaitingRoomDO" }
+        ]
+      },
+      "vars": {
+        "DEFAULT_FANOUT_SHARDS": "8",
+        "DROP_FANOUT_SHARDS": "64",
+        "ENVIRONMENT": "production"
+      }
+    }
   }
 }

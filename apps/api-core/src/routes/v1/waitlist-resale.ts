@@ -75,6 +75,7 @@ import {
 
 export const WAITLIST_CLAIM_TTL_MS = 30 * 60 * 1_000; // 30m = 1_800_000ms
 export const TRANSFER_INVITE_TTL_MS = 24 * 60 * 60 * 1_000; // 24h
+export const RESALE_RESERVATION_TTL_MS = 10 * 60 * 1_000; // 10m reserva pendiente de pago webhook
 const WAITLIST_CLAIM_HOLD_MS = 10 * 60 * 1_000; // 10m hold tras canje
 const WAITLIST_MIN_TTL_SECONDS = 60;
 const WAITLIST_MAX_TTL_SECONDS = 1_800;
@@ -328,6 +329,11 @@ interface StoredResaleListing {
   readonly askingPriceCents: Cents;
   readonly maxAllowedCents: Cents;
   status: ResaleListingStatus;
+  reservedUntilMs: number | null;
+  pendingResaleOrderId: string | null;
+  reservedBuyerUserId: string | null;
+  reservedBuyerEmailNormalized: string | null;
+  reservedBuyerName: string | null;
   buyerUserId: string | null;
   buyerOrderId: string | null;
   newTicketId: string | null;
@@ -335,6 +341,27 @@ interface StoredResaleListing {
   updatedAtMs: number;
   soldAtMs: number | null;
   cancelledAtMs: number | null;
+}
+
+interface StoredPendingResaleOrder {
+  readonly resaleOrderId: string;
+  readonly listingId: string;
+  readonly ticketId: string;
+  readonly eventId: string;
+  readonly organizationId: string;
+  readonly sellerUserId: string;
+  readonly buyerUserId: string;
+  readonly buyerEmailNormalized: string;
+  readonly buyerName: string;
+  readonly askingPriceCents: Cents;
+  readonly faceValueCents: Cents;
+  readonly paymentMethod: string;
+  status: "pending_payment" | "paid" | "released" | "expired";
+  readonly reservedUntilMs: number;
+  readonly createdAtMs: number;
+  updatedAtMs: number;
+  completedAtMs: number | null;
+  newTicketId: string | null;
 }
 
 interface StoredRevokedNonceRecord {
@@ -383,6 +410,7 @@ export interface WaitlistNotifyBatchItem {
 }
 
 export interface TicketNonceRevokedEvent {
+  readonly orderId: string;
   readonly eventId: string;
   readonly organizationId: string;
   readonly oldTicketId: string;
@@ -391,6 +419,7 @@ export interface TicketNonceRevokedEvent {
   readonly newQrNonceB64Url: string;
   readonly newQrPayload: string;
   readonly newOwnerUserId: string;
+  readonly newOwnerEmailNormalized: string;
   readonly newHolderName: string;
   readonly ticketTypeKind: LineItemKind;
   readonly tierName: string;
@@ -411,23 +440,65 @@ export interface PublicResaleListingDto {
 }
 
 export interface ResalePurchaseResponseDto {
-  readonly listingId: string;
+  readonly status: "pending_payment";
   readonly resaleOrderId: string;
-  readonly status: "sold";
-  readonly oldTicketId: string;
-  readonly newTicketId: string;
+  readonly listingId: string;
   readonly eventId: string;
+  readonly ticketId: string;
   readonly buyerUserId: string;
   readonly holderName: string;
   readonly askingPriceCents: number;
   readonly faceValueCents: number;
   readonly currency: "MXN";
-  readonly keyVersion: number;
-  readonly qrNonce: string;
-  readonly qrPayload: string;
-  readonly oldQrNonceRevoked: true;
-  readonly purchasedAtIso: string;
+  readonly paymentMethod: string;
+  readonly reservedUntilIso: string;
   readonly idempotentReplay: boolean;
+}
+
+type CompleteResalePurchaseResult =
+  | {
+      readonly ok: true;
+      readonly idempotentReplay: boolean;
+      readonly resaleOrderId: string;
+      readonly listingId: string;
+      readonly status: "sold";
+      readonly oldTicketId: string;
+      readonly newTicketId: string;
+      readonly eventId: string;
+      readonly buyerUserId: string;
+      readonly holderName: string;
+      readonly askingPriceCents: number;
+      readonly faceValueCents: number;
+      readonly currency: "MXN";
+      readonly keyVersion: number;
+      readonly qrNonce: string;
+      readonly qrPayload: string;
+      readonly oldQrNonceRevoked: true;
+      readonly purchasedAtIso: string;
+    }
+  | {
+      readonly ok: false;
+      readonly status: 404 | 409 | 422 | 503;
+      readonly code: string;
+      readonly message: string;
+      readonly retryable: boolean;
+    };
+
+export interface WaitlistResaleController {
+  completeResalePurchaseFromWebhook(input: {
+    readonly resaleOrderId: string;
+    readonly receivedAmountCents?: Cents | undefined;
+    readonly currency?: string | undefined;
+    readonly paidAtMs?: number | undefined;
+    readonly env?: Env | undefined;
+    readonly requestId?: string | undefined;
+  }): Promise<CompleteResalePurchaseResult>;
+  releaseResaleReservation(input: {
+    readonly resaleOrderId: string;
+    readonly reason?: "payment_failed" | "payment_cancelled" | "expired" | undefined;
+    readonly nowMs?: number | undefined;
+    readonly requestId?: string | undefined;
+  }): { readonly released: boolean; readonly listingId?: string | undefined };
 }
 
 export interface EventSigningKeyMaterial {
@@ -443,6 +514,12 @@ export interface WaitlistResaleStore {
   getEventPublicKeys(eventId: string): ReadonlyMap<number, CryptoKey>;
   seedTicket(seed: WaitlistResaleTicketSeed): StoredManagedTicket;
   getTicketById(ticketId: string): StoredManagedTicket | null;
+  listTicketsByOwner(input: {
+    readonly userId?: string | null | undefined;
+    readonly emailNormalized?: string | null | undefined;
+  }): readonly StoredManagedTicket[];
+  markTicketCheckedIn(ticketId: string, atMs?: number): boolean;
+  revokeTicket(ticketId: string, status: "revoked" | "refunded", atMs?: number): boolean;
   joinWaitlist(input: {
     readonly eventId: string;
     readonly releaseId: string | null;
@@ -472,8 +549,11 @@ export interface WaitlistResaleStore {
     readonly maxAllowedCents: Cents;
     readonly nowMs: number;
   }): StoredResaleListing;
-  getResaleListingById(listingId: string): StoredResaleListing | null;
-  listActiveResaleListings(eventId: string): readonly StoredResaleListing[];
+  getResaleListingById(listingId: string, nowMs?: number): StoredResaleListing | null;
+  listActiveResaleListings(eventId: string, nowMs?: number): readonly StoredResaleListing[];
+  createPendingResaleOrder(order: StoredPendingResaleOrder): StoredPendingResaleOrder;
+  getPendingResaleOrderById(resaleOrderId: string): StoredPendingResaleOrder | null;
+  releaseExpiredResaleReservations(nowMs: number, listingId?: string): number;
   recordRevokedNonce(record: StoredRevokedNonceRecord): void;
   isNonceRevoked(eventId: string, qrNonceB64Url: string): boolean;
   getRevokedNonce(eventId: string, qrNonceB64Url: string): StoredRevokedNonceRecord | null;
@@ -484,6 +564,7 @@ export interface WaitlistResaleStore {
 export interface WaitlistResaleRoutesOptions {
   readonly authService: AuthService;
   readonly store?: WaitlistResaleStore | undefined;
+  readonly onControllerReady?: ((controller: WaitlistResaleController) => void) | undefined;
   readonly resolveEventSigningKey?:
     | ((eventId: string, env: Env | undefined) => Promise<EventSigningKeyMaterial | null>)
     | undefined;
@@ -533,8 +614,67 @@ export function createWaitlistResaleStore(): WaitlistResaleStore {
   const waitlistSeqByEvent = new Map<string, number>();
   const transfersById = new Map<string, StoredTicketTransfer>();
   const resaleListingsById = new Map<string, StoredResaleListing>();
+  const pendingResaleOrdersById = new Map<string, StoredPendingResaleOrder>();
   const revokedNoncesByKey = new Map<string, StoredRevokedNonceRecord>();
   const auditLogs: WaitlistResaleAuditLogRecord[] = [];
+
+  const releaseExpiredForListing = (listing: StoredResaleListing, nowMs: number): boolean => {
+    if (
+      listing.status !== "reserved" ||
+      listing.reservedUntilMs === null ||
+      nowMs < listing.reservedUntilMs
+    ) {
+      return false;
+    }
+    const pendingId = listing.pendingResaleOrderId;
+    if (pendingId) {
+      const pendingOrder = pendingResaleOrdersById.get(pendingId);
+      if (pendingOrder && pendingOrder.status === "pending_payment") {
+        pendingOrder.status = "expired";
+        pendingOrder.updatedAtMs = nowMs;
+      }
+    }
+    listing.status = "active";
+    listing.reservedUntilMs = null;
+    listing.pendingResaleOrderId = null;
+    listing.reservedBuyerUserId = null;
+    listing.reservedBuyerEmailNormalized = null;
+    listing.reservedBuyerName = null;
+    listing.updatedAtMs = nowMs;
+    return true;
+  };
+
+  const cancelActiveWorkflowsForTicket = (ticket: StoredManagedTicket, nowMs: number): void => {
+    if (ticket.activeTransferId) {
+      const transfer = transfersById.get(ticket.activeTransferId);
+      if (transfer && transfer.status === "pending") {
+        transfer.status = "cancelled";
+        transfer.cancelledAtMs = nowMs;
+      }
+      ticket.activeTransferId = null;
+    }
+    if (ticket.activeResaleListingId) {
+      const listing = resaleListingsById.get(ticket.activeResaleListingId);
+      if (listing && (listing.status === "active" || listing.status === "reserved")) {
+        if (listing.pendingResaleOrderId) {
+          const pending = pendingResaleOrdersById.get(listing.pendingResaleOrderId);
+          if (pending && pending.status === "pending_payment") {
+            pending.status = "released";
+            pending.updatedAtMs = nowMs;
+          }
+        }
+        listing.status = "cancelled";
+        listing.cancelledAtMs = nowMs;
+        listing.reservedUntilMs = null;
+        listing.pendingResaleOrderId = null;
+        listing.reservedBuyerUserId = null;
+        listing.reservedBuyerEmailNormalized = null;
+        listing.reservedBuyerName = null;
+        listing.updatedAtMs = nowMs;
+      }
+      ticket.activeResaleListingId = null;
+    }
+  };
 
   const waitlistDedupKey = (eventId: string, releaseId: string | null, emailNormalized: string): string =>
     `${eventId}::${releaseId ?? "*"}::${emailNormalized}`;
@@ -661,6 +801,42 @@ export function createWaitlistResaleStore(): WaitlistResaleStore {
       return ticketsById.get(ticketId) ?? null;
     },
 
+    listTicketsByOwner(input) {
+      const targetUserId = input.userId?.trim() || null;
+      const targetEmail = input.emailNormalized?.trim().toLowerCase() || null;
+      if (!targetUserId && !targetEmail) return [];
+      const out: StoredManagedTicket[] = [];
+      for (const ticket of ticketsById.values()) {
+        if (
+          (targetUserId && ticket.ownerUserId === targetUserId) ||
+          (targetEmail && ticket.ownerEmailNormalized === targetEmail)
+        ) {
+          out.push(ticket);
+        }
+      }
+      return out;
+    },
+
+    markTicketCheckedIn(ticketId, atMs) {
+      const ticket = ticketsById.get(ticketId);
+      if (!ticket) return false;
+      const now = atMs ?? Date.now();
+      cancelActiveWorkflowsForTicket(ticket, now);
+      ticket.status = "checked_in";
+      ticket.updatedAtMs = now;
+      return true;
+    },
+
+    revokeTicket(ticketId, status, atMs) {
+      const ticket = ticketsById.get(ticketId);
+      if (!ticket) return false;
+      const now = atMs ?? Date.now();
+      cancelActiveWorkflowsForTicket(ticket, now);
+      ticket.status = status;
+      ticket.updatedAtMs = now;
+      return true;
+    },
+
     joinWaitlist(input) {
       const dedupKey = waitlistDedupKey(input.eventId, input.releaseId, input.emailNormalized);
       const existingId = waitlistActiveKeyToId.get(dedupKey);
@@ -782,6 +958,11 @@ export function createWaitlistResaleStore(): WaitlistResaleStore {
         askingPriceCents: input.askingPriceCents,
         maxAllowedCents: input.maxAllowedCents,
         status: "active",
+        reservedUntilMs: null,
+        pendingResaleOrderId: null,
+        reservedBuyerUserId: null,
+        reservedBuyerEmailNormalized: null,
+        reservedBuyerName: null,
         buyerUserId: null,
         buyerOrderId: null,
         newTicketId: null,
@@ -794,14 +975,22 @@ export function createWaitlistResaleStore(): WaitlistResaleStore {
       return listing;
     },
 
-    getResaleListingById(listingId) {
-      return resaleListingsById.get(listingId) ?? null;
+    getResaleListingById(listingId, nowMs) {
+      const listing = resaleListingsById.get(listingId) ?? null;
+      if (listing && nowMs !== undefined) {
+        releaseExpiredForListing(listing, nowMs);
+      }
+      return listing;
     },
 
-    listActiveResaleListings(eventId) {
+    listActiveResaleListings(eventId, nowMs) {
       const out: StoredResaleListing[] = [];
       for (const listing of resaleListingsById.values()) {
-        if (listing.eventId === eventId && listing.status === "active") {
+        if (listing.eventId !== eventId) continue;
+        if (nowMs !== undefined) {
+          releaseExpiredForListing(listing, nowMs);
+        }
+        if (listing.status === "active") {
           out.push(listing);
         }
       }
@@ -812,6 +1001,29 @@ export function createWaitlistResaleStore(): WaitlistResaleStore {
         return a.createdAtMs - b.createdAtMs;
       });
       return out;
+    },
+
+    createPendingResaleOrder(order) {
+      setBoundedMapEntry(pendingResaleOrdersById, MAX_RESALE_LISTINGS, order.resaleOrderId, order);
+      return order;
+    },
+
+    getPendingResaleOrderById(resaleOrderId) {
+      return pendingResaleOrdersById.get(resaleOrderId) ?? null;
+    },
+
+    releaseExpiredResaleReservations(nowMs, listingId) {
+      if (listingId !== undefined) {
+        const listing = resaleListingsById.get(listingId);
+        return listing && releaseExpiredForListing(listing, nowMs) ? 1 : 0;
+      }
+      let released = 0;
+      for (const listing of resaleListingsById.values()) {
+        if (releaseExpiredForListing(listing, nowMs)) {
+          released += 1;
+        }
+      }
+      return released;
     },
 
     recordRevokedNonce(record) {
@@ -2236,6 +2448,7 @@ export function createWaitlistResaleRoutes(
         transfer.newTicketId = newTicketId;
 
         await options.onTicketNonceRevoked?.({
+          orderId: oldTicket.orderId,
           eventId: oldTicket.eventId,
           organizationId: oldTicket.organizationId,
           oldTicketId: oldTicket.ticketId,
@@ -2244,6 +2457,7 @@ export function createWaitlistResaleRoutes(
           newQrNonceB64Url: signedQr.nonceB64Url,
           newQrPayload: signedQr.payload,
           newOwnerUserId: user.id,
+          newOwnerEmailNormalized: callerEmailNormalized,
           newHolderName: holderName,
           ticketTypeKind: oldTicket.ticketTypeKind,
           tierName: oldTicket.tierName,
@@ -2638,7 +2852,7 @@ export function createWaitlistResaleRoutes(
       return waitlistResaleError(c, 404, "EVENT_NOT_FOUND", "Evento no encontrado.", false);
     }
 
-    const active = store.listActiveResaleListings(eventId);
+    const active = store.listActiveResaleListings(eventId, nowFn());
     const listings: readonly PublicResaleListingDto[] = active.map((item) => ({
       listingId: item.listingId,
       tierName: item.tierName,
@@ -2660,7 +2874,343 @@ export function createWaitlistResaleRoutes(
     );
   });
 
-  // POST /api/v1/resale/:listingId/purchase
+  const recordDirectAudit = (
+    input: Omit<WaitlistResaleAuditLogRecord, "id" | "requestId" | "timestamp">,
+    nowMs: number,
+    requestId?: string,
+  ): WaitlistResaleAuditLogRecord => {
+    const full: WaitlistResaleAuditLogRecord = {
+      id: generateUuidV7(nowMs),
+      requestId: requestId ?? generateUuidV7(nowMs),
+      timestamp: new Date(nowMs).toISOString(),
+      ...input,
+    };
+    store.appendAuditLog(full);
+    emitSafeWaitlistResaleLog(full);
+    return full;
+  };
+
+  // AUD1-01 / AUD2-01: Controlador Fase 2 de Reventa Oficial (liquidación EXCLUSIVAMENTE tras webhook de pago verificado)
+  const inFlightResaleSettlements = new Set<string>();
+  const controller: WaitlistResaleController = {
+    async completeResalePurchaseFromWebhook(input) {
+      const paidAtMs = input.paidAtMs ?? nowFn();
+      const pendingOrder = store.getPendingResaleOrderById(input.resaleOrderId);
+      if (!pendingOrder) {
+        return {
+          ok: false,
+          status: 404,
+          code: "RESALE_ORDER_NOT_FOUND",
+          message: "Orden de reventa no encontrada.",
+          retryable: false,
+        };
+      }
+
+      if (pendingOrder.status === "paid" && pendingOrder.newTicketId) {
+        const existingNewTicket = store.getTicketById(pendingOrder.newTicketId);
+        if (existingNewTicket) {
+          return {
+            ok: true,
+            idempotentReplay: true,
+            resaleOrderId: pendingOrder.resaleOrderId,
+            listingId: pendingOrder.listingId,
+            status: "sold",
+            oldTicketId: pendingOrder.ticketId,
+            newTicketId: existingNewTicket.ticketId,
+            eventId: pendingOrder.eventId,
+            buyerUserId: pendingOrder.buyerUserId,
+            holderName: existingNewTicket.holderName,
+            askingPriceCents: toSafeNumber(pendingOrder.askingPriceCents),
+            faceValueCents: toSafeNumber(pendingOrder.faceValueCents),
+            currency: "MXN",
+            keyVersion: existingNewTicket.keyVersion,
+            qrNonce: existingNewTicket.qrNonceB64Url,
+            qrPayload: existingNewTicket.qrPayload,
+            oldQrNonceRevoked: true,
+            purchasedAtIso: new Date(pendingOrder.completedAtMs ?? paidAtMs).toISOString(),
+          };
+        }
+      }
+
+      if (inFlightResaleSettlements.has(input.resaleOrderId)) {
+        return {
+          ok: false,
+          status: 409,
+          code: "RESALE_SETTLEMENT_IN_PROGRESS",
+          message: "Liquidación de reventa en curso.",
+          retryable: true,
+        };
+      }
+
+      const listing = store.getResaleListingById(pendingOrder.listingId);
+      const oldTicket = store.getTicketById(pendingOrder.ticketId);
+      if (
+        pendingOrder.status !== "pending_payment" ||
+        !listing ||
+        listing.status !== "reserved" ||
+        listing.pendingResaleOrderId !== pendingOrder.resaleOrderId ||
+        !oldTicket ||
+        oldTicket.status !== "listed_for_resale" ||
+        oldTicket.activeResaleListingId !== listing.listingId
+      ) {
+        return {
+          ok: false,
+          status: 409,
+          code: "RESALE_STATE_INVALID",
+          message: "La reserva de reventa expiró, fue cancelada o el boleto ya no está elegible.",
+          retryable: false,
+        };
+      }
+
+      if (
+        input.currency !== undefined &&
+        input.currency.toUpperCase() !== "MXN"
+      ) {
+        return {
+          ok: false,
+          status: 422,
+          code: "AMOUNT_MISMATCH",
+          message: "La moneda del pago de reventa no coincide con MXN.",
+          retryable: false,
+        };
+      }
+
+      if (
+        input.receivedAmountCents !== undefined &&
+        input.receivedAmountCents !== pendingOrder.askingPriceCents
+      ) {
+        return {
+          ok: false,
+          status: 422,
+          code: "AMOUNT_MISMATCH",
+          message: "El monto pagado en webhook no coincide con el askingPriceCents de la reventa.",
+          retryable: false,
+        };
+      }
+
+      // Defensa en profundidad: re-verificar Face-Value Cap inviolable antes de rotar/emitir QR
+      if (
+        pendingOrder.askingPriceCents <= 0n ||
+        pendingOrder.askingPriceCents > listing.maxAllowedCents ||
+        listing.maxAllowedCents > oldTicket.faceValueCents
+      ) {
+        return {
+          ok: false,
+          status: 422,
+          code: "RESALE_FACE_VALUE_CAP_EXCEEDED",
+          message: "El precio de reventa excede el tope Face-Value Cap autorizado.",
+          retryable: false,
+        };
+      }
+
+      inFlightResaleSettlements.add(input.resaleOrderId);
+      inFlightListingIds.add(listing.listingId);
+      inFlightTicketIds.add(oldTicket.ticketId);
+      try {
+        const signingKey = await resolveSigningKeyForEvent(listing.eventId, input.env);
+        if (!signingKey) {
+          return {
+            ok: false,
+            status: 503,
+            code: "SIGNING_KEY_UNAVAILABLE",
+            message: "Llave de firma Ed25519 del evento no disponible.",
+            retryable: true,
+          };
+        }
+
+        const newTicketId = generateUuidV7(paidAtMs + 1);
+        const freshNonceBytes = generateDistinctQrNonceBytes(
+          store,
+          oldTicket.eventId,
+          oldTicket.qrNonceB64Url,
+        );
+        const signedQr = await signTicketQr({
+          ticketId: newTicketId,
+          eventId: oldTicket.eventId,
+          keyVersion: signingKey.keyVersion,
+          privateKey: signingKey.privateKey,
+          nonceBytes: freshNonceBytes,
+        });
+
+        // Commit síncrono atómico tras pago verificado: revocar QR vendedor + emitir nuevo boleto Ed25519
+        const purchasedAtIso = new Date(paidAtMs).toISOString();
+        oldTicket.status = "revoked";
+        oldTicket.activeResaleListingId = null;
+        oldTicket.updatedAtMs = paidAtMs;
+
+        store.recordRevokedNonce({
+          eventId: oldTicket.eventId,
+          qrNonceB64Url: oldTicket.qrNonceB64Url,
+          oldTicketId: oldTicket.ticketId,
+          replacedByTicketId: newTicketId,
+          reason: "resale",
+          revokedAtMs: paidAtMs,
+          revokedAtIso: purchasedAtIso,
+        });
+
+        // Preservar `faceValueCents` original en el boleto hijo para que futuras reventas jamás superen el face-value original
+        store.seedTicket({
+          ticketId: newTicketId,
+          parentTicketId: oldTicket.ticketId,
+          orderId: oldTicket.orderId,
+          eventId: oldTicket.eventId,
+          organizationId: oldTicket.organizationId,
+          ownerUserId: pendingOrder.buyerUserId,
+          ownerEmail: pendingOrder.buyerEmailNormalized,
+          holderName: pendingOrder.buyerName,
+          ticketTypeKind: oldTicket.ticketTypeKind,
+          tierName: oldTicket.tierName,
+          seatLabel: oldTicket.seatLabel,
+          faceValueCents: oldTicket.faceValueCents,
+          maxResaleCents: oldTicket.maxResaleCents,
+          allowTransfer: oldTicket.allowTransfer,
+          allowResale: oldTicket.allowResale,
+          keyVersion: signingKey.keyVersion,
+          qrNonceB64Url: signedQr.nonceB64Url,
+          qrPayload: signedQr.payload,
+          status: "valid",
+          createdAtMs: paidAtMs,
+        });
+
+        listing.status = "sold";
+        listing.buyerUserId = pendingOrder.buyerUserId;
+        listing.buyerOrderId = pendingOrder.resaleOrderId;
+        listing.newTicketId = newTicketId;
+        listing.soldAtMs = paidAtMs;
+        listing.reservedUntilMs = null;
+        listing.updatedAtMs = paidAtMs;
+
+        pendingOrder.status = "paid";
+        pendingOrder.newTicketId = newTicketId;
+        pendingOrder.completedAtMs = paidAtMs;
+        pendingOrder.updatedAtMs = paidAtMs;
+
+        await options.onTicketNonceRevoked?.({
+          orderId: oldTicket.orderId,
+          eventId: oldTicket.eventId,
+          organizationId: oldTicket.organizationId,
+          oldTicketId: oldTicket.ticketId,
+          newTicketId,
+          oldQrNonceB64Url: oldTicket.qrNonceB64Url,
+          newQrNonceB64Url: signedQr.nonceB64Url,
+          newQrPayload: signedQr.payload,
+          newOwnerUserId: pendingOrder.buyerUserId,
+          newOwnerEmailNormalized: pendingOrder.buyerEmailNormalized,
+          newHolderName: pendingOrder.buyerName,
+          ticketTypeKind: oldTicket.ticketTypeKind,
+          tierName: oldTicket.tierName,
+          seatLabel: oldTicket.seatLabel,
+          reason: "resale",
+          walletRevokeReason: "transfer",
+          revokedAtMs: paidAtMs,
+          revokedAtIso: purchasedAtIso,
+        });
+
+        recordDirectAudit(
+          {
+            event: "resale.listing.purchased_and_rotated",
+            outcome: "allow",
+            organizationId: oldTicket.organizationId,
+            eventId: oldTicket.eventId,
+            actorUserId: pendingOrder.buyerUserId,
+            entityType: "resale",
+            entityId: listing.listingId,
+            metadata: {
+              resaleOrderId: pendingOrder.resaleOrderId,
+              oldTicketId: oldTicket.ticketId,
+              newTicketId,
+              askingPriceCents: toSafeNumber(listing.askingPriceCents),
+              faceValueCents: toSafeNumber(listing.faceValueCents),
+              keyVersion: signingKey.keyVersion,
+              oldQrNonceRevoked: true,
+            },
+          },
+          paidAtMs,
+          input.requestId,
+        );
+
+        return {
+          ok: true,
+          idempotentReplay: false,
+          resaleOrderId: pendingOrder.resaleOrderId,
+          listingId: listing.listingId,
+          status: "sold",
+          oldTicketId: oldTicket.ticketId,
+          newTicketId,
+          eventId: oldTicket.eventId,
+          buyerUserId: pendingOrder.buyerUserId,
+          holderName: pendingOrder.buyerName,
+          askingPriceCents: toSafeNumber(listing.askingPriceCents),
+          faceValueCents: toSafeNumber(listing.faceValueCents),
+          currency: "MXN",
+          keyVersion: signingKey.keyVersion,
+          qrNonce: signedQr.nonceB64Url,
+          qrPayload: signedQr.payload,
+          oldQrNonceRevoked: true,
+          purchasedAtIso,
+        };
+      } finally {
+        inFlightResaleSettlements.delete(input.resaleOrderId);
+        inFlightListingIds.delete(listing.listingId);
+        inFlightTicketIds.delete(oldTicket.ticketId);
+      }
+    },
+
+    releaseResaleReservation(input) {
+      const nowMs = input.nowMs ?? nowFn();
+      const pendingOrder = store.getPendingResaleOrderById(input.resaleOrderId);
+      if (!pendingOrder || pendingOrder.status !== "pending_payment") {
+        return { released: false };
+      }
+      pendingOrder.status = input.reason === "expired" ? "expired" : "released";
+      pendingOrder.updatedAtMs = nowMs;
+
+      const listing = store.getResaleListingById(pendingOrder.listingId);
+      if (
+        listing &&
+        listing.status === "reserved" &&
+        listing.pendingResaleOrderId === pendingOrder.resaleOrderId
+      ) {
+        listing.status = "active";
+        listing.reservedUntilMs = null;
+        listing.pendingResaleOrderId = null;
+        listing.reservedBuyerUserId = null;
+        listing.reservedBuyerEmailNormalized = null;
+        listing.reservedBuyerName = null;
+        listing.updatedAtMs = nowMs;
+      }
+
+      // Purgar caché de idempotencia asociada a esa reserva liberada
+      for (const [key, entry] of completedPurchases.entries()) {
+        if (entry.response.resaleOrderId === pendingOrder.resaleOrderId) {
+          completedPurchases.delete(key);
+        }
+      }
+
+      recordDirectAudit(
+        {
+          event: "resale.listing.reservation_released",
+          outcome: "allow",
+          organizationId: pendingOrder.organizationId,
+          eventId: pendingOrder.eventId,
+          actorUserId: pendingOrder.buyerUserId,
+          entityType: "resale",
+          entityId: pendingOrder.listingId,
+          metadata: {
+            resaleOrderId: pendingOrder.resaleOrderId,
+            reason: input.reason ?? "payment_failed",
+          },
+        },
+        nowMs,
+        input.requestId,
+      );
+
+      return { released: true, listingId: pendingOrder.listingId };
+    },
+  };
+  options.onControllerReady?.(controller);
+
+  // POST /api/v1/resale/:listingId/purchase (Fase 1: Reserva atómica pendiente de pago, CERO QR ni revocación!)
   router.post(
     "/resale/:listingId/purchase",
     requireAuth(options.authService, { requireVerifiedEmail: true }),
@@ -2748,8 +3298,11 @@ export function createWaitlistResaleRoutes(
       );
 
       // =========================================================================
-      // SECCIÓN CRÍTICA SÍNCRONA ANTI-RACE (cero `await` hasta reservar el listing)
+      // SECCIÓN CRÍTICA SÍNCRONA ANTI-RACE (Fase 1: reservar listing 10m en pending_payment)
       // =========================================================================
+      const nowMs = nowFn();
+      store.releaseExpiredResaleReservations(nowMs, listingId);
+
       const completed = completedPurchases.get(idemScopeKey);
       if (completed) {
         if (completed.fingerprint !== fingerprint) {
@@ -2761,7 +3314,11 @@ export function createWaitlistResaleRoutes(
             false,
           );
         }
-        return c.json({ ...completed.response, idempotentReplay: true }, 200);
+        const pendingCheck = store.getPendingResaleOrderById(completed.response.resaleOrderId);
+        if (pendingCheck && (pendingCheck.status === "pending_payment" || pendingCheck.status === "paid")) {
+          return c.json({ ...completed.response, idempotentReplay: true }, 202);
+        }
+        completedPurchases.delete(idemScopeKey);
       }
 
       const existingInFlight = inFlightPurchases.get(idemScopeKey);
@@ -2777,7 +3334,7 @@ export function createWaitlistResaleRoutes(
         }
         try {
           const shared = await existingInFlight.promise;
-          return c.json({ ...shared, idempotentReplay: true }, 200);
+          return c.json({ ...shared, idempotentReplay: true }, 202);
         } catch {
           return waitlistResaleError(
             c,
@@ -2789,7 +3346,7 @@ export function createWaitlistResaleRoutes(
         }
       }
 
-      const listing = store.getResaleListingById(listingId);
+      const listing = store.getResaleListingById(listingId, nowMs);
       if (!listing) {
         return waitlistResaleError(
           c,
@@ -2838,188 +3395,99 @@ export function createWaitlistResaleRoutes(
         );
       }
 
-      const nowMs = nowFn();
-      // Reserva atómica síncrona inmediata (bloquea a todos los demás compradores en Promise.all)
-      inFlightListingIds.add(listingId);
-      inFlightTicketIds.add(listing.ticketId);
-      listing.status = "reserved";
-      listing.updatedAtMs = nowMs;
-
-      const buyerEmailNormalized = normalizeEmail(user.email);
-      const executionPromise = (async (): Promise<ResalePurchaseResponseDto> => {
-        const oldTicket = store.getTicketById(listing.ticketId);
-        if (
-          !oldTicket ||
-          oldTicket.status !== "listed_for_resale" ||
-          oldTicket.activeResaleListingId !== listingId
-        ) {
-          throw new Error("TICKET_STATE_INVALID");
-        }
-
-        const signingKey = await resolveSigningKeyForEvent(listing.eventId, c.env);
-        if (!signingKey) {
-          throw new Error("SIGNING_KEY_UNAVAILABLE");
-        }
-
-        const resaleOrderId = generateUuidV7(nowMs);
-        const newTicketId = generateUuidV7(nowMs + 1);
-        const freshNonceBytes = generateDistinctQrNonceBytes(
-          store,
-          oldTicket.eventId,
-          oldTicket.qrNonceB64Url,
-        );
-        const signedQr = await signTicketQr({
-          ticketId: newTicketId,
-          eventId: oldTicket.eventId,
-          keyVersion: signingKey.keyVersion,
-          privateKey: signingKey.privateKey,
-          nonceBytes: freshNonceBytes,
-        });
-
-        // Commit síncrono atómico
-        const purchasedAtIso = new Date(nowMs).toISOString();
-        oldTicket.status = "revoked";
-        oldTicket.activeResaleListingId = null;
-        oldTicket.updatedAtMs = nowMs;
-
-        store.recordRevokedNonce({
-          eventId: oldTicket.eventId,
-          qrNonceB64Url: oldTicket.qrNonceB64Url,
-          oldTicketId: oldTicket.ticketId,
-          replacedByTicketId: newTicketId,
-          reason: "resale",
-          revokedAtMs: nowMs,
-          revokedAtIso: purchasedAtIso,
-        });
-
-        // Preservar `faceValueCents` original en el boleto hijo para que futuras reventas jamás superen el face-value original
-        store.seedTicket({
-          ticketId: newTicketId,
-          parentTicketId: oldTicket.ticketId,
-          orderId: resaleOrderId,
-          eventId: oldTicket.eventId,
-          organizationId: oldTicket.organizationId,
-          ownerUserId: user.id,
-          ownerEmail: buyerEmailNormalized,
-          holderName: buyerName,
-          ticketTypeKind: oldTicket.ticketTypeKind,
-          tierName: oldTicket.tierName,
-          seatLabel: oldTicket.seatLabel,
-          faceValueCents: oldTicket.faceValueCents,
-          maxResaleCents: oldTicket.maxResaleCents,
-          allowTransfer: oldTicket.allowTransfer,
-          allowResale: oldTicket.allowResale,
-          keyVersion: signingKey.keyVersion,
-          qrNonceB64Url: signedQr.nonceB64Url,
-          qrPayload: signedQr.payload,
-          status: "valid",
-          createdAtMs: nowMs,
-        });
-
-        listing.status = "sold";
-        listing.buyerUserId = user.id;
-        listing.buyerOrderId = resaleOrderId;
-        listing.newTicketId = newTicketId;
-        listing.soldAtMs = nowMs;
-        listing.updatedAtMs = nowMs;
-
-        await options.onTicketNonceRevoked?.({
-          eventId: oldTicket.eventId,
-          organizationId: oldTicket.organizationId,
-          oldTicketId: oldTicket.ticketId,
-          newTicketId,
-          oldQrNonceB64Url: oldTicket.qrNonceB64Url,
-          newQrNonceB64Url: signedQr.nonceB64Url,
-          newQrPayload: signedQr.payload,
-          newOwnerUserId: user.id,
-          newHolderName: buyerName,
-          ticketTypeKind: oldTicket.ticketTypeKind,
-          tierName: oldTicket.tierName,
-          seatLabel: oldTicket.seatLabel,
-          reason: "resale",
-          walletRevokeReason: "transfer",
-          revokedAtMs: nowMs,
-          revokedAtIso: purchasedAtIso,
-        });
-
-        recordAudit(
-          c,
-          {
-            event: "resale.listing.purchased_and_rotated",
-            outcome: "allow",
-            organizationId: oldTicket.organizationId,
-            eventId: oldTicket.eventId,
-            actorUserId: user.id,
-            entityType: "resale",
-            entityId: listingId,
-            metadata: {
-              resaleOrderId,
-              oldTicketId: oldTicket.ticketId,
-              newTicketId,
-              askingPriceCents: toSafeNumber(listing.askingPriceCents),
-              faceValueCents: toSafeNumber(listing.faceValueCents),
-              keyVersion: signingKey.keyVersion,
-              oldQrNonceRevoked: true,
-            },
-          },
-          nowMs,
-        );
-
-        const response: ResalePurchaseResponseDto = {
-          listingId,
-          resaleOrderId,
-          status: "sold",
-          oldTicketId: oldTicket.ticketId,
-          newTicketId,
-          eventId: oldTicket.eventId,
-          buyerUserId: user.id,
-          holderName: buyerName,
-          askingPriceCents: toSafeNumber(listing.askingPriceCents),
-          faceValueCents: toSafeNumber(listing.faceValueCents),
-          currency: "MXN",
-          keyVersion: signingKey.keyVersion,
-          qrNonce: signedQr.nonceB64Url,
-          qrPayload: signedQr.payload,
-          oldQrNonceRevoked: true,
-          purchasedAtIso,
-          idempotentReplay: false,
-        };
-
-        setBoundedMapEntry(completedPurchases, MAX_COMPLETED_PURCHASES, idemScopeKey, {
-          fingerprint,
-          response,
-        });
-        return response;
-      })();
-
-      inFlightPurchases.set(idemScopeKey, { fingerprint, promise: executionPromise });
-
-      try {
-        const result = await executionPromise;
-        return c.json(result, 200);
-      } catch (err) {
-        if (listing.status === "reserved") {
-          listing.status = "active";
-          listing.updatedAtMs = nowFn();
-        }
-        const errCode =
-          err instanceof Error && err.message === "SIGNING_KEY_UNAVAILABLE"
-            ? "SIGNING_KEY_UNAVAILABLE"
-            : "RESALE_PURCHASE_FAILED";
+      const oldTicket = store.getTicketById(listing.ticketId);
+      if (
+        !oldTicket ||
+        oldTicket.status !== "listed_for_resale" ||
+        oldTicket.activeResaleListingId !== listingId
+      ) {
         return waitlistResaleError(
           c,
-          errCode === "SIGNING_KEY_UNAVAILABLE" ? 503 : 409,
-          errCode,
-          errCode === "SIGNING_KEY_UNAVAILABLE"
-            ? "Llave de firma Ed25519 del evento no disponible."
-            : "No se pudo completar la compra del boleto en reventa.",
-          errCode === "SIGNING_KEY_UNAVAILABLE",
+          409,
+          "TICKET_STATE_INVALID",
+          "El boleto ya no está disponible para compra en reventa.",
+          false,
         );
-      } finally {
-        inFlightPurchases.delete(idemScopeKey);
-        inFlightListingIds.delete(listingId);
-        inFlightTicketIds.delete(listing.ticketId);
       }
+
+      // Reserva atómica síncrona: active -> reserved (TTL 10m), SIN revocar QR ni firmar nuevo boleto todavía!
+      const resaleOrderId = generateUuidV7(nowMs);
+      const reservedUntilMs = nowMs + RESALE_RESERVATION_TTL_MS;
+      const reservedUntilIso = new Date(reservedUntilMs).toISOString();
+      const buyerEmailNormalized = normalizeEmail(user.email);
+
+      listing.status = "reserved";
+      listing.reservedUntilMs = reservedUntilMs;
+      listing.pendingResaleOrderId = resaleOrderId;
+      listing.reservedBuyerUserId = user.id;
+      listing.reservedBuyerEmailNormalized = buyerEmailNormalized;
+      listing.reservedBuyerName = buyerName;
+      listing.updatedAtMs = nowMs;
+
+      store.createPendingResaleOrder({
+        resaleOrderId,
+        listingId,
+        ticketId: oldTicket.ticketId,
+        eventId: oldTicket.eventId,
+        organizationId: oldTicket.organizationId,
+        sellerUserId: listing.sellerUserId,
+        buyerUserId: user.id,
+        buyerEmailNormalized,
+        buyerName,
+        askingPriceCents: listing.askingPriceCents,
+        faceValueCents: listing.faceValueCents,
+        paymentMethod: rawPaymentMethod,
+        status: "pending_payment",
+        reservedUntilMs,
+        createdAtMs: nowMs,
+        updatedAtMs: nowMs,
+        completedAtMs: null,
+        newTicketId: null,
+      });
+
+      recordAudit(
+        c,
+        {
+          event: "resale.listing.reserved_pending_payment",
+          outcome: "allow",
+          organizationId: oldTicket.organizationId,
+          eventId: oldTicket.eventId,
+          actorUserId: user.id,
+          entityType: "resale",
+          entityId: listingId,
+          metadata: {
+            resaleOrderId,
+            ticketId: oldTicket.ticketId,
+            askingPriceCents: toSafeNumber(listing.askingPriceCents),
+            faceValueCents: toSafeNumber(listing.faceValueCents),
+            paymentMethod: rawPaymentMethod,
+            reservedUntilIso,
+          },
+        },
+        nowMs,
+      );
+
+      const response: ResalePurchaseResponseDto = {
+        status: "pending_payment",
+        resaleOrderId,
+        listingId,
+        eventId: oldTicket.eventId,
+        ticketId: oldTicket.ticketId,
+        buyerUserId: user.id,
+        holderName: buyerName,
+        askingPriceCents: toSafeNumber(listing.askingPriceCents),
+        faceValueCents: toSafeNumber(listing.faceValueCents),
+        currency: "MXN",
+        paymentMethod: rawPaymentMethod,
+        reservedUntilIso,
+        idempotentReplay: false,
+      };
+
+      setBoundedMapEntry(completedPurchases, MAX_COMPLETED_PURCHASES, idemScopeKey, {
+        fingerprint,
+        response,
+      });
+      return c.json(response, 202);
     },
   );
 
@@ -3038,7 +3506,8 @@ export function createWaitlistResaleRoutes(
         return waitlistResaleError(c, 400, "VALIDATION_ERROR", "listingId UUID inválido.", false);
       }
 
-      const listing = store.getResaleListingById(listingId);
+      const nowMs = nowFn();
+      const listing = store.getResaleListingById(listingId, nowMs);
       if (!listing) {
         return waitlistResaleError(
           c,
@@ -3049,7 +3518,6 @@ export function createWaitlistResaleRoutes(
         );
       }
 
-      const nowMs = nowFn();
       if (listing.sellerUserId !== user.id) {
         recordAudit(
           c,

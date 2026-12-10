@@ -165,7 +165,11 @@ export function hasOrgPermission(role: OrgRole, permission: OrgPermission): bool
   return ROLE_PERMISSION_MATRIX[role].has(permission);
 }
 
-function isStepUpFresh(stepUpAtIso: string | null, nowMs: number, maxAgeMs: number): boolean {
+export function isStepUpFresh(
+  stepUpAtIso: string | null,
+  nowMs: number,
+  maxAgeMs: number = DEFAULT_STEP_UP_MAX_AGE_MS,
+): boolean {
   if (!stepUpAtIso) return false;
   const parsed = Date.parse(stepUpAtIso);
   if (Number.isNaN(parsed)) return false;

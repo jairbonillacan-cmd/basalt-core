@@ -180,6 +180,100 @@ function rawP256ToAsn1Der(rawSig: Uint8Array): Uint8Array {
   return seq;
 }
 
+function joinBytes(...parts: Uint8Array[]): Uint8Array {
+  let total = 0;
+  for (const p of parts) total += p.byteLength;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const p of parts) {
+    out.set(p, offset);
+    offset += p.byteLength;
+  }
+  return out;
+}
+
+async function buildCoseKeyCbor(
+  algorithm: "ES256" | "EdDSA",
+  publicKey: CryptoKey,
+): Promise<Uint8Array> {
+  if (algorithm === "ES256") {
+    const jwk = (await crypto.subtle.exportKey("jwk", publicKey)) as JsonWebKey;
+    const decodeB64Url = (s: string): Uint8Array => {
+      const padded = s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4);
+      const bin = atob(padded);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+      return out;
+    };
+    const x = decodeB64Url(jwk.x!);
+    const y = decodeB64Url(jwk.y!);
+    // CBOR map(5): { 1: 2, 3: -7, -1: 1, -2: bstr(32), -3: bstr(32) }
+    return joinBytes(
+      new Uint8Array([0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20]),
+      x,
+      new Uint8Array([0x22, 0x58, 0x20]),
+      y,
+    );
+  }
+  const spki = new Uint8Array(await crypto.subtle.exportKey("spki", publicKey));
+  const rawPub = spki.subarray(spki.byteLength - 32);
+  // CBOR map(4): { 1: 1 (OKP), 3: -8 (EdDSA), -1: 6 (Ed25519), -2: bstr(32) }
+  return joinBytes(
+    new Uint8Array([0xa4, 0x01, 0x01, 0x03, 0x27, 0x20, 0x06, 0x21, 0x58, 0x20]),
+    rawPub,
+  );
+}
+
+async function buildRegistrationAuthData(input: {
+  readonly rpId: string;
+  readonly credentialId: string;
+  readonly algorithm: "ES256" | "EdDSA";
+  readonly publicKey: CryptoKey;
+  readonly flags?: number | undefined;
+  readonly signCount?: number | undefined;
+}): Promise<Uint8Array> {
+  const rpIdHash = await sha256Bytes(input.rpId);
+  const flags = new Uint8Array([input.flags ?? 0x45]); // UP (0x01) | UV (0x04) | AT (0x40)
+  const counter = new Uint8Array(4);
+  new DataView(counter.buffer).setUint32(0, input.signCount ?? 0, false);
+  const aaguid = new Uint8Array(16);
+  const padded =
+    input.credentialId.replace(/-/g, "+").replace(/_/g, "/") +
+    "=".repeat((4 - (input.credentialId.length % 4)) % 4);
+  const bin = atob(padded);
+  const credIdBytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) credIdBytes[i] = bin.charCodeAt(i);
+  const credLen = new Uint8Array([(credIdBytes.byteLength >> 8) & 0xff, credIdBytes.byteLength & 0xff]);
+  const coseKey = await buildCoseKeyCbor(input.algorithm, input.publicKey);
+  return joinBytes(rpIdHash, flags, counter, aaguid, credLen, credIdBytes, coseKey);
+}
+
+function encodeCborBytes(bytes: Uint8Array): Uint8Array {
+  if (bytes.byteLength < 24) {
+    return concatBytes(new Uint8Array([0x40 | bytes.byteLength]), bytes);
+  }
+  if (bytes.byteLength <= 0xff) {
+    return concatBytes(new Uint8Array([0x58, bytes.byteLength]), bytes);
+  }
+  return concatBytes(
+    new Uint8Array([0x59, (bytes.byteLength >> 8) & 0xff, bytes.byteLength & 0xff]),
+    bytes,
+  );
+}
+
+function buildAttestationObjectNone(authData: Uint8Array): Uint8Array {
+  // CBOR map(3): { "fmt": "none", "attStmt": {}, "authData": bstr }
+  const prefix = new Uint8Array([
+    0xa3,
+    0x63, 0x66, 0x6d, 0x74,
+    0x64, 0x6e, 0x6f, 0x6e, 0x65,
+    0x67, 0x61, 0x74, 0x74, 0x53, 0x74, 0x6d, 0x74,
+    0xa0,
+    0x68, 0x61, 0x75, 0x74, 0x68, 0x44, 0x61, 0x74, 0x61,
+  ]);
+  return concatBytes(prefix, encodeCborBytes(authData));
+}
+
 async function buildSignedPasskeyAssertion(input: {
   readonly challenge: string;
   readonly rpId: string;
@@ -415,13 +509,14 @@ describe("F1-003 Auth - Guest Shadow Reconciliation (guest->verified merge & unv
     expect(startBody.authorizationUrl).toContain("code_challenge_method=S256");
     expect(startBody.redirectTo).toBe("/tickets"); // Open redirect bloqueado
 
-    // 2. Callback form_post de Apple -> fusiona activos del shadow guest hacia cuenta verificada
+    // 2. Callback form_post de Apple (cliente API con Accept: application/json) -> fusiona activos del shadow guest
     const callbackRes = await app.request(
       "https://api.eventos.now/api/v1/auth/oauth/apple/callback",
       {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json",
           Cookie: stateCookiePair,
         },
         body: new URLSearchParams({
@@ -1053,6 +1148,12 @@ describe("F1-003 Auth - Passkeys WebAuthn (WebCrypto ES256 & Ed25519), Signal AP
     ])) as CryptoKeyPair;
     const edSpki = encodeBase64Url(new Uint8Array(await crypto.subtle.exportKey("spki", edPair.publicKey)));
     const edCredId = encodeBase64Url(utf8Encode("cred-ed25519-elena-01"));
+    const edAuthData = await buildRegistrationAuthData({
+      rpId: "eventos.now",
+      credentialId: edCredId,
+      algorithm: "EdDSA",
+      publicKey: edPair.publicKey,
+    });
 
     const regClientData = encodeBase64Url(
       utf8Encode(
@@ -1076,6 +1177,7 @@ describe("F1-003 Auth - Passkeys WebAuthn (WebCrypto ES256 & Ed25519), Signal AP
         body: JSON.stringify({
           credentialId: edCredId,
           clientDataJSON: regClientData,
+          authenticatorData: encodeBase64Url(edAuthData),
           publicKeySpkiB64Url: edSpki,
           algorithm: "EdDSA",
           name: "MacBook TouchID",
@@ -1083,6 +1185,7 @@ describe("F1-003 Auth - Passkeys WebAuthn (WebCrypto ES256 & Ed25519), Signal AP
       },
     );
     expect(regVerifyRes.status).toBe(201);
+    expect(store.listAuditLogs().some((entry) => entry.action === "passkey.registered")).toBe(true);
 
     const loginOptsRes = await app.request(
       "https://api.eventos.now/api/v1/auth/passkey/login/options",
@@ -1297,11 +1400,55 @@ describe("F1-003 Auth - Passkeys WebAuthn (WebCrypto ES256 & Ed25519), Signal AP
       "EMAIL_VERIFICATION_REQUIRED",
     );
 
-    // SPKI corrupto rechazado criptográficamente en usuario verificado (400 VALIDATION_ERROR)
+    // AUD1-02: Sesión verificada SIN step-up fresco (UV=0 / OAuth) -> 403 STEP_UP_REQUIRED en options y verify
+    const noStepUpOpts = await app.request(
+      "https://api.eventos.now/api/v1/auth/passkey/register/options",
+      {
+        method: "POST",
+        headers: { Origin: TEST_ORIGIN, Cookie: uv0Cookie },
+      },
+    );
+    expect(noStepUpOpts.status).toBe(403);
+    expect(apiErrorEnvelopeSchema.parse(await noStepUpOpts.json()).error.code).toBe(
+      "STEP_UP_REQUIRED",
+    );
+
+    const noStepUpVerify = await app.request(
+      "https://api.eventos.now/api/v1/auth/passkey/register/verify",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: TEST_ORIGIN,
+          Cookie: uv0Cookie,
+        },
+        body: JSON.stringify({
+          credentialId: encodeBase64Url(utf8Encode("cred-no-stepup-01")),
+          clientDataJSON: encodeBase64Url(utf8Encode("{}")),
+          publicKeySpkiB64Url: spki,
+          algorithm: "EdDSA",
+        }),
+      },
+    );
+    expect(noStepUpVerify.status).toBe(403);
+    expect(apiErrorEnvelopeSchema.parse(await noStepUpVerify.json()).error.code).toBe(
+      "STEP_UP_REQUIRED",
+    );
+
+    // Con sesión con step-up fresco: SPKI suelto SIN authenticatorData válido -> 400 WEBAUTHN_INVALID_AUTH_DATA
+    const stepUpIssued = await issueSignedSession({
+      store,
+      config: service.resolveSessionConfig()!,
+      user: owner,
+      authMethod: "email_otp",
+      emailVerifiedAtAuth: true,
+      stepUpVerified: true,
+    });
+    const stepUpCookie = `${SESSION_COOKIE_NAME}=${stepUpIssued.rawToken}`;
     const verifiedRegOpts = (await (
       await app.request("https://api.eventos.now/api/v1/auth/passkey/register/options", {
         method: "POST",
-        headers: { Origin: TEST_ORIGIN, Cookie: uv0Cookie },
+        headers: { Origin: TEST_ORIGIN, Cookie: stepUpCookie },
       })
     ).json()) as { challenge: string };
     const badSpkiRes = await app.request(
@@ -1311,7 +1458,7 @@ describe("F1-003 Auth - Passkeys WebAuthn (WebCrypto ES256 & Ed25519), Signal AP
         headers: {
           "Content-Type": "application/json",
           Origin: TEST_ORIGIN,
-          Cookie: uv0Cookie,
+          Cookie: stepUpCookie,
         },
         body: JSON.stringify({
           credentialId: encodeBase64Url(utf8Encode("cred-corrupt-spki-01")),
@@ -1331,6 +1478,9 @@ describe("F1-003 Auth - Passkeys WebAuthn (WebCrypto ES256 & Ed25519), Signal AP
       },
     );
     expect(badSpkiRes.status).toBe(400);
+    expect(apiErrorEnvelopeSchema.parse(await badSpkiRes.json()).error.code).toBe(
+      "WEBAUTHN_INVALID_AUTH_DATA",
+    );
 
     // Al verificar correo de `pre-ato@eventos.mx` vía OTP, la sesión pre-verificación queda revocada al instante
     const otpReq = await app.request("https://api.eventos.now/api/v1/auth/otp/request", {
@@ -1411,6 +1561,243 @@ describe("F1-003 Auth - Passkeys WebAuthn (WebCrypto ES256 & Ed25519), Signal AP
     expect(noNonceCb.status).toBe(401);
     expect(apiErrorEnvelopeSchema.parse(await noNonceCb.json()).error.code).toBe(
       "OAUTH_NONCE_MISMATCH",
+    );
+  });
+
+  it("AUD1-02 & AUD1-07: enforces step-up + authenticatorData (rpIdHash/UP/AT/COSE) on passkey registration, 302 browser OAuth redirect, and fail-closed 503 OTP delivery in production", async () => {
+    let currentNowMs = Date.parse("2026-12-10T18:00:00.000Z");
+    const { app, store, service } = mountAuthApp({
+      oauthProfile: {
+        provider: "google",
+        providerAccountId: "google-browser-302-user",
+        email: "browser@eventos.mx",
+        emailVerified: true,
+        fullName: "Browser User",
+      },
+      now: () => currentNowMs,
+    });
+
+    // 1. Browser OAuth callback (Accept: text/html) -> 302 Found to validated storefront origin + Set-Cookie
+    const startRes = await app.request(
+      "https://api.eventos.now/api/v1/auth/oauth/google/start?mode=json&redirectTo=/mis-boletos",
+      { headers: { Origin: TEST_ORIGIN } },
+    );
+    expect(startRes.status).toBe(200);
+    const stateCookie = extractCookiePair(getAllSetCookieHeaders(startRes), "ev_oauth_state");
+    const { state } = (await startRes.json()) as { state: string };
+
+    const browserCb = await app.request(
+      `https://api.eventos.now/api/v1/auth/oauth/google/callback?state=${encodeURIComponent(state)}&code=google-code-302`,
+      {
+        headers: {
+          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          Cookie: stateCookie,
+        },
+      },
+    );
+    expect(browserCb.status).toBe(302);
+    expect(browserCb.headers.get("Location")).toBe("https://eventos.now/mis-boletos");
+    expect(browserCb.headers.get("Cache-Control")).toBe("private, no-store");
+    const oauthCookiePair = extractCookiePair(getAllSetCookieHeaders(browserCb), SESSION_COOKIE_NAME);
+    expect(oauthCookiePair).toContain(`${SESSION_COOKIE_NAME}=`);
+
+    // 2. AUD1-02: OAuth session (stepUpAt === null) is rejected on passkey register with 403 STEP_UP_REQUIRED
+    const oauthRegOpts = await app.request(
+      "https://api.eventos.now/api/v1/auth/passkey/register/options",
+      {
+        method: "POST",
+        headers: { Origin: TEST_ORIGIN, Cookie: oauthCookiePair },
+      },
+    );
+    expect(oauthRegOpts.status).toBe(403);
+    expect(apiErrorEnvelopeSchema.parse(await oauthRegOpts.json()).error.code).toBe(
+      "STEP_UP_REQUIRED",
+    );
+
+    // 3. Stale step-up (> 10 min) is ALSO rejected with 403 STEP_UP_REQUIRED
+    const browserUser = store.getUserByEmail("browser@eventos.mx")!;
+    const freshStepUp = await issueSignedSession({
+      store,
+      config: service.resolveSessionConfig()!,
+      user: browserUser,
+      authMethod: "email_otp",
+      emailVerifiedAtAuth: true,
+      stepUpVerified: true,
+      nowMs: currentNowMs,
+    });
+    const freshCookie = `${SESSION_COOKIE_NAME}=${freshStepUp.rawToken}`;
+    currentNowMs += 11 * 60 * 1000;
+
+    const staleStepUpRes = await app.request(
+      "https://api.eventos.now/api/v1/auth/passkey/register/options",
+      {
+        method: "POST",
+        headers: { Origin: TEST_ORIGIN, Cookie: freshCookie },
+      },
+    );
+    expect(staleStepUpRes.status).toBe(403);
+    expect(apiErrorEnvelopeSchema.parse(await staleStepUpRes.json()).error.code).toBe(
+      "STEP_UP_REQUIRED",
+    );
+
+    // 4. Fresh step-up + WebAuthn authenticatorData checks (rpIdHash, UP, AT, COSE derivation)
+    store.stampSessionStepUp(freshStepUp.session.id, new Date(currentNowMs).toISOString());
+    const ecPair = (await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    )) as CryptoKeyPair;
+    const ecCredId = encodeBase64Url(utf8Encode("cred-ec-cbor-attest-01"));
+
+    // 4a. Wrong rpIdHash -> 400
+    const badRpOpts = (await (
+      await app.request("https://api.eventos.now/api/v1/auth/passkey/register/options", {
+        method: "POST",
+        headers: { Origin: TEST_ORIGIN, Cookie: freshCookie },
+      })
+    ).json()) as { challenge: string };
+    const wrongRpAuthData = await buildRegistrationAuthData({
+      rpId: "evil.example",
+      credentialId: ecCredId,
+      algorithm: "ES256",
+      publicKey: ecPair.publicKey,
+    });
+    const wrongRpRes = await app.request(
+      "https://api.eventos.now/api/v1/auth/passkey/register/verify",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: TEST_ORIGIN, Cookie: freshCookie },
+        body: JSON.stringify({
+          credentialId: ecCredId,
+          clientDataJSON: encodeBase64Url(
+            utf8Encode(
+              JSON.stringify({
+                type: "webauthn.create",
+                challenge: badRpOpts.challenge,
+                origin: TEST_ORIGIN,
+                crossOrigin: false,
+              }),
+            ),
+          ),
+          authenticatorData: encodeBase64Url(wrongRpAuthData),
+          algorithm: "ES256",
+        }),
+      },
+    );
+    expect(wrongRpRes.status).toBe(400);
+
+    // 4b. Missing AT flag (0x05 instead of 0x45) -> 400
+    const noAtOpts = (await (
+      await app.request("https://api.eventos.now/api/v1/auth/passkey/register/options", {
+        method: "POST",
+        headers: { Origin: TEST_ORIGIN, Cookie: freshCookie },
+      })
+    ).json()) as { challenge: string };
+    const noAtAuthData = await buildRegistrationAuthData({
+      rpId: "eventos.now",
+      credentialId: ecCredId,
+      algorithm: "ES256",
+      publicKey: ecPair.publicKey,
+      flags: 0x05,
+    });
+    const noAtRes = await app.request(
+      "https://api.eventos.now/api/v1/auth/passkey/register/verify",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: TEST_ORIGIN, Cookie: freshCookie },
+        body: JSON.stringify({
+          credentialId: ecCredId,
+          clientDataJSON: encodeBase64Url(
+            utf8Encode(
+              JSON.stringify({
+                type: "webauthn.create",
+                challenge: noAtOpts.challenge,
+                origin: TEST_ORIGIN,
+                crossOrigin: false,
+              }),
+            ),
+          ),
+          authenticatorData: encodeBase64Url(noAtAuthData),
+          algorithm: "ES256",
+        }),
+      },
+    );
+    expect(noAtRes.status).toBe(400);
+
+    // 4c. Valid CBOR attestationObject without separate SPKI derives SPKI from COSE key -> 201 + audit log
+    const okOpts = (await (
+      await app.request("https://api.eventos.now/api/v1/auth/passkey/register/options", {
+        method: "POST",
+        headers: { Origin: TEST_ORIGIN, Cookie: freshCookie },
+      })
+    ).json()) as { challenge: string };
+    const validAuthData = await buildRegistrationAuthData({
+      rpId: "eventos.now",
+      credentialId: ecCredId,
+      algorithm: "ES256",
+      publicKey: ecPair.publicKey,
+      signCount: 3,
+    });
+    const attestObj = buildAttestationObjectNone(validAuthData);
+    const okRegRes = await app.request(
+      "https://api.eventos.now/api/v1/auth/passkey/register/verify",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: TEST_ORIGIN, Cookie: freshCookie },
+        body: JSON.stringify({
+          credentialId: ecCredId,
+          clientDataJSON: encodeBase64Url(
+            utf8Encode(
+              JSON.stringify({
+                type: "webauthn.create",
+                challenge: okOpts.challenge,
+                origin: TEST_ORIGIN,
+                crossOrigin: false,
+              }),
+            ),
+          ),
+          attestationObject: encodeBase64Url(attestObj),
+          algorithm: "ES256",
+          name: "iPhone FaceID",
+        }),
+      },
+    );
+    expect(okRegRes.status).toBe(201);
+    const storedPk = store.getPasskeyByCredentialId(ecCredId);
+    expect(storedPk).not.toBeNull();
+    expect(storedPk!.counter).toBe(3);
+    expect(
+      store.listAuditLogs().some((l) => l.action === "passkey.registered" && l.entityId === storedPk!.id),
+    ).toBe(true);
+
+    // 5. AUD1-07: Fail-closed 503 OTP_DELIVERY_UNAVAILABLE in production when no OtpDeliveryAdapter is configured
+    const prodNoDeliveryService = createAuthService({
+      authSecretOverride: TEST_AUTH_SECRET,
+      environmentOverride: "production",
+      turnstileVerifier: {
+        async verify() {
+          return { ok: true, hostname: "eventos.now", action: "auth_otp" };
+        },
+      },
+    });
+    const prodNoDeliveryApp = new Hono<AuthAppEnv>();
+    prodNoDeliveryApp.route("/api/v1/auth", createAuthRoutes(prodNoDeliveryService));
+
+    const otpFailClosed = await prodNoDeliveryApp.request(
+      "https://api.eventos.now/api/v1/auth/otp/request",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: TEST_ORIGIN,
+          "X-Turnstile-Token": "valid-turnstile-token-no-delivery-01",
+        },
+        body: JSON.stringify({ email: "prod-nodelivery@eventos.mx" }),
+      },
+    );
+    expect(otpFailClosed.status).toBe(503);
+    expect(apiErrorEnvelopeSchema.parse(await otpFailClosed.json()).error.code).toBe(
+      "OTP_DELIVERY_UNAVAILABLE",
     );
   });
 });

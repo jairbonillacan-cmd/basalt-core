@@ -25,9 +25,10 @@ resource "cloudflare_hyperdrive_config" "hyperdrive_write" {
     disabled = true
   }
 
-  mtls = var.hyperdrive_mtls_ca_cert_id != null ? {
+  mtls = {
     ca_certificate_id = var.hyperdrive_mtls_ca_cert_id
-  } : null
+    sslmode           = "verify-full"
+  }
 
   origin_connection_limit = 60
 }
@@ -53,9 +54,10 @@ resource "cloudflare_hyperdrive_config" "hyperdrive_read" {
     stale_while_revalidate = 15
   }
 
-  mtls = var.hyperdrive_mtls_ca_cert_id != null ? {
+  mtls = {
     ca_certificate_id = var.hyperdrive_mtls_ca_cert_id
-  } : null
+    sslmode           = "verify-full"
+  }
 
   origin_connection_limit = 80
 }

@@ -307,6 +307,7 @@ function auditTerraformAndWrangler() {
     "hyperdrive_write_db_password",
     "hyperdrive_read_db_user",
     "hyperdrive_read_db_password",
+    "hyperdrive_mtls_ca_cert_id",
   ]) {
     const blk = extractHclBlock(vars, new RegExp(`variable\\s+"${sensitiveVarName}"\\s*\\{`));
     check(blk !== null, `variables.tf: falta variable '${sensitiveVarName}'.`);
@@ -315,6 +316,11 @@ function auditTerraformAndWrangler() {
       check(!/\bdefault\s*=/.test(blk), `variables.tf: '${sensitiveVarName}' NO debe tener valor default.`);
     }
   }
+  const mtlsCaVar = extractHclBlock(vars, /variable\s+"hyperdrive_mtls_ca_cert_id"\s*\{/);
+  check(
+    mtlsCaVar !== null && /validation\s*\{/.test(mtlsCaVar),
+    "variables.tf: 'hyperdrive_mtls_ca_cert_id' debe tener bloque validation no vacío para CA pinning obligatorio.",
+  );
   const retentionVar = extractHclBlock(vars, /variable\s+"db_backup_retention_period"\s*\{/);
   const retentionMatch = retentionVar ? /default\s*=\s*(\d+)/.exec(retentionVar) : null;
   const retentionDays = retentionMatch ? Number(retentionMatch[1]) : 0;
@@ -388,6 +394,14 @@ function auditTerraformAndWrangler() {
     check(/storage_encrypted\s*=\s*true/.test(primaryDb), "rds.tf primary: storage_encrypted debe ser true.");
     check(/kms_key_id\s*=\s*aws_kms_key\.rds\.arn/.test(primaryDb), "rds.tf primary: kms_key_id debe apuntar a aws_kms_key.rds.arn.");
     check(/storage_type\s*=\s*"gp3"/.test(primaryDb), "rds.tf primary: storage_type debe ser 'gp3'.");
+    check(
+      /iops\s*=\s*var\.db_allocated_storage_gb\s*>=\s*400\s*\?\s*12000\s*:\s*null/.test(primaryDb),
+      "rds.tf primary: iops gp3 debe condicionarse al umbral AWS RDS >= 400 GiB (var.db_allocated_storage_gb >= 400 ? 12000 : null).",
+    );
+    check(
+      /storage_throughput\s*=\s*var\.db_allocated_storage_gb\s*>=\s*400\s*\?\s*500\s*:\s*null/.test(primaryDb),
+      "rds.tf primary: storage_throughput gp3 debe condicionarse al umbral AWS RDS >= 400 GiB (var.db_allocated_storage_gb >= 400 ? 500 : null).",
+    );
     check(/ca_cert_identifier\s*=\s*"rds-ca-rsa2048-g1"/.test(primaryDb), "rds.tf primary: ca_cert_identifier debe ser 'rds-ca-rsa2048-g1'.");
     check(/manage_master_user_password\s*=\s*true/.test(primaryDb), "rds.tf primary: manage_master_user_password debe ser true.");
     check(!/\bpassword\s*=/.test(primaryDb), "rds.tf primary: PROHIBIDO declarar password directo en aws_db_instance.");
@@ -423,6 +437,11 @@ function auditTerraformAndWrangler() {
     check(/caching\s*=\s*\{[\s\S]*?disabled\s*=\s*true/.test(hdWrite), "hyperdrive_write: caching.disabled debe ser true.");
     check(/origin_connection_limit\s*=\s*\d+/.test(hdWrite), "hyperdrive_write: debe declarar origin_connection_limit.");
     check(/password\s*=\s*var\.hyperdrive_write_db_password/.test(hdWrite), "hyperdrive_write: password debe venir de var.hyperdrive_write_db_password.");
+    check(
+      /mtls\s*=\s*\{[\s\S]*?ca_certificate_id\s*=\s*var\.hyperdrive_mtls_ca_cert_id[\s\S]*?sslmode\s*=\s*"verify-full"[\s\S]*?\}/.test(hdWrite) &&
+        !/mtls\s*=\s*var\.hyperdrive_mtls_ca_cert_id\s*!=\s*null/.test(hdWrite),
+      "hyperdrive_write: mtls debe ser obligatorio con ca_certificate_id = var.hyperdrive_mtls_ca_cert_id y sslmode = 'verify-full'.",
+    );
   }
   check(hdRead !== null, "cloudflare_hyperdrive.tf: falta cloudflare_hyperdrive_config.hyperdrive_read.");
   if (hdRead) {
@@ -433,6 +452,11 @@ function auditTerraformAndWrangler() {
     );
     check(/origin_connection_limit\s*=\s*\d+/.test(hdRead), "hyperdrive_read: debe declarar origin_connection_limit.");
     check(/password\s*=\s*var\.hyperdrive_read_db_password/.test(hdRead), "hyperdrive_read: password debe venir de var.hyperdrive_read_db_password.");
+    check(
+      /mtls\s*=\s*\{[\s\S]*?ca_certificate_id\s*=\s*var\.hyperdrive_mtls_ca_cert_id[\s\S]*?sslmode\s*=\s*"verify-full"[\s\S]*?\}/.test(hdRead) &&
+        !/mtls\s*=\s*var\.hyperdrive_mtls_ca_cert_id\s*!=\s*null/.test(hdRead),
+      "hyperdrive_read: mtls debe ser obligatorio con ca_certificate_id = var.hyperdrive_mtls_ca_cert_id y sslmode = 'verify-full'.",
+    );
   }
 
   // 6. monitoring.tf — validación por bloque de alarma (CPU > 80%, FreeStorageSpace < 15%, ReplicaLag > 5s, Connections, WAL, PITR)
@@ -559,9 +583,16 @@ async function runPitrDrillAndSqlBenchmark() {
     const pgVersion = String(verRes.rows[0]?.version ?? "");
     check(/^PostgreSQL 1[78]\./.test(pgVersion), `Motor PostgreSQL esperado 17/18, obtenido: ${pgVersion}`);
 
-    // Aplicar migraciones oficiales Drizzle (29 tablas + RLS 29/29 + app_runtime_role)
-    for (const migFile of ["0000_initial_schema.sql", "0001_rls_and_roles.sql"]) {
-      const sqlText = fs.readFileSync(path.join(ROOT_DIR, "packages/db/migrations", migFile), "utf8");
+    // Aplicar todas las migraciones oficiales registradas en Drizzle _journal.json (29 tablas + RLS 29/29 + hardening)
+    const journalPath = path.join(ROOT_DIR, "packages/db/migrations/meta/_journal.json");
+    const journal = JSON.parse(fs.readFileSync(journalPath, "utf8"));
+    const migrationTags = journal.entries.map((entry) => entry.tag);
+    check(
+      migrationTags.includes("0002_rls_hardening"),
+      "packages/db/migrations/meta/_journal.json debe incluir '0002_rls_hardening'.",
+    );
+    for (const tag of migrationTags) {
+      const sqlText = fs.readFileSync(path.join(ROOT_DIR, "packages/db/migrations", `${tag}.sql`), "utf8");
       for (const stmt of splitMigrationSql(sqlText)) {
         await primary.exec(stmt);
       }

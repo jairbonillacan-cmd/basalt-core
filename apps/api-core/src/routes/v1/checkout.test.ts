@@ -22,6 +22,7 @@ import {
 } from "@eventos/ticketing-domain";
 import { Hono } from "hono";
 import { describe, expect, it, vi } from "vitest";
+import { TEST_UNBOUND_FETCHER } from "../../test-env-helpers";
 import {
   MercadoPagoAdapterError,
   centsToDecimalString,
@@ -57,6 +58,8 @@ const BASE_ENV: Env = {
   BETTER_AUTH_URL: "http://127.0.0.1:8787",
   TURNSTILE_ALLOWED_HOSTNAMES: "eventos.now,studio.eventos.now",
   EMAIL_FROM_TRANSACTIONAL: "tickets@eventos.now",
+  WORKFLOWS_SVC: TEST_UNBOUND_FETCHER,
+  REALTIME: TEST_UNBOUND_FETCHER,
 };
 
 function buildOrg(overrides?: Partial<OnboardingOrganizationRecord>): OnboardingOrganizationRecord {
@@ -190,11 +193,18 @@ describe("apps/api-core/src/routes/v1/checkout - @rf05-checkout Multi-Gateway No
           store,
           onboardingStore,
           stripeSecretKeyOverride: TEST_STRIPE_KEY,
+          extendHold: async (_holdId, newTtlSeconds) => ({
+            extended: true,
+            expiresAtMs: nowMs + newTtlSeconds * 1_000,
+          }),
           now: () => nowMs,
           stripeFetchImpl: async (input, init) => {
             const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
             const rawHeaders = new Headers(init?.headers);
             const form = new URLSearchParams(typeof init?.body === "string" ? init.body : "");
+            if (url.endsWith("/v1/customers")) {
+              return Response.json({ id: "cus_AutoCreatedGuestMX01" }, { status: 200 });
+            }
             stripeRequests.push({
               url,
               headers: {
@@ -410,7 +420,6 @@ describe("apps/api-core/src/routes/v1/checkout - @rf05-checkout Multi-Gateway No
             buyerEmail: "vip.buyer@example.com",
             buyerName: "Comprador VIP",
             speiExpirationSeconds: 1_800,
-            stripeCustomerId: "cus_TestBuyerMX01",
           }),
         }),
         BASE_ENV,
@@ -435,7 +444,7 @@ describe("apps/api-core/src/routes/v1/checkout - @rf05-checkout Multi-Gateway No
       expect(
         stripeSpeiReq.form.get("payment_method_options[customer_balance][bank_transfer][type]"),
       ).toBe("mx_bank_transfer");
-      expect(stripeSpeiReq.form.get("customer")).toBe("cus_TestBuyerMX01");
+      expect(stripeSpeiReq.form.get("customer")).toBe("cus_AutoCreatedGuestMX01");
       expect(stripeSpeiReq.form.get("confirm")).toBe("true");
       expect(stripeSpeiReq.form.get("amount")).toBe(expectedSpei.buyerTotalCents.toString());
       expect(stripeSpeiReq.form.get("application_fee_amount")).toBe(
@@ -1257,12 +1266,17 @@ describe("apps/api-core/src/routes/v1/checkout - @rf05-checkout Multi-Gateway No
         "HOLD_ACCESS_DENIED",
       );
 
-      // 5. Anti-IDOR en GET /api/v1/orders/:orderId (sin headers -> 403, token/sesión ajena -> 403, inexistente -> 404, dueño -> 200)
+      // 5. AUD1-08 Anti-enumeración en GET /api/v1/orders/:orderId:
+      //    sin headers, token inválido, X-Session-Id sin X-Order-Token e inexistente -> TODOS responden uniforme 404 ORDER_NOT_FOUND;
+      //    solo X-Order-Token (256-bit) válido autoriza 200.
       const noAuthOrder = await app.fetch(
         new Request(`https://api.eventos.now/api/v1/orders/${createdOrder.orderId}`),
         BASE_ENV,
       );
-      expect(noAuthOrder.status).toBe(403);
+      expect(noAuthOrder.status).toBe(404);
+      expect(apiErrorEnvelopeSchema.parse(await noAuthOrder.json()).error.code).toBe(
+        "ORDER_NOT_FOUND",
+      );
 
       const wrongTokenOrder = await app.fetch(
         new Request(`https://api.eventos.now/api/v1/orders/${createdOrder.orderId}`, {
@@ -1270,34 +1284,286 @@ describe("apps/api-core/src/routes/v1/checkout - @rf05-checkout Multi-Gateway No
         }),
         BASE_ENV,
       );
-      expect(wrongTokenOrder.status).toBe(403);
+      expect(wrongTokenOrder.status).toBe(404);
+      expect(apiErrorEnvelopeSchema.parse(await wrongTokenOrder.json()).error.code).toBe(
+        "ORDER_NOT_FOUND",
+      );
 
-      const wrongSessionOrder = await app.fetch(
+      const sessionOnlyOrder = await app.fetch(
         new Request(`https://api.eventos.now/api/v1/orders/${createdOrder.orderId}`, {
-          headers: { "X-Session-Id": "sess_other_attacker" },
+          headers: { "X-Session-Id": "sess_race_owner_01" },
         }),
         BASE_ENV,
       );
-      expect(wrongSessionOrder.status).toBe(403);
+      expect(sessionOnlyOrder.status).toBe(404);
+      expect(apiErrorEnvelopeSchema.parse(await sessionOnlyOrder.json()).error.code).toBe(
+        "ORDER_NOT_FOUND",
+      );
 
       const unknownOrder = await app.fetch(
         new Request(`https://api.eventos.now/api/v1/orders/${generateUuidV7(nowMs)}`, {
-          headers: { "X-Session-Id": "sess_race_owner_01" },
+          headers: { "X-Order-Token": createdOrder.orderAccessToken },
         }),
         BASE_ENV,
       );
       expect(unknownOrder.status).toBe(404);
+      expect(apiErrorEnvelopeSchema.parse(await unknownOrder.json()).error.code).toBe(
+        "ORDER_NOT_FOUND",
+      );
 
-      const validBySession = await app.fetch(
+      const validByToken = await app.fetch(
         new Request(`https://api.eventos.now/api/v1/orders/${createdOrder.orderId}`, {
-          headers: { "X-Session-Id": "sess_race_owner_01" },
+          headers: { "X-Order-Token": createdOrder.orderAccessToken },
         }),
         BASE_ENV,
       );
-      expect(validBySession.status).toBe(200);
-      const validDetail = (await validBySession.json()) as OrderDetailDto;
+      expect(validByToken.status).toBe(200);
+      const validDetail = (await validByToken.json()) as OrderDetailDto;
       expect(validDetail.orderId).toBe(createdOrder.orderId);
       expect(validDetail.ticketsReady).toBe(false);
+    } finally {
+      infoSpy.mockRestore();
+    }
+  });
+
+  it("AUD1-03, AUD1-04, AUD1-05 & AUD2-04: rejects stripeCustomerId (400), blocks disconnected onboarding account without stale fallback (403), locks hold to converting during gateway await, caps SPEI TTL, and keeps free-order retries bound to same orderId", async () => {
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      const nowMs = Date.parse("2026-12-10T18:00:00.000Z");
+      const store = createCheckoutStore();
+      const onboardingStore = createOnboardingStore();
+      const org = buildOrg({ trustTier: "tier_3" });
+      onboardingStore.createOrganization(org);
+      const stripeAcct = buildStripeAccount(org.id);
+      // Sembrar cuenta en AMBOS stores y luego desconectarla en onboardingStore
+      onboardingStore.upsertPaymentAccount(stripeAcct);
+      store.upsertPaymentAccount(stripeAcct);
+
+      let observedHoldStatusDuringGateway: string | undefined;
+      let failFirstFreeOrder = true;
+      const seenFreeOrderIds: string[] = [];
+
+      const app = createApp(
+        {
+          store,
+          onboardingStore,
+          stripeSecretKeyOverride: TEST_STRIPE_KEY,
+          now: () => nowMs,
+          onOrderPaid: async (ev) => {
+            if (ev.gateway === "free") {
+              seenFreeOrderIds.push(ev.orderId);
+              if (failFirstFreeOrder) {
+                failFirstFreeOrder = false;
+                throw new Error("Simulated transient WORKFLOWS_SVC outage after free materialization");
+              }
+            }
+          },
+          stripeFetchImpl: async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+            if (url.endsWith("/v1/customers")) {
+              return Response.json({ id: "cus_AutoCreated02" }, { status: 200 });
+            }
+            const form = new URLSearchParams(typeof init?.body === "string" ? init.body : "");
+            const holdRef = form.get("metadata[order_code]");
+            if (holdRef === "EV-CONV01") {
+              observedHoldStatusDuringGateway = store.getHold(convertingHoldId)?.status;
+            }
+            return Response.json(
+              {
+                id: "pi_spei_cap_01",
+                client_secret: "pi_spei_cap_01_secret",
+                status: "requires_action",
+                amount: Number(form.get("amount")),
+                currency: "mxn",
+                next_action: {
+                  display_bank_transfer_instructions: {
+                    amount_remaining: Number(form.get("amount")),
+                    currency: "mxn",
+                    reference: "EV-SPEI-CAP",
+                    financial_addresses: [{ type: "spei", spei: { clabe: TEST_CLABE, bank_name: "STP" } }],
+                  },
+                },
+              },
+              { status: 200 },
+            );
+          },
+        },
+        () => nowMs,
+      );
+
+      // 1. AUD1-04: buyer-supplied stripeCustomerId is rejected with 400 VALIDATION_ERROR
+      const convertingHoldId = generateUuidV7(nowMs);
+      await store.registerHold({
+        holdId: convertingHoldId,
+        holdToken: "hold-token-conv-01",
+        sessionId: "sess_conv_01",
+        orderCode: "EV-CONV01",
+        eventId: generateUuidV7(nowMs),
+        eventSlug: "solaris-sessions",
+        eventTitle: "Solaris Sessions",
+        organizationId: org.id,
+        expiresAtMs: nowMs + 600_000,
+        items: [
+          {
+            releaseId: generateUuidV7(nowMs),
+            ticketTypeId: generateUuidV7(nowMs),
+            name: "General",
+            kind: "general",
+            qty: 1,
+            unitPriceCents: cents(95_000),
+          },
+        ],
+      });
+
+      const forgedCusRes = await app.fetch(
+        new Request("https://api.eventos.now/api/v1/checkout/sessions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": "idem-forged-cus-0001",
+            "X-Hold-Token": "hold-token-conv-01",
+            "X-Session-Id": "sess_conv_01",
+          },
+          body: JSON.stringify({
+            holdId: convertingHoldId,
+            paymentMethod: "spei",
+            buyerEmail: "attacker@example.com",
+            buyerName: "Attacker",
+            stripeCustomerId: "cus_VictimCustomer99",
+          }),
+        }),
+        BASE_ENV,
+      );
+      expect(forgedCusRes.status).toBe(400);
+      expect(apiErrorEnvelopeSchema.parse(await forgedCusRes.json()).error.code).toBe(
+        "VALIDATION_ERROR",
+      );
+
+      // 2. AUD2-04: hold transitions synchronously to "converting" during Stripe await, and SPEI TTL caps to hold TTL (600s) when extendHold is unavailable
+      const speiCappedRes = await app.fetch(
+        new Request("https://api.eventos.now/api/v1/checkout/sessions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": "idem-spei-capped-0001",
+            "X-Hold-Token": "hold-token-conv-01",
+            "X-Session-Id": "sess_conv_01",
+          },
+          body: JSON.stringify({
+            holdId: convertingHoldId,
+            paymentMethod: "spei",
+            buyerEmail: "buyer@example.com",
+            buyerName: "Buyer Cap",
+            speiExpirationSeconds: 3_600,
+          }),
+        }),
+        BASE_ENV,
+      );
+      expect(speiCappedRes.status).toBe(201);
+      expect(observedHoldStatusDuringGateway).toBe("converting");
+      const speiCappedDto = (await speiCappedRes.json()) as CheckoutSessionResponseDto;
+      expect(speiCappedDto.expiresAt).toBe(new Date(nowMs + 600_000).toISOString());
+
+      // 3. AUD1-03: Deleting payment account in onboardingStore blocks checkout (403 TIER_PAYMENTS_LOCKED)
+      //    even if a stale copy remained in checkoutStore!
+      onboardingStore.deletePaymentAccount(org.id, "stripe_connect");
+      const holdAfterDisconnect = generateUuidV7(nowMs + 1);
+      await store.registerHold({
+        holdId: holdAfterDisconnect,
+        holdToken: "hold-token-disc-01",
+        sessionId: "sess_disc_01",
+        orderCode: "EV-DISC01",
+        eventId: generateUuidV7(nowMs),
+        eventSlug: "solaris-sessions",
+        eventTitle: "Solaris Sessions",
+        organizationId: org.id,
+        expiresAtMs: nowMs + 600_000,
+        items: [
+          {
+            releaseId: generateUuidV7(nowMs),
+            ticketTypeId: generateUuidV7(nowMs),
+            name: "General",
+            kind: "general",
+            qty: 1,
+            unitPriceCents: cents(95_000),
+          },
+        ],
+      });
+      const disconnectedRes = await app.fetch(
+        new Request("https://api.eventos.now/api/v1/checkout/sessions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": "idem-disconnected-0001",
+            "X-Hold-Token": "hold-token-disc-01",
+            "X-Session-Id": "sess_disc_01",
+          },
+          body: JSON.stringify({
+            holdId: holdAfterDisconnect,
+            paymentMethod: "card",
+            buyerEmail: "buyer@example.com",
+            buyerName: "Buyer Disconnected",
+          }),
+        }),
+        BASE_ENV,
+      );
+      expect(disconnectedRes.status).toBe(403);
+      expect(apiErrorEnvelopeSchema.parse(await disconnectedRes.json()).error.code).toBe(
+        "TIER_PAYMENTS_LOCKED",
+      );
+      // Rollback from "converting" -> "active" when blocked before gateway creation
+      expect(store.getHold(holdAfterDisconnect)?.status).toBe("active");
+
+      // 4. AUD1-05: Free checkout transient onOrderPaid error does NOT reactivate hold; retry with same Idempotency-Key reuses same orderId
+      const freeHoldId = generateUuidV7(nowMs + 2);
+      await store.registerHold({
+        holdId: freeHoldId,
+        holdToken: "hold-token-free-retry-01",
+        sessionId: "sess_free_retry_01",
+        orderCode: "EV-FREE99",
+        eventId: generateUuidV7(nowMs),
+        eventSlug: "solaris-sessions",
+        eventTitle: "Solaris Sessions",
+        organizationId: org.id,
+        expiresAtMs: nowMs + 600_000,
+        items: [
+          {
+            releaseId: generateUuidV7(nowMs),
+            ticketTypeId: generateUuidV7(nowMs),
+            name: "Cortesía",
+            kind: "cortesia",
+            qty: 1,
+            unitPriceCents: ZERO_CENTS,
+          },
+        ],
+      });
+      const freeReqInit = (): Request =>
+        new Request("https://api.eventos.now/api/v1/checkout/sessions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": "idem-free-retry-0001",
+            "X-Hold-Token": "hold-token-free-retry-01",
+            "X-Session-Id": "sess_free_retry_01",
+          },
+          body: JSON.stringify({
+            holdId: freeHoldId,
+            paymentMethod: "free",
+            buyerEmail: "free.retry@example.com",
+            buyerName: "Free Retry",
+          }),
+        });
+      const firstFreeFail = await app.fetch(freeReqInit(), BASE_ENV);
+      expect(firstFreeFail.status).toBe(500);
+      // Hold stays "converted" (NEVER reverted to "active" after materialization started)
+      expect(store.getHold(freeHoldId)?.status).toBe("converted");
+
+      const secondFreeOk = await app.fetch(freeReqInit(), BASE_ENV);
+      expect(secondFreeOk.status).toBe(201);
+      const secondFreeDto = (await secondFreeOk.json()) as CheckoutSessionResponseDto;
+      expect(seenFreeOrderIds).toHaveLength(2);
+      expect(seenFreeOrderIds[0]).toBe(seenFreeOrderIds[1]);
+      expect(secondFreeDto.orderId).toBe(seenFreeOrderIds[0]);
     } finally {
       infoSpy.mockRestore();
     }

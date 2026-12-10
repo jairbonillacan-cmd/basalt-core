@@ -1,5 +1,6 @@
 import { apiErrorEnvelopeSchema } from "@eventos/ticketing-domain";
 import { describe, expect, it } from "vitest";
+import { TEST_UNBOUND_FETCHER } from "../../test-env-helpers";
 import {
   loadDefaultCatalogSearchEvents,
   type FetchLike,
@@ -12,6 +13,8 @@ const BASE_ENV: Env = {
   BETTER_AUTH_URL: "http://127.0.0.1:8787",
   TURNSTILE_ALLOWED_HOSTNAMES: "eventos.now,studio.eventos.now",
   EMAIL_FROM_TRANSACTIONAL: "tickets@eventos.now",
+  WORKFLOWS_SVC: TEST_UNBOUND_FETCHER,
+  REALTIME: TEST_UNBOUND_FETCHER,
 };
 
 describe("apps/api-core/src/routes/v1/search - GET /api/v1/search (F1-002)", () => {

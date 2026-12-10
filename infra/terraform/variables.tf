@@ -265,10 +265,14 @@ variable "hyperdrive_read_db_password" {
 }
 
 variable "hyperdrive_mtls_ca_cert_id" {
-  description = "ID opcional del certificado CA RDS (rds-ca-rsa2048-g1) cargado en Cloudflare mTLS para validación TLS estricta."
+  description = "ID obligatorio del certificado CA RDS (rds-ca-rsa2048-g1) cargado en Cloudflare mTLS para validación TLS estricta (sslmode = verify-full). Sin valor por defecto."
   type        = string
-  default     = null
   sensitive   = true
+
+  validation {
+    condition     = length(trimspace(var.hyperdrive_mtls_ca_cert_id)) >= 8
+    error_message = "hyperdrive_mtls_ca_cert_id es obligatorio y no puede estar vacío (requerido para CA pinning + sslmode = verify-full)."
+  }
 }
 
 variable "alarm_sns_topic_arn" {

@@ -12,6 +12,9 @@ import { DurableObject } from "cloudflare:workers";
 import { encodeBase64Url, generateUuidV7, isValidUuid } from "@eventos/ticketing-domain";
 import {
   EXPORT_CONTAINER_ROW_THRESHOLD,
+  ExportLimitExceededError,
+  MAX_EXPORT_BYTES,
+  MAX_EXPORT_ROWS,
   chunksToReadableStream,
   generateOrdersExportCsv,
   type ExportOrderCsvRow,
@@ -21,8 +24,10 @@ export const MAX_EXPORT_URL_TTL_MS = 15 * 60 * 1_000; // 15 minutos máximo (ADR
 const MIN_EXPORT_URL_TTL_MS = 30 * 1_000;
 const MIN_EXPORT_SIGNING_SECRET_BYTES = 32;
 const MAX_STORED_JOBS = 128;
-const MAX_TOTAL_EXPORT_CACHE_BYTES = 32 * 1024 * 1024; // 32 MiB byte-budget anti-OOM en DO
+const MAX_TOTAL_EXPORT_CACHE_BYTES = MAX_EXPORT_BYTES; // 32 MiB byte-budget anti-OOM en DO
+const MAX_EXPORT_REQUEST_BODY_BYTES = 32 * 1024 * 1024; // 32 MiB límite duro JSON HTTP
 const TEXT_ENCODER = new TextEncoder();
+const TEXT_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 type ExportJobKind = "orders_csv" | "attendees_csv" | "fiscal_summary";
 type ExportExecutionEngine = "export_container_do" | "worker_stream";
@@ -79,8 +84,9 @@ export class ExportContainerError extends Error {
     | "EXPORT_JOB_NOT_FOUND"
     | "EXPORT_URL_EXPIRED"
     | "EXPORT_SIGNATURE_INVALID"
+    | "EXPORT_PAYLOAD_TOO_LARGE"
     | "EXPORT_SECRET_MISSING";
-  readonly status: 400 | 403 | 404 | 410 | 500;
+  readonly status: 400 | 403 | 404 | 410 | 413 | 500;
 
   constructor(
     code: ExportContainerError["code"],
@@ -98,6 +104,9 @@ export interface ExportContainerEngineOptions {
   readonly env?: ExportContainerEnv | Env | undefined;
   readonly signingSecretOverride?: string | undefined;
   readonly now?: (() => number) | undefined;
+  readonly maxExportRows?: number | undefined;
+  readonly maxTotalCacheBytes?: number | undefined;
+  readonly maxRequestBodyBytes?: number | undefined;
 }
 
 function utf8Copy(input: string): Uint8Array<ArrayBuffer> {
@@ -179,6 +188,61 @@ function emitExportLog(
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+async function readBoundedJsonBody(request: Request, maxBytes: number): Promise<unknown> {
+  const rawContentLength = request.headers.get("Content-Length");
+  if (rawContentLength !== null) {
+    const parsedLength = Number.parseInt(rawContentLength.trim(), 10);
+    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
+      throw new ExportContainerError(
+        "EXPORT_PAYLOAD_TOO_LARGE",
+        `El cuerpo JSON excede el límite máximo permitido (${maxBytes} bytes).`,
+        413,
+      );
+    }
+  }
+
+  if (!request.body) {
+    throw new ExportContainerError("VALIDATION_ERROR", "Cuerpo JSON malformado.", 400);
+  }
+
+  const reader = request.body.getReader();
+  const parts: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel("payload_too_large");
+        throw new ExportContainerError(
+          "EXPORT_PAYLOAD_TOO_LARGE",
+          `El cuerpo JSON excede el límite máximo permitido (${maxBytes} bytes).`,
+          413,
+        );
+      }
+      parts.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const merged = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const part of parts) {
+    merged.set(part, offset);
+    offset += part.byteLength;
+  }
+
+  try {
+    return JSON.parse(TEXT_DECODER.decode(merged)) as unknown;
+  } catch {
+    throw new ExportContainerError("VALIDATION_ERROR", "Cuerpo JSON malformado.", 400);
+  }
 }
 
 function parseRowFromHttpPayload(raw: unknown): ExportOrderCsvRow | null {
@@ -264,6 +328,9 @@ export class ExportContainerEngine {
   private readonly env: ExportContainerEnv | Env | undefined;
   private readonly signingSecretOverride: string | undefined;
   private readonly nowFn: () => number;
+  private readonly maxExportRows: number;
+  private readonly maxTotalCacheBytes: number;
+  private readonly maxRequestBodyBytes: number;
   private readonly jobs = new Map<string, StoredExportJobRecord>();
   private totalCachedBytes = 0;
   private ephemeralDevSecret: string | null = null;
@@ -272,6 +339,24 @@ export class ExportContainerEngine {
     this.env = options.env;
     this.signingSecretOverride = options.signingSecretOverride;
     this.nowFn = options.now ?? (() => Date.now());
+    this.maxExportRows =
+      typeof options.maxExportRows === "number" &&
+      Number.isSafeInteger(options.maxExportRows) &&
+      options.maxExportRows >= 1
+        ? options.maxExportRows
+        : MAX_EXPORT_ROWS;
+    this.maxTotalCacheBytes =
+      typeof options.maxTotalCacheBytes === "number" &&
+      Number.isSafeInteger(options.maxTotalCacheBytes) &&
+      options.maxTotalCacheBytes >= 1
+        ? options.maxTotalCacheBytes
+        : MAX_TOTAL_EXPORT_CACHE_BYTES;
+    this.maxRequestBodyBytes =
+      typeof options.maxRequestBodyBytes === "number" &&
+      Number.isSafeInteger(options.maxRequestBodyBytes) &&
+      options.maxRequestBodyBytes >= 1
+        ? options.maxRequestBodyBytes
+        : MAX_EXPORT_REQUEST_BODY_BYTES;
   }
 
   private evictExpiredAndOverBudget(nowMs: number, incomingBytes: number): void {
@@ -283,7 +368,7 @@ export class ExportContainerEngine {
     }
     while (
       this.jobs.size >= MAX_STORED_JOBS ||
-      (this.jobs.size > 0 && this.totalCachedBytes + incomingBytes > MAX_TOTAL_EXPORT_CACHE_BYTES)
+      (this.jobs.size > 0 && this.totalCachedBytes + incomingBytes > this.maxTotalCacheBytes)
     ) {
       const oldestKey = this.jobs.keys().next().value;
       if (oldestKey === undefined) break;
@@ -370,7 +455,28 @@ export class ExportContainerEngine {
 
     const createdAtMs = this.nowFn();
     const jobId = generateUuidV7(createdAtMs);
-    const materialized = await generateOrdersExportCsv(input.rows);
+    let materialized: Awaited<ReturnType<typeof generateOrdersExportCsv>>;
+    try {
+      materialized = await generateOrdersExportCsv(input.rows, {
+        maxRows: this.maxExportRows,
+        maxBytes: this.maxTotalCacheBytes,
+      });
+    } catch (err) {
+      if (err instanceof ExportLimitExceededError) {
+        throw new ExportContainerError("EXPORT_PAYLOAD_TOO_LARGE", err.message, 413);
+      }
+      throw err;
+    }
+
+    // AUD2-10: Verificar límite de bytes ANTES de expulsar cualquier trabajo en caché de otros tenants
+    if (materialized.byteLength > this.maxTotalCacheBytes) {
+      throw new ExportContainerError(
+        "EXPORT_PAYLOAD_TOO_LARGE",
+        `La exportación (${materialized.byteLength} bytes) excede el presupuesto máximo de caché (${this.maxTotalCacheBytes} bytes).`,
+        413,
+      );
+    }
+
     const completedAtMs = this.nowFn();
 
     const ttlMs = clampTtlMs(input.ttlMs);
@@ -543,12 +649,7 @@ export class ExportContainerEngine {
 
       if (request.method === "POST" && url.pathname === "/internal/exports") {
         const actorUserIdHeader = request.headers.get("X-Actor-User-Id")?.trim() ?? "";
-        let rawBody: unknown;
-        try {
-          rawBody = await request.json();
-        } catch {
-          throw new ExportContainerError("VALIDATION_ERROR", "Cuerpo JSON malformado.", 400);
-        }
+        const rawBody = await readBoundedJsonBody(request, this.maxRequestBodyBytes);
         if (!isPlainRecord(rawBody)) {
           throw new ExportContainerError("VALIDATION_ERROR", "Se esperaba un objeto JSON.", 400);
         }
@@ -556,6 +657,13 @@ export class ExportContainerEngine {
         const rawRows = rawBody["rows"];
         if (!Array.isArray(rawRows)) {
           throw new ExportContainerError("VALIDATION_ERROR", "El campo rows debe ser un arreglo.", 400);
+        }
+        if (rawRows.length > this.maxExportRows) {
+          throw new ExportContainerError(
+            "EXPORT_PAYLOAD_TOO_LARGE",
+            `El lote de exportación (${rawRows.length} filas) excede el máximo permitido (${this.maxExportRows}).`,
+            413,
+          );
         }
 
         const parsedRows: ExportOrderCsvRow[] = [];

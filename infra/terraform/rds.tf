@@ -253,8 +253,9 @@ resource "aws_db_instance" "eventos_pg_primary" {
   storage_type          = "gp3"
   allocated_storage     = var.db_allocated_storage_gb
   max_allocated_storage = var.db_max_allocated_storage_gb
-  iops                  = 6000
-  storage_throughput    = 250
+  # AWS RDS PostgreSQL gp3 solo permite iops y storage_throughput explícitos cuando allocated_storage >= 400 GiB
+  iops                  = var.db_allocated_storage_gb >= 400 ? 12000 : null
+  storage_throughput    = var.db_allocated_storage_gb >= 400 ? 500 : null
   storage_encrypted     = true
   kms_key_id            = aws_kms_key.rds.arn
   ca_cert_identifier    = "rds-ca-rsa2048-g1"

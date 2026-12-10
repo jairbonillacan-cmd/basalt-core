@@ -38,7 +38,8 @@ function timingSafeEqualString(a: string, b: string): boolean {
 /**
  * Autoriza `POST /_internal/cache/purge` en modo fail-closed:
  * - Si existe `CACHE_PURGE_SECRET`, exige coincidencia constant-time vía Bearer o `X-Internal-Purge-Secret`.
- * - Sin secreto configurado, solo permite loopback local fuera de `production`/`staging` (dev/E2E).
+ * - Sin secreto configurado, solo permite loopback local cuando `ENVIRONMENT` es explícitamente
+ *   `development` o `test` (si `ENVIRONMENT` está ausente o vacío, asume `production` y rechaza).
  */
 export function authorizePurgeRequest(
   request: Request,
@@ -63,11 +64,11 @@ export function authorizePurgeRequest(
     return { ok: true };
   }
 
-  const runtimeEnv = (env?.ENVIRONMENT ?? "").trim().toLowerCase();
+  const runtimeEnv = (env?.ENVIRONMENT ?? "production").trim().toLowerCase();
   const hostname = new URL(request.url).hostname;
   const isLocalDev =
     isLoopbackHostname(hostname) &&
-    (runtimeEnv === "" || runtimeEnv === "development" || runtimeEnv === "test");
+    (runtimeEnv === "development" || runtimeEnv === "test");
 
   if (isLocalDev) {
     return { ok: true };
@@ -82,17 +83,55 @@ export function applyHtmlSecurityHeaders(headers: Headers): void {
   headers.set("X-Frame-Options", "DENY");
 }
 
+function mergeVaryHeader(headers: Headers, tokenToAdd: string): void {
+  const existing = headers.get("Vary");
+  if (!existing) {
+    headers.set("Vary", tokenToAdd);
+    return;
+  }
+
+  const tokens: string[] = [];
+  const seen = new Set<string>();
+  for (const rawPart of existing.split(",")) {
+    const part = rawPart.trim();
+    if (!part) continue;
+    const key = part.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tokens.push(part);
+  }
+
+  const targetKey = tokenToAdd.toLowerCase();
+  if (!seen.has(targetKey)) {
+    tokens.push(tokenToAdd);
+  }
+  headers.set("Vary", tokens.join(", "));
+}
+
 /**
  * Normaliza la URL pública de caché usando allowlist estricta (`page` por defecto).
  * Elimina parámetros de marketing (`utm_*`, `fbclid`, `gclid`, `rp`) y cualquier query arbitraria
  * (`?rnd=1`) para evitar cache-busting DoS y crecimiento ilimitado de `tagIndex`.
+ * Cuando `originOverride` se proporciona (ej. dominio personalizado Tier 3), construye la llave
+ * bajo ese origen canónico para aislar la caché entre tenants incluso si `request.url` usa el
+ * origen de plataforma y `Host` indica el dominio personalizado.
  */
 export function normalizePublicCacheUrl(
   rawUrl: string,
   allowedParams: ReadonlySet<string> = ALLOWED_PUBLIC_QUERY_PARAMS,
+  originOverride?: string,
 ): string {
-  const url = new URL(rawUrl);
+  const parsed = new URL(rawUrl);
+  const url = originOverride ? new URL(originOverride) : new URL(rawUrl);
+  if (originOverride) {
+    url.pathname = parsed.pathname;
+    url.search = parsed.search;
+  }
   url.hostname = url.hostname.toLowerCase();
+  url.hash = "";
+  if (url.pathname.length > 1 && url.pathname.endsWith("/")) {
+    url.pathname = url.pathname.replace(/\/+$/, "") || "/";
+  }
 
   const kept: Array<[string, string]> = [];
   for (const [k, v] of url.searchParams.entries()) {
@@ -180,6 +219,7 @@ export class EdgeTagCache {
 
   async matchOrFill(opts: {
     request: Request;
+    cacheKeyOrigin?: string | undefined;
     cacheControl: string;
     cacheTags: readonly string[];
     htmlSecurityHeaders?: boolean;
@@ -188,7 +228,11 @@ export class EdgeTagCache {
   }): Promise<EdgeCacheResult> {
     const isHead = opts.request.method === "HEAD";
     const applySecHeaders = opts.htmlSecurityHeaders ?? true;
-    const cacheKeyUrl = normalizePublicCacheUrl(opts.request.url, opts.allowedQueryParams);
+    const cacheKeyUrl = normalizePublicCacheUrl(
+      opts.request.url,
+      opts.allowedQueryParams,
+      opts.cacheKeyOrigin,
+    );
     const cacheKeyReq = new Request(cacheKeyUrl, { method: "GET" });
     const store = await this.openStore();
 
@@ -224,7 +268,10 @@ export class EdgeTagCache {
     if (rendered.status === 200) {
       headers.set("Cache-Control", opts.cacheControl);
       headers.set("Cache-Tag", opts.cacheTags.join(","));
-      headers.set("Vary", "Accept-Encoding");
+      if (opts.cacheKeyOrigin) {
+        mergeVaryHeader(headers, "Host");
+      }
+      mergeVaryHeader(headers, "Accept-Encoding");
     } else {
       headers.set("Cache-Control", "no-store");
       headers.delete("Cache-Tag");

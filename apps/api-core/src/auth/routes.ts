@@ -7,7 +7,8 @@
 
 import { generateUuidV7 } from "@eventos/ticketing-domain";
 import { Hono, type Context } from "hono";
-import { sha256Base64Url } from "./crypto";
+import { isStepUpFresh } from "../middleware/rbac";
+import { emitSafeAuditLog, sha256Base64Url } from "./crypto";
 import { completeOAuthCallback, startOAuthAuthorization } from "./oauth";
 import { requestEmailOtp, verifyEmailOtp } from "./otp";
 import {
@@ -44,6 +45,8 @@ const PASSKEY_RESPONSE_KEYS = new Set(["clientDataJSON", "authenticatorData", "s
 const PASSKEY_REGISTER_KEYS = new Set([
   "credentialId",
   "clientDataJSON",
+  "authenticatorData",
+  "attestationObject",
   "publicKeySpkiB64Url",
   "algorithm",
   "deviceType",
@@ -108,9 +111,17 @@ function parsePasskeyRegistrationPayload(raw: unknown): PasskeyRegistrationVerif
   if (!obj) return null;
   if (
     typeof obj.credentialId !== "string" ||
-    typeof obj.clientDataJSON !== "string" ||
-    typeof obj.publicKeySpkiB64Url !== "string"
+    typeof obj.clientDataJSON !== "string"
   ) {
+    return null;
+  }
+  if (obj.authenticatorData !== undefined && typeof obj.authenticatorData !== "string") {
+    return null;
+  }
+  if (obj.attestationObject !== undefined && typeof obj.attestationObject !== "string") {
+    return null;
+  }
+  if (obj.publicKeySpkiB64Url !== undefined && typeof obj.publicKeySpkiB64Url !== "string") {
     return null;
   }
   if (obj.algorithm !== "ES256" && obj.algorithm !== "EdDSA") return null;
@@ -139,6 +150,8 @@ function parsePasskeyRegistrationPayload(raw: unknown): PasskeyRegistrationVerif
   return {
     credentialId: obj.credentialId,
     clientDataJSON: obj.clientDataJSON,
+    authenticatorData: obj.authenticatorData,
+    attestationObject: obj.attestationObject,
     publicKeySpkiB64Url: obj.publicKeySpkiB64Url,
     algorithm: obj.algorithm,
     deviceType: obj.deviceType,
@@ -298,10 +311,28 @@ export function createAuthRoutes(existingService?: AuthService): Hono<AuthAppEnv
     const headerToken = c.req.header("X-Turnstile-Token");
     const turnstileToken = headerToken ?? (typeof body.turnstileToken === "string" ? body.turnstileToken : null);
 
+    const otpDelivery = service.resolveOtpDelivery(c.env);
+    if (!otpDelivery) {
+      emitSafeAuditLog({
+        event: "otp.delivery.unconfigured",
+        outcome: "error",
+        code: "OTP_DELIVERY_UNAVAILABLE",
+        requestId: c.get("requestId"),
+        timestamp: new Date(service.nowMs()).toISOString(),
+      });
+      return authErrorResponse(
+        c,
+        503,
+        "OTP_DELIVERY_UNAVAILABLE",
+        "El servicio de envío de códigos OTP no está configurado.",
+        true,
+      );
+    }
+
     const result = await requestEmailOtp({
       store: service.store,
       turnstile: service.turnstile,
-      delivery: service.otpDelivery,
+      delivery: otpDelivery,
       authSecret: cfg.authSecret,
       email: body.email,
       turnstileToken,
@@ -661,6 +692,15 @@ const PUBLIC_AUTH_START_WINDOW_MS = 15 * 60 * 1000;
         false,
       );
     }
+    if (!isStepUpFresh(auth.session.stepUpAt, service.nowMs())) {
+      return authErrorResponse(
+        c,
+        403,
+        "STEP_UP_REQUIRED",
+        "Registrar una Passkey requiere autenticación reciente verificada (OTP o Passkey).",
+        false,
+      );
+    }
 
     const options = createPasskeyRegistrationOptions({
       store: service.store,
@@ -697,6 +737,15 @@ const PUBLIC_AUTH_START_WINDOW_MS = 15 * 60 * 1000;
         false,
       );
     }
+    if (!isStepUpFresh(auth.session.stepUpAt, service.nowMs())) {
+      return authErrorResponse(
+        c,
+        403,
+        "STEP_UP_REQUIRED",
+        "Registrar una Passkey requiere autenticación reciente verificada (OTP o Passkey).",
+        false,
+      );
+    }
 
     let rawBody: unknown;
     try {
@@ -710,18 +759,44 @@ const PUBLIC_AUTH_START_WINDOW_MS = 15 * 60 * 1000;
       return authErrorResponse(c, 400, "VALIDATION_ERROR", "Payload de registro de Passkey inválido.", false);
     }
 
+    const nowMs = service.nowMs();
     const saved = await verifyAndStorePasskeyRegistration({
       store: service.store,
       user: auth.user,
       payload,
       environment: cfg.environment,
       extraAllowedOrigins: cfg.extraAllowedOrigins,
-      nowMs: service.nowMs(),
+      nowMs,
     });
 
     if (!saved.ok) {
       return authErrorResponse(c, saved.status, saved.code, saved.message, false);
     }
+
+    const nowIso = new Date(nowMs).toISOString();
+    service.store.appendAuditLog({
+      id: generateUuidV7(nowMs),
+      organizationId: null,
+      actorUserId: auth.user.id,
+      action: "passkey.registered",
+      entityType: "passkey",
+      entityId: saved.passkey.id,
+      diffJson: {
+        credentialId: saved.passkey.credentialId,
+        algorithm: saved.passkey.algorithm,
+        deviceType: saved.passkey.deviceType,
+      },
+      ipAddress: extractClientIp(c.req.raw, cfg.environment),
+      createdAt: nowIso,
+    });
+    emitSafeAuditLog({
+      event: "passkey.registered",
+      outcome: "allow",
+      userId: auth.user.id,
+      provider: "passkey",
+      requestId: c.get("requestId"),
+      timestamp: nowIso,
+    });
 
     return c.json(
       {
@@ -892,17 +967,29 @@ const PUBLIC_AUTH_START_WINDOW_MS = 15 * 60 * 1000;
     c.header("Set-Cookie", issued.setCookieHeader, { append: true });
     c.header("Cache-Control", "private, no-store");
 
-    return c.json(
-      {
-        authenticated: true,
-        provider: completed.provider,
-        redirectTo: completed.redirectTo,
-        user: toPublicUserDto(completed.user),
-        reconciledOrdersCount: completed.reconciledOrdersCount,
-        reconciledTicketsCount: completed.reconciledTicketsCount,
-      },
-      200,
-    );
+    const acceptHeader = (c.req.header("Accept") ?? "").toLowerCase();
+    const wantsJson =
+      acceptHeader.includes("application/json") && !acceptHeader.includes("text/html");
+
+    if (wantsJson) {
+      return c.json(
+        {
+          authenticated: true,
+          provider: completed.provider,
+          redirectTo: completed.redirectTo,
+          user: toPublicUserDto(completed.user),
+          reconciledOrdersCount: completed.reconciledOrdersCount,
+          reconciledTicketsCount: completed.reconciledTicketsCount,
+        },
+        200,
+      );
+    }
+
+    const safePath =
+      completed.redirectTo.startsWith("/") && !completed.redirectTo.startsWith("//")
+        ? completed.redirectTo
+        : "/mis-boletos";
+    return c.redirect(`${cfg.storefrontOrigin}${safePath}`, 302);
   };
 
   router.get("/oauth/:provider/callback", handleOAuthCallback);

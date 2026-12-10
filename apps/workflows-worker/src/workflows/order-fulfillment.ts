@@ -83,6 +83,15 @@ export interface OrderFulfillmentItem {
   readonly seatLabels?: readonly string[] | undefined;
 }
 
+export interface AllocatedFulfillmentTicket {
+  readonly ticketId: string;
+  readonly qrNonceB64Url: string;
+  readonly releaseId?: string | undefined;
+  readonly tierName?: string | undefined;
+  readonly kind?: LineItemKind | undefined;
+  readonly seatLabel?: string | null | undefined;
+}
+
 export interface OrderFulfillmentParams {
   readonly orderId: string;
   readonly eventId: string;
@@ -99,6 +108,7 @@ export interface OrderFulfillmentParams {
   readonly totalCents?: number | undefined;
   readonly keyVersion?: number | undefined;
   readonly items: readonly OrderFulfillmentItem[];
+  readonly allocatedTickets?: readonly AllocatedFulfillmentTicket[] | undefined;
 }
 
 export interface IssuedTicketRecord {
@@ -249,6 +259,16 @@ export interface SendEmailFailoverOptions {
   readonly timeoutMs?: number | undefined;
 }
 
+interface NormalizedAllocatedTicket {
+  readonly ticketId: string;
+  readonly qrNonceB64Url: string;
+  readonly releaseId: string | null;
+  readonly tierName: string | null;
+  readonly kind: LineItemKind | null;
+  readonly seatLabel: string | null;
+  readonly hasSeatLabelOverride: boolean;
+}
+
 interface ValidatedFulfillmentOrder {
   readonly idempotencyKey: string;
   readonly orderId: string;
@@ -273,6 +293,7 @@ interface ValidatedFulfillmentOrder {
     readonly unitPriceCents: number;
     readonly seatLabels: readonly string[];
   }[];
+  readonly allocatedTickets: readonly NormalizedAllocatedTicket[] | null;
   readonly alreadyReserved: boolean;
 }
 
@@ -702,6 +723,98 @@ export function validateAndNormalizeParams(
       ? rawDateLabel
       : "Consulta horario en tu billetera";
 
+  let normalizedAllocatedTickets: NormalizedAllocatedTicket[] | null = null;
+  if (params.allocatedTickets !== undefined) {
+    if (!Array.isArray(params.allocatedTickets) || params.allocatedTickets.length !== totalTickets) {
+      throw new NonRetryableError(
+        `INVALID_ALLOCATED_TICKETS_COUNT: allocatedTickets (${Array.isArray(params.allocatedTickets) ? params.allocatedTickets.length : "non-array"}) debe coincidir con la cantidad total de boletos (${totalTickets}).`,
+      );
+    }
+    const seenTicketIds = new Set<string>();
+    const seenNonces = new Set<string>();
+    normalizedAllocatedTickets = [];
+
+    for (const alloc of params.allocatedTickets) {
+      if (!alloc || typeof alloc !== "object") {
+        throw new NonRetryableError("INVALID_ALLOCATED_TICKET: Boleto pre-asignado malformado.");
+      }
+      if (typeof alloc.ticketId !== "string" || !isValidUuid(alloc.ticketId)) {
+        throw new NonRetryableError("INVALID_ALLOCATED_TICKET_ID: ticketId debe ser un UUID válido.");
+      }
+      if (seenTicketIds.has(alloc.ticketId)) {
+        throw new NonRetryableError("DUPLICATE_ALLOCATED_TICKET_ID: ticketId duplicado en allocatedTickets.");
+      }
+      seenTicketIds.add(alloc.ticketId);
+
+      if (typeof alloc.qrNonceB64Url !== "string" || CONTROL_CHAR_RE.test(alloc.qrNonceB64Url)) {
+        throw new NonRetryableError("INVALID_ALLOCATED_QR_NONCE: qrNonceB64Url inválido.");
+      }
+      const nonceBytes = decodeBase64UrlStrict(alloc.qrNonceB64Url);
+      if (
+        !nonceBytes ||
+        nonceBytes.byteLength !== 8 ||
+        encodeBase64Url(nonceBytes) !== alloc.qrNonceB64Url
+      ) {
+        throw new NonRetryableError(
+          "INVALID_ALLOCATED_QR_NONCE: qrNonceB64Url debe decodificar a exactamente 8 bytes Base64URL canónicos.",
+        );
+      }
+      if (seenNonces.has(alloc.qrNonceB64Url)) {
+        throw new NonRetryableError("DUPLICATE_ALLOCATED_QR_NONCE: qrNonceB64Url duplicado en allocatedTickets.");
+      }
+      seenNonces.add(alloc.qrNonceB64Url);
+
+      let releaseId: string | null = null;
+      if (alloc.releaseId !== undefined) {
+        if (typeof alloc.releaseId !== "string" || !isValidUuid(alloc.releaseId)) {
+          throw new NonRetryableError("INVALID_ALLOCATED_RELEASE_ID: releaseId inválido en allocatedTickets.");
+        }
+        releaseId = alloc.releaseId;
+      }
+
+      let tierName: string | null = null;
+      if (alloc.tierName !== undefined) {
+        const trimmedTier = typeof alloc.tierName === "string" ? alloc.tierName.trim() : "";
+        if (trimmedTier.length === 0 || trimmedTier.length > 120 || CONTROL_CHAR_RE.test(trimmedTier)) {
+          throw new NonRetryableError("INVALID_ALLOCATED_TIER_NAME: tierName inválido en allocatedTickets.");
+        }
+        tierName = trimmedTier;
+      }
+
+      let kind: LineItemKind | null = null;
+      if (alloc.kind !== undefined) {
+        if (!VALID_ITEM_KINDS.has(alloc.kind)) {
+          throw new NonRetryableError("INVALID_ALLOCATED_KIND: kind inválido en allocatedTickets.");
+        }
+        kind = alloc.kind;
+      }
+
+      let seatLabel: string | null = null;
+      const hasSeatLabelOverride = alloc.seatLabel !== undefined;
+      if (alloc.seatLabel !== undefined && alloc.seatLabel !== null) {
+        if (
+          typeof alloc.seatLabel !== "string" ||
+          alloc.seatLabel.trim().length === 0 ||
+          alloc.seatLabel.trim().length > 64 ||
+          CONTROL_CHAR_RE.test(alloc.seatLabel)
+        ) {
+          throw new NonRetryableError("INVALID_ALLOCATED_SEAT_LABEL: seatLabel inválido en allocatedTickets.");
+        }
+        seatLabel = alloc.seatLabel.trim();
+      }
+
+      normalizedAllocatedTickets.push({
+        ticketId: alloc.ticketId,
+        qrNonceB64Url: alloc.qrNonceB64Url,
+        releaseId,
+        tierName,
+        kind,
+        seatLabel,
+        hasSeatLabelOverride,
+      });
+    }
+  }
+
   return {
     idempotencyKey: `fulfill:${params.orderId}`,
     orderId: params.orderId,
@@ -719,6 +832,7 @@ export function validateAndNormalizeParams(
     totalCents: validatedTotalCents,
     keyVersion,
     items: normalizedItems,
+    allocatedTickets: normalizedAllocatedTickets,
   };
 }
 
@@ -1278,11 +1392,31 @@ export async function executeOrderFulfillment(
       const issuedAtIso = new Date(nowFn()).toISOString();
       const generatedTickets: IssuedTicketRecord[] = [];
       let maxVerifyMs = 0;
+      let allocatedCursor = 0;
 
       for (const item of validated.items) {
         for (let i = 0; i < item.qty; i += 1) {
-          const ticketId = generateUuidV7(nowFn());
-          const nonceBytes = generateQrNonce();
+          const allocated = validated.allocatedTickets
+            ? validated.allocatedTickets[allocatedCursor] ?? null
+            : null;
+          allocatedCursor += 1;
+
+          let ticketId: string;
+          let nonceBytes: Uint8Array;
+          if (allocated) {
+            const decodedNonce = decodeBase64UrlStrict(allocated.qrNonceB64Url);
+            if (!decodedNonce || decodedNonce.byteLength !== 8) {
+              throw new NonRetryableError(
+                "INVALID_ALLOCATED_QR_NONCE: Nonce pre-asignado debe medir 8 bytes.",
+              );
+            }
+            ticketId = allocated.ticketId;
+            nonceBytes = decodedNonce;
+          } else {
+            ticketId = generateUuidV7(nowFn());
+            nonceBytes = generateQrNonce();
+          }
+
           const signed = await signTicketQr({
             ticketId,
             eventId: validated.eventId,
@@ -1305,7 +1439,8 @@ export async function executeOrderFulfillment(
           if (
             !verified.ok ||
             verified.ticketId !== ticketId ||
-            verified.nonceB64Url !== signed.nonceB64Url
+            verified.nonceB64Url !== signed.nonceB64Url ||
+            (allocated && signed.nonceB64Url !== allocated.qrNonceB64Url)
           ) {
             throw new NonRetryableError(
               "ED25519_SELF_VERIFY_FAILED: La firma Ed25519 emitida no pasó la verificación.",
@@ -1316,10 +1451,12 @@ export async function executeOrderFulfillment(
             ticketId,
             orderId: validated.orderId,
             eventId: validated.eventId,
-            releaseId: item.releaseId,
-            tierName: item.tierName,
-            kind: item.kind,
-            seatLabel: item.seatLabels[i] ?? null,
+            releaseId: allocated?.releaseId ?? item.releaseId,
+            tierName: allocated?.tierName ?? item.tierName,
+            kind: allocated?.kind ?? item.kind,
+            seatLabel: allocated?.hasSeatLabelOverride
+              ? allocated.seatLabel
+              : (item.seatLabels[i] ?? null),
             qrNonceB64Url: signed.nonceB64Url,
             qrPayload: signed.payload,
             eventShortId: signed.eventShortId,

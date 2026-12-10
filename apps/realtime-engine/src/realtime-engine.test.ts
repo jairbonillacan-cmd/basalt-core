@@ -2,7 +2,11 @@ import { createExecutionContext, env, runDurableObjectAlarm, runInDurableObject,
 import { generateUuidV7 } from "@eventos/ticketing-domain";
 import { describe, expect, it } from "vitest";
 import RealtimeEngineEntrypoint from "./index";
-import { resolveWaitingRoomShard } from "./waiting-room";
+import {
+  computeKeyedShard,
+  resolveShardRoutingSecret,
+  signWaitingRoomWsTicket,
+} from "./waiting-room";
 
 function waitForMessage(ws: WebSocket): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
@@ -205,7 +209,10 @@ describe("apps/realtime-engine - Golden Path GP-3 (Two-Tier Sharded DOs + Cashle
 
     const hello = await waitForMessage(clientWs!);
     expect(hello.t).toBe("hello");
-    expect(hello.shard).toBe(0);
+    const assignedShard = Number(hello.shard);
+    expect(Number.isSafeInteger(assignedShard)).toBe(true);
+    expect(assignedShard).toBeGreaterThanOrEqual(0);
+    expect(assignedShard).toBeLessThan(8);
 
     // Ping -> Pong sobre Hibernation handler
     const pongPromise = waitForMessage(clientWs!);
@@ -216,7 +223,7 @@ describe("apps/realtime-engine - Golden Path GP-3 (Two-Tier Sharded DOs + Cashle
     // Ack actualiza lastSeq dentro del attachment serializado (sin RAM)
     clientWs!.send(JSON.stringify({ t: "ack", seq: 7 }));
 
-    const shardStub = env.FANOUT_SHARD.getByName(`shard:${eventId}:0`);
+    const shardStub = env.FANOUT_SHARD.getByName(`shard:${eventId}:${assignedShard}`);
     // Broadcast en vivo fuerza entrega y sincronización de attachment
     const deltaPromise = waitForMessage(clientWs!);
     const broadcastRes = await shardStub.broadcastFrame({
@@ -235,7 +242,7 @@ describe("apps/realtime-engine - Golden Path GP-3 (Two-Tier Sharded DOs + Cashle
       channel: "seat_map",
       eventId,
       clientId,
-      shard: 0,
+      shard: assignedShard,
       lastSeq: 7,
     });
 
@@ -379,39 +386,106 @@ describe("apps/realtime-engine - Golden Path GP-3 (Two-Tier Sharded DOs + Cashle
     );
     expect(badClientRes.status).toBe(400);
 
-    // Elegir un clientId cuyo shard determinista (0..63) caiga en 1..7 para:
-    // (a) probar anti-DoS (?shard=0 es ignorado en waiting_room -> enruta a waitShard != 0)
-    // (b) compartir exactamente el mismo FanOutShardDO con seat_map y probar aislamiento de canales.
+    // AUD2-09: ?shard=0 es IGNORADO en seat_map (derivado server-side con HMAC-SHA256)
+    // y /ws?channel=waiting_room exige wsTicket firmado válido (rechaza ausente 401 y forjado 403).
+    const devShardSecret = resolveShardRoutingSecret(undefined, "development")!;
     let waitClientId = "wait-fan-1";
-    let waitShard = resolveWaitingRoomShard(eventId, waitClientId, 64);
+    let waitShard = await computeKeyedShard({
+      secretBytes: devShardSecret,
+      channel: "waiting_room",
+      eventId,
+      clientId: waitClientId,
+      shardCount: 64,
+    });
     for (let attempt = 1; attempt <= 256 && (waitShard === 0 || waitShard >= 8); attempt += 1) {
       waitClientId = `wait-fan-${attempt}`;
-      waitShard = resolveWaitingRoomShard(eventId, waitClientId, 64);
+      waitShard = await computeKeyedShard({
+        secretBytes: devShardSecret,
+        channel: "waiting_room",
+        eventId,
+        clientId: waitClientId,
+        shardCount: 64,
+      });
     }
     expect(waitShard).toBeGreaterThanOrEqual(1);
     expect(waitShard).toBeLessThan(8);
 
-    const seatWsRes = await SELF.fetch(
-      `https://rt.eventos.now/ws?channel=seat_map&eventId=${eventId}&shard=${waitShard}&clientId=seat-fan-1`,
+    // RE-AUD-02: repetir conexiones seat_map con el mismo clientId + ?shard=0 JAMÁS clava tráfico en un solo shard
+    const seatProbeShards = new Set<number>();
+    for (let i = 0; i < 16; i += 1) {
+      const probeRes = await SELF.fetch(
+        `https://rt.eventos.now/ws?channel=seat_map&eventId=${eventId}&shard=0&clientId=pin-attacker`,
+        { headers: { Upgrade: "websocket" } },
+      );
+      expect(probeRes.status).toBe(101);
+      const probeWs = probeRes.webSocket!;
+      probeWs.accept();
+      const probeHello = await waitForMessage(probeWs);
+      const assigned = Number(probeHello["shard"]);
+      expect(assigned).toBeGreaterThanOrEqual(0);
+      expect(assigned).toBeLessThan(8);
+      seatProbeShards.add(assigned);
+      probeWs.close(1000, "probe");
+    }
+    expect(seatProbeShards.size).toBeGreaterThanOrEqual(2);
+
+    // Sin wsTicket -> 401; con wsTicket forjado -> 403
+    const missingTicketRes = await SELF.fetch(
+      `https://rt.eventos.now/ws?channel=waiting_room&eventId=${eventId}&clientId=${waitClientId}`,
       { headers: { Upgrade: "websocket" } },
     );
+    expect(missingTicketRes.status).toBe(401);
+
+    const forgedTicketRes = await SELF.fetch(
+      `https://rt.eventos.now/ws?channel=waiting_room&eventId=${eventId}&clientId=${waitClientId}&wsTicket=v1.Zm9yZ2Vk.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`,
+      { headers: { Upgrade: "websocket" } },
+    );
+    expect(forgedTicketRes.status).toBe(403);
+
+    // Obtener wsTicket legítimo vía joinWaitingRoom RPC
+    const joinRpcWorker = new RealtimeEngineEntrypoint(createExecutionContext(), env);
+    const joinedWait = await joinRpcWorker.joinWaitingRoom({
+      eventId,
+      sessionId: waitClientId,
+      dropOpenAtMs: Date.now() - 1_000,
+      totalCapacity: 100,
+    });
+    expect(joinedWait.ok).toBe(true);
+    if (!joinedWait.ok) throw new Error("Expected joinWaitingRoom ok");
+    expect(joinedWait.shard).toBe(waitShard);
+    expect(typeof joinedWait.wsTicket).toBe("string");
+
+    // Ticket legítimo usado con otro clientId -> 403
+    const stolenTicketRes = await SELF.fetch(
+      `https://rt.eventos.now/ws?channel=waiting_room&eventId=${eventId}&clientId=other-client&wsTicket=${encodeURIComponent(joinedWait.wsTicket!)}`,
+      { headers: { Upgrade: "websocket" } },
+    );
+    expect(stolenTicketRes.status).toBe(403);
+
     const waitWsRes = await SELF.fetch(
-      `https://rt.eventos.now/ws?channel=waiting_room&eventId=${eventId}&shard=0&clientId=${waitClientId}`,
+      `https://rt.eventos.now/ws?channel=waiting_room&eventId=${eventId}&shard=0&clientId=${waitClientId}&wsTicket=${encodeURIComponent(joinedWait.wsTicket!)}`,
       { headers: { Upgrade: "websocket" } },
     );
-    expect(seatWsRes.status).toBe(101);
     expect(waitWsRes.status).toBe(101);
-    const seatWs = seatWsRes.webSocket!;
     const waitWs = waitWsRes.webSocket!;
-    seatWs.accept();
     waitWs.accept();
-    const seatHello = await waitForMessage(seatWs);
     const waitHello = await waitForMessage(waitWs);
-    expect(seatHello["shard"]).toBe(waitShard);
-    // Anti-DoS: ?shard=0 del cliente fue ignorado y enrutado al shard determinista waitShard
+    // Anti-DoS: ?shard=0 del cliente fue ignorado y enrutado al shard HMAC server-side
     expect(waitHello["shard"]).toBe(waitShard);
 
+    // RE-AUD-01: aunque un socket seat_map no autenticado viva en el MISMO FanOutShardDO con el MISMO clientId
+    // que la víctima en waiting_room, JAMÁS puede recibir su queue_pass privado.
     const shardStub = env.FANOUT_SHARD.getByName(`shard:${eventId}:${waitShard}`);
+    const eavesdropSeatRes = await shardStub.fetch(
+      `https://rt.eventos.now/ws?channel=seat_map&eventId=${eventId}&shard=${waitShard}&clientId=${waitClientId}`,
+      { headers: { Upgrade: "websocket" } },
+    );
+    expect(eavesdropSeatRes.status).toBe(101);
+    const seatWs = eavesdropSeatRes.webSocket!;
+    seatWs.accept();
+    const seatHello = await waitForMessage(seatWs);
+    expect(seatHello["shard"]).toBe(waitShard);
+
     // broadcastFrame(seat_delta) solo entrega al canal seat_map (1 cliente, NO al de waiting_room)
     const seatDeltaPromise = waitForMessage(seatWs);
     const seatBroadcast = await shardStub.broadcastFrame({
@@ -433,7 +507,7 @@ describe("apps/realtime-engine - Golden Path GP-3 (Two-Tier Sharded DOs + Cashle
       ).rejects.toThrow(/queue_pass/);
     });
 
-    // sendToClient entrega queue_pass únicamente al clientId destino
+    // sendToClient entrega queue_pass únicamente al socket autenticado waiting_room (delivered=1, NO al seat_map homónimo)
     const passPromise = waitForMessage(waitWs);
     const passRes = await shardStub.sendToClient(waitClientId, {
       t: "queue_pass",
@@ -478,5 +552,183 @@ describe("apps/realtime-engine - Golden Path GP-3 (Two-Tier Sharded DOs + Cashle
     await expect(
       rpcWorker.broadcastToShard(eventId, 999, { t: "seat_delta", seq: 1, changes: [] }),
     ).rejects.toThrow(RangeError);
+  });
+
+  it("6. AUD2-04: InventoryCoordinatorDO.extendHold & RealtimeEngine.extendInventoryHold extend SPEI holds atomically, clamp TTL [60..86400], reschedule alarm, and reject finalized/expired/missing holds", async () => {
+    const eventId = generateUuidV7();
+    const releaseId = generateUuidV7();
+    const holdToken = generateUuidV7();
+    const expiredHoldToken = generateUuidV7();
+    const rpcWorker = new RealtimeEngineEntrypoint(createExecutionContext(), env);
+
+    await rpcWorker.seedEventInventory({
+      eventId,
+      releases: [{ releaseId, capacity: 10 }],
+    });
+
+    const created = await rpcWorker.createHold({
+      eventId,
+      holdToken,
+      sessionId: "spei-buyer-1",
+      items: [{ releaseId, qty: 2 }],
+      ttlSeconds: 30,
+    });
+    expect(created.ok).toBe(true);
+
+    // Clamping inferior (< 60s -> 60s)
+    const minClamped = await rpcWorker.extendInventoryHold(eventId, holdToken, 10);
+    expect(minClamped.extended).toBe(true);
+    expect(minClamped.expiresAtMs).toBeGreaterThanOrEqual(Date.now() + 55_000);
+
+    // Extensión SPEI 24h + clamping superior (> 86400s -> 86400s)
+    const beforeExtend = Date.now();
+    const speiExtended = await rpcWorker.extendInventoryHold(eventId, holdToken, 200_000);
+    expect(speiExtended.extended).toBe(true);
+    expect(speiExtended.expiresAtMs).toBeGreaterThanOrEqual(beforeExtend + 86_395_000);
+    expect(speiExtended.expiresAtMs).toBeLessThanOrEqual(Date.now() + 86_405_000);
+
+    // Verificar que la DO Alarm quedó reprogramada a la nueva expiración SPEI
+    const stub = env.INVENTORY_COORDINATOR.getByName(`event:${eventId}`);
+    const alarmMs = await runInDurableObject(stub, async (_inst, state) => state.storage.getAlarm());
+    expect(alarmMs).toBe(speiExtended.expiresAtMs);
+
+    // Hold inexistente y TTL inválido fallan cerrado
+    expect(await rpcWorker.extendInventoryHold(eventId, generateUuidV7(), 3_600)).toEqual({
+      extended: false,
+      reason: "HOLD_NOT_FOUND",
+    });
+    expect(await rpcWorker.extendInventoryHold(eventId, holdToken, -5)).toEqual({
+      extended: false,
+      reason: "INVALID_EXTEND_REQUEST",
+    });
+
+    // Hold ya finalizado (vendido) NO se puede extender
+    await rpcWorker.markHoldSold(eventId, holdToken, generateUuidV7());
+    expect(await rpcWorker.extendInventoryHold(eventId, holdToken, 3_600)).toEqual({
+      extended: false,
+      reason: "HOLD_ALREADY_FINALIZED",
+    });
+
+    // Hold expirado falla con HOLD_EXPIRED y libera stock inmediatamente
+    await rpcWorker.createHold({
+      eventId,
+      holdToken: expiredHoldToken,
+      sessionId: "spei-buyer-expired",
+      items: [{ releaseId, qty: 3 }],
+      ttlSeconds: 60,
+    });
+    await runInDurableObject(stub, async (_inst, state) => {
+      state.storage.sql.exec(
+        "UPDATE active_holds SET expires_at = ? WHERE hold_id = ?",
+        Date.now() - 5_000,
+        expiredHoldToken,
+      );
+    });
+    expect(await rpcWorker.extendInventoryHold(eventId, expiredHoldToken, 3_600)).toEqual({
+      extended: false,
+      reason: "HOLD_EXPIRED",
+    });
+    const snapAfter = await rpcWorker.getEventSnapshot(eventId);
+    expect(snapAfter.activeHoldsCount).toBe(0);
+    expect(snapAfter.releases[0]?.heldCount).toBe(0);
+    expect(snapAfter.releases[0]?.soldCount).toBe(2);
+    expect(snapAfter.releases[0]?.remaining).toBe(8);
+  });
+
+  it("7. AUD2-07 & AUD2-09: WaitingRoomDO SQLite persists state + single-use QueuePass anti-replay across independent RealtimeEngine instances, and /ws fails closed 503 in prod without SHARD_ROUTING_SECRET", async () => {
+    const eventId = generateUuidV7();
+    const dropOpenAtMs = Date.now() - 5_000;
+    const queueSecret = "eventos-now-aud2-07-durable-queue-pass-secret-32-bytes";
+
+    // Dos instancias totalmente independientes de RealtimeEngineEntrypoint (sin compartir RAM!)
+    const workerA = new RealtimeEngineEntrypoint(createExecutionContext(), env);
+    const workerB = new RealtimeEngineEntrypoint(createExecutionContext(), env);
+
+    const configured = await workerA.configureWaitingRoom({
+      eventId,
+      dropOpenAtMs,
+      totalCapacity: 5,
+    });
+    expect(configured.totalCapacity).toBe(5);
+
+    const joined = await workerA.joinWaitingRoom({
+      eventId,
+      sessionId: "durable-buyer-01",
+      dropOpenAtMs,
+      totalCapacity: 5,
+    });
+    expect(joined.ok).toBe(true);
+    if (!joined.ok) throw new Error("Expected join ok");
+    expect(typeof joined.wsTicket).toBe("string");
+
+    // Instancia B lee estado y admite al usuario registrado por instancia A (100% SQLite DO)
+    const statusFromB = await workerB.getWaitingRoomStatus(eventId, "durable-buyer-01");
+    expect(statusFromB.initialized).toBe(true);
+    expect(statusFromB.metrics?.totalEnqueued).toBe(1);
+    expect(statusFromB.entry?.sessionId).toBe("durable-buyer-01");
+
+    const promoted = await workerB.promoteWaitingRoomBatch({
+      eventId,
+      maxAdmit: 2,
+      secret: queueSecret,
+      environment: "production",
+    });
+    expect(promoted.ok).toBe(true);
+    if (!promoted.ok) throw new Error("Expected promote ok");
+    expect(promoted.admitted).toHaveLength(1);
+    const token = promoted.admitted[0]!.token;
+
+    // Primera verificación desde workerA -> 200 OK
+    const firstCheck = await workerA.verifyQueuePass({
+      token,
+      expectedEventId: eventId,
+      expectedSessionId: "durable-buyer-01",
+      secret: queueSecret,
+      environment: "production",
+    });
+    expect(firstCheck.ok).toBe(true);
+
+    // Replay desde workerB (instancia separada) -> 403 QUEUE_PASS_REPLAYED persistido en WaitingRoomDO SQLite
+    const replayCheck = await workerB.verifyQueuePass({
+      token,
+      expectedEventId: eventId,
+      expectedSessionId: "durable-buyer-01",
+      secret: queueSecret,
+      environment: "production",
+    });
+    expect(replayCheck).toMatchObject({
+      ok: false,
+      status: 403,
+      code: "QUEUE_PASS_REPLAYED",
+    });
+
+    // AUD2-09: en producción sin SHARD_ROUTING_SECRET -> /ws falla cerrado con 503
+    const prodEnvNoSecret: Env = {
+      ...env,
+      ENVIRONMENT: "production",
+    };
+    const prodWorker = new RealtimeEngineEntrypoint(createExecutionContext(), prodEnvNoSecret);
+    const prodWsRes = await prodWorker.fetch(
+      new Request(`https://rt.eventos.now/ws?channel=seat_map&eventId=${eventId}&clientId=fan-prod-1`, {
+        headers: { Upgrade: "websocket" },
+      }),
+    );
+    expect(prodWsRes.status).toBe(503);
+
+    // AUD2-09: wsTicket expirado -> 403 WS_TICKET_EXPIRED
+    const devSecret = resolveShardRoutingSecret(undefined, "development")!;
+    const expiredTicket = await signWaitingRoomWsTicket({
+      secretBytes: devSecret,
+      eventId,
+      clientId: "durable-buyer-01",
+      shard: joined.shard,
+      nowMs: Date.now() - 600_000,
+      ttlSeconds: 60,
+    });
+    const expiredRes = await SELF.fetch(
+      `https://rt.eventos.now/ws?channel=waiting_room&eventId=${eventId}&clientId=durable-buyer-01&wsTicket=${encodeURIComponent(expiredTicket)}`,
+      { headers: { Upgrade: "websocket" } },
+    );
+    expect(expiredRes.status).toBe(403);
   });
 });

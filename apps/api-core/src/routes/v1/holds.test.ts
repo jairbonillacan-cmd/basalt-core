@@ -19,6 +19,7 @@ import {
 } from "@eventos/ticketing-domain";
 import { Hono } from "hono";
 import { describe, expect, it, vi } from "vitest";
+import { TEST_UNBOUND_FETCHER, createMockServiceFetcher } from "../../test-env-helpers";
 import { InMemoryTurnstileReplayStore, type TurnstileAppEnv } from "../../middleware/turnstile";
 import {
   DEFAULT_EVENT_CATALOG,
@@ -29,8 +30,11 @@ import {
   type EventCatalogDefinition,
   type EventDetailDto,
   type HoldResponseDto,
+  type HoldsRuntimeController,
   type InventoryCoordinatorAdapter,
+  type VerifyQueuePassFn,
 } from "./holds";
+import { createCheckoutStore } from "./checkout";
 
 const TEST_SECRET = "holds-test-turnstile-secret-never-logged-1234";
 
@@ -39,6 +43,8 @@ const BASE_ENV: Env = {
   BETTER_AUTH_URL: "http://127.0.0.1:8787",
   TURNSTILE_ALLOWED_HOSTNAMES: "eventos.now,studio.eventos.now",
   EMAIL_FROM_TRANSACTIONAL: "tickets@eventos.now",
+  WORKFLOWS_SVC: TEST_UNBOUND_FETCHER,
+  REALTIME: TEST_UNBOUND_FETCHER,
 };
 
 function createTestHarness(options?: {
@@ -1215,6 +1221,307 @@ describe("apps/api-core/src/routes/v1/holds - @rf02-holds Events, Auto-Advance, 
       expect(conflicting.status).toBe(409);
       expect(apiErrorEnvelopeSchema.parse(await conflicting.json()).error.code).toBe(
         "IDEMPOTENCY_KEY_CONFLICT",
+      );
+    } finally {
+      infoSpy.mockRestore();
+    }
+  });
+
+  it("AUD2-07 & AUD2-04: enforces X-Queue-Pass when waitingRoomActive=true (403/503/201), blocks DELETE during converting, and extends hold TTL via extendHold", async () => {
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      const t0 = Date.parse("2026-12-10T21:00:00.000Z");
+      const now = () => t0;
+      const wrEvent: EventCatalogDefinition = {
+        ...DEFAULT_EVENT_CATALOG[0]!,
+        id: generateUuidV7(t0),
+        slug: "solaris-waiting-room-drop",
+        waitingRoomActive: true,
+      };
+      const phase2Id = wrEvent.ticketTypes[0]!.releases[1]!.id;
+
+      // 1. Without verifier -> fail-closed 503 QUEUE_PASS_VERIFIER_UNAVAILABLE
+      const noVerifierApp = new Hono<TurnstileAppEnv>();
+      noVerifierApp.route(
+        "/api/v1",
+        createHoldsRoutes({
+          events: [wrEvent],
+          turnstileSecretOverride: TEST_SECRET,
+          turnstileEnvironmentOverride: "production",
+          turnstileFetchImpl: async () =>
+            Response.json({ success: true, action: "hold_create", hostname: "eventos.now" }),
+          now,
+        }),
+      );
+
+      // GET availability reflects waitingRoomActive: true
+      const availRes = await noVerifierApp.request(
+        "https://api.eventos.now/api/v1/events/solaris-waiting-room-drop/availability",
+        {},
+        BASE_ENV,
+      );
+      expect(availRes.status).toBe(200);
+      expect(((await availRes.json()) as { waitingRoomActive: boolean }).waitingRoomActive).toBe(
+        true,
+      );
+
+      // Missing X-Queue-Pass -> 403 QUEUE_PASS_REQUIRED
+      const missingPass = await noVerifierApp.request(
+        "https://api.eventos.now/api/v1/holds",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Turnstile-Token": "cf_wr_missing_pass_0001",
+            "Idempotency-Key": generateUuidV7(t0 + 1),
+            "X-Session-Id": "sess-wr-01",
+          },
+          body: JSON.stringify({ eventId: wrEvent.id, items: [{ releaseId: phase2Id, qty: 1 }] }),
+        },
+        BASE_ENV,
+      );
+      expect(missingPass.status).toBe(403);
+      expect(apiErrorEnvelopeSchema.parse(await missingPass.json()).error.code).toBe(
+        "QUEUE_PASS_REQUIRED",
+      );
+
+      // Present X-Queue-Pass but no verifier bound -> 503 QUEUE_PASS_VERIFIER_UNAVAILABLE
+      const noVerifierRes = await noVerifierApp.request(
+        "https://api.eventos.now/api/v1/holds",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Turnstile-Token": "cf_wr_no_verifier_0002",
+            "Idempotency-Key": generateUuidV7(t0 + 2),
+            "X-Session-Id": "sess-wr-01",
+            "X-Queue-Pass": "qp_some_token_01",
+          },
+          body: JSON.stringify({ eventId: wrEvent.id, items: [{ releaseId: phase2Id, qty: 1 }] }),
+        },
+        BASE_ENV,
+      );
+      expect(noVerifierRes.status).toBe(503);
+      expect(apiErrorEnvelopeSchema.parse(await noVerifierRes.json()).error.code).toBe(
+        "QUEUE_PASS_VERIFIER_UNAVAILABLE",
+      );
+
+      // 2. With verifier: invalid -> 403 QUEUE_PASS_INVALID, valid -> 201, replay -> 403 QUEUE_PASS_REPLAYED
+      const usedPasses = new Set<string>();
+      const verifyQueuePass: VerifyQueuePassFn = async ({ eventId, sessionId, token }) => {
+        if (eventId !== wrEvent.id || sessionId !== "sess-wr-02" || token !== "qp_valid_once_01") {
+          return {
+            ok: false,
+            code: "QUEUE_PASS_INVALID",
+            message: "Pase de fila virtual inválido.",
+          };
+        }
+        if (usedPasses.has(token)) {
+          return {
+            ok: false,
+            code: "QUEUE_PASS_REPLAYED",
+            message: "El pase de fila virtual ya fue consumido.",
+          };
+        }
+        usedPasses.add(token);
+        return { ok: true, status: 200 };
+      };
+
+      const checkoutStore = createCheckoutStore();
+      let holdsCtrl: HoldsRuntimeController | null = null;
+      const wrApp = new Hono<TurnstileAppEnv>();
+      wrApp.route(
+        "/api/v1",
+        createHoldsRoutes({
+          events: [wrEvent],
+          checkoutStore,
+          verifyQueuePass,
+          onControllerReady: (ctrl) => {
+            holdsCtrl = ctrl;
+          },
+          turnstileSecretOverride: TEST_SECRET,
+          turnstileEnvironmentOverride: "production",
+          turnstileFetchImpl: async () =>
+            Response.json({ success: true, action: "hold_create", hostname: "eventos.now" }),
+          now,
+        }),
+      );
+
+      const invalidPassRes = await wrApp.request(
+        "https://api.eventos.now/api/v1/holds",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Turnstile-Token": "cf_wr_invalid_pass_0003",
+            "Idempotency-Key": generateUuidV7(t0 + 3),
+            "X-Session-Id": "sess-wr-02",
+            "X-Queue-Pass": "qp_forged_token",
+          },
+          body: JSON.stringify({ eventId: wrEvent.id, items: [{ releaseId: phase2Id, qty: 1 }] }),
+        },
+        BASE_ENV,
+      );
+      expect(invalidPassRes.status).toBe(403);
+      expect(apiErrorEnvelopeSchema.parse(await invalidPassRes.json()).error.code).toBe(
+        "QUEUE_PASS_INVALID",
+      );
+
+      const validPassRes = await wrApp.request(
+        "https://api.eventos.now/api/v1/holds",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Turnstile-Token": "cf_wr_valid_pass_0004",
+            "Idempotency-Key": generateUuidV7(t0 + 4),
+            "X-Session-Id": "sess-wr-02",
+            "X-Queue-Pass": "qp_valid_once_01",
+          },
+          body: JSON.stringify({ eventId: wrEvent.id, items: [{ releaseId: phase2Id, qty: 1 }] }),
+        },
+        BASE_ENV,
+      );
+      expect(validPassRes.status).toBe(201);
+      const createdHold = (await validPassRes.json()) as HoldResponseDto;
+
+      const replayedPassRes = await wrApp.request(
+        "https://api.eventos.now/api/v1/holds",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Turnstile-Token": "cf_wr_replay_pass_0005",
+            "Idempotency-Key": generateUuidV7(t0 + 5),
+            "X-Session-Id": "sess-wr-02",
+            "X-Queue-Pass": "qp_valid_once_01",
+          },
+          body: JSON.stringify({ eventId: wrEvent.id, items: [{ releaseId: phase2Id, qty: 1 }] }),
+        },
+        BASE_ENV,
+      );
+      expect(replayedPassRes.status).toBe(403);
+      expect(apiErrorEnvelopeSchema.parse(await replayedPassRes.json()).error.code).toBe(
+        "QUEUE_PASS_REPLAYED",
+      );
+
+      // 3. AUD2-04: extendHold extends TTL on active hold, and DELETE /holds/:holdId rejects when checkoutStore hold is "converting"
+      const extended = await holdsCtrl!.extendHold(createdHold.holdId, 1_800, BASE_ENV);
+      expect(extended.extended).toBe(true);
+      expect(extended.expiresAtMs).toBe(t0 + 1_800_000);
+
+      checkoutStore.markHoldStatus(createdHold.holdId, "converting");
+      const deleteWhileConverting = await wrApp.request(
+        `https://api.eventos.now/api/v1/holds/${createdHold.holdId}`,
+        {
+          method: "DELETE",
+          headers: {
+            "X-Hold-Token": createdHold.holdToken!,
+            "X-Session-Id": createdHold.sessionId,
+          },
+        },
+        BASE_ENV,
+      );
+      expect(deleteWhileConverting.status).toBe(409);
+      expect(apiErrorEnvelopeSchema.parse(await deleteWhileConverting.json()).error.code).toBe(
+        "HOLD_ALREADY_CONVERTED",
+      );
+
+      // 4. Finding #3 Ratchet: env.REALTIME.verifyQueuePass receives exact VerifyQueuePassRpcInput
+      //    field names (`expectedEventId`, `expectedSessionId`, `token`) and normalizes `reason`-only errors & 503.
+      const observedRpcCalls: Array<Record<string, unknown>> = [];
+      const realtimeRpcEnv = {
+        ...BASE_ENV,
+        REALTIME: createMockServiceFetcher({
+          async verifyQueuePass(args: Record<string, unknown>) {
+            observedRpcCalls.push(args);
+            if (
+              typeof args["expectedEventId"] !== "string" ||
+              typeof args["expectedSessionId"] !== "string" ||
+              typeof args["token"] !== "string"
+            ) {
+              return {
+                ok: false,
+                status: 403,
+                code: "QUEUE_PASS_INVALID",
+                reason: "invalid_expected_event_id",
+              };
+            }
+            if (args["token"] === "qp_rpc_replayed") {
+              return {
+                ok: false,
+                status: 403,
+                code: "QUEUE_PASS_REPLAYED",
+                reason: "jti_already_consumed",
+              };
+            }
+            if (args["token"] === "qp_rpc_503") {
+              return {
+                ok: false,
+                status: 503,
+                code: "QUEUE_PASS_VERIFIER_UNAVAILABLE",
+                reason: "secret_missing",
+              };
+            }
+            return { ok: true, status: 200 };
+          },
+        }),
+      };
+      const rpcBoundApp = new Hono<TurnstileAppEnv>();
+      rpcBoundApp.route(
+        "/api/v1",
+        createHoldsRoutes({
+          events: [wrEvent],
+          turnstileSecretOverride: TEST_SECRET,
+          turnstileEnvironmentOverride: "production",
+          turnstileFetchImpl: async () =>
+            Response.json({ success: true, action: "hold_create", hostname: "eventos.now" }),
+          now,
+        }),
+      );
+      const rpcReplayed = await rpcBoundApp.request(
+        "https://api.eventos.now/api/v1/holds",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Turnstile-Token": "cf_wr_rpc_replayed_01",
+            "Idempotency-Key": generateUuidV7(t0 + 10),
+            "X-Session-Id": "sess-wr-rpc-01",
+            "X-Queue-Pass": "qp_rpc_replayed",
+          },
+          body: JSON.stringify({ eventId: wrEvent.id, items: [{ releaseId: phase2Id, qty: 1 }] }),
+        },
+        realtimeRpcEnv,
+      );
+      expect(rpcReplayed.status).toBe(403);
+      const rpcReplayedErr = apiErrorEnvelopeSchema.parse(await rpcReplayed.json());
+      expect(rpcReplayedErr.error.code).toBe("QUEUE_PASS_REPLAYED");
+      expect(rpcReplayedErr.error.message).toBe("jti_already_consumed");
+      expect(observedRpcCalls[0]).toEqual({
+        token: "qp_rpc_replayed",
+        expectedEventId: wrEvent.id,
+        expectedSessionId: "sess-wr-rpc-01",
+      });
+
+      const rpc503 = await rpcBoundApp.request(
+        "https://api.eventos.now/api/v1/holds",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Turnstile-Token": "cf_wr_rpc_503_01",
+            "Idempotency-Key": generateUuidV7(t0 + 11),
+            "X-Session-Id": "sess-wr-rpc-01",
+            "X-Queue-Pass": "qp_rpc_503",
+          },
+          body: JSON.stringify({ eventId: wrEvent.id, items: [{ releaseId: phase2Id, qty: 1 }] }),
+        },
+        realtimeRpcEnv,
+      );
+      expect(rpc503.status).toBe(503);
+      expect(apiErrorEnvelopeSchema.parse(await rpc503.json()).error.code).toBe(
+        "QUEUE_PASS_VERIFIER_UNAVAILABLE",
       );
     } finally {
       infoSpy.mockRestore();

@@ -1,6 +1,7 @@
 import {
   encodeBase64Url,
   generateEventSigningKeyPair,
+  generateQrNonce,
   generateUuidV7,
   importEd25519PublicKey,
   verifyTicketQr,
@@ -565,5 +566,95 @@ describe("@rf06-fulfillment — OrderFulfillmentWorkflow, Ed25519 QR (<3ms), CF 
       infoSpy.mockRestore();
       warnSpy.mockRestore();
     }
+  });
+
+  it("@rf06-fulfillment AUD1-05/AUD2-03: signs exact pre-allocated (ticketId, qrNonceB64Url) from api-core and rejects count/nonce mismatches", async () => {
+    const keyPair = await generateEventSigningKeyPair();
+    const ticketId1 = generateUuidV7();
+    const ticketId2 = generateUuidV7();
+    const nonce1B64Url = encodeBase64Url(generateQrNonce());
+    const nonce2B64Url = encodeBase64Url(generateQrNonce());
+
+    const params = buildSampleOrderParams({
+      buyerPhoneE164: undefined,
+      allocatedTickets: [
+        {
+          ticketId: ticketId1,
+          qrNonceB64Url: nonce1B64Url,
+          seatLabel: "VIP-A1",
+        },
+        {
+          ticketId: ticketId2,
+          qrNonceB64Url: nonce2B64Url,
+          seatLabel: "VIP-A2",
+        },
+      ],
+    });
+
+    const harness = createReplayableStepHarness();
+    const result = await executeOrderFulfillment(
+      params,
+      { ENVIRONMENT: "production" },
+      harness.runner,
+      {
+        stateStore: createInMemoryFulfillmentStore(),
+        signingKeyPair: keyPair,
+        cfEmailSender: {
+          async send() {
+            return { messageId: "cf-allocated-ok" };
+          },
+        },
+      },
+    );
+
+    expect(result.tickets).toHaveLength(2);
+    expect(result.tickets[0]?.ticketId).toBe(ticketId1);
+    expect(result.tickets[0]?.qrNonceB64Url).toBe(nonce1B64Url);
+    expect(result.tickets[0]?.seatLabel).toBe("VIP-A1");
+    expect(result.tickets[1]?.ticketId).toBe(ticketId2);
+    expect(result.tickets[1]?.qrNonceB64Url).toBe(nonce2B64Url);
+    expect(result.tickets[1]?.seatLabel).toBe("VIP-A2");
+
+    // Verificar criptográficamente que los QR firmados embeben los mismos ticketId y nonce
+    const keyMap = new Map<number, CryptoKey>([[result.keyVersion, keyPair.publicKey]]);
+    for (const t of result.tickets) {
+      const verified = await verifyTicketQr({
+        payload: t.qrPayload,
+        expectedEventId: params.eventId,
+        publicKeysByVersion: keyMap,
+      });
+      expect(verified.ok).toBe(true);
+      if (verified.ok) {
+        expect(verified.ticketId).toBe(t.ticketId);
+        expect(verified.nonceB64Url).toBe(t.qrNonceB64Url);
+      }
+    }
+
+    // Cantidad distinta a total qty -> NonRetryableError
+    await expect(
+      executeOrderFulfillment(
+        buildSampleOrderParams({
+          allocatedTickets: [{ ticketId: ticketId1, qrNonceB64Url: nonce1B64Url }],
+        }),
+        { ENVIRONMENT: "production" },
+        createReplayableStepHarness().runner,
+        { stateStore: createInMemoryFulfillmentStore(), signingKeyPair: keyPair },
+      ),
+    ).rejects.toThrow(/INVALID_ALLOCATED_TICKETS_COUNT/);
+
+    // Nonce que no decodifica a 8 bytes exactos -> NonRetryableError
+    await expect(
+      executeOrderFulfillment(
+        buildSampleOrderParams({
+          allocatedTickets: [
+            { ticketId: ticketId1, qrNonceB64Url: "AAAA" },
+            { ticketId: ticketId2, qrNonceB64Url: nonce2B64Url },
+          ],
+        }),
+        { ENVIRONMENT: "production" },
+        createReplayableStepHarness().runner,
+        { stateStore: createInMemoryFulfillmentStore(), signingKeyPair: keyPair },
+      ),
+    ).rejects.toThrow(/INVALID_ALLOCATED_QR_NONCE/);
   });
 });

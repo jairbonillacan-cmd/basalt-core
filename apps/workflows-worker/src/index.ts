@@ -31,7 +31,8 @@ import {
   validateRefundParams,
   type RefundRevokeParams,
 } from "./workflows/refund-revoke";
-import { ExportContainerDO } from "../containers/export/export-container.do";
+import { ExportContainerDO, type ExportJobMetadata } from "../containers/export/export-container.do";
+import type { ExportOrderCsvRow } from "../containers/export/export-csv";
 
 export {
   CashlessCloseoutWorkflow,
@@ -186,5 +187,45 @@ export default class WorkflowsWorkerEntrypoint extends WorkerEntrypoint<Env> {
       ...input,
       env: input.env ?? this.env,
     });
+  }
+
+  /**
+   * RPC directa de exportaciones masivas (>10,000 filas) delegada a `ExportContainerDO` por organización.
+   */
+  async runMassiveExport(input: {
+    readonly orgId: string;
+    readonly actorUserId: string;
+    readonly eventId: string | null;
+    readonly kind: "orders_csv" | "attendees_csv" | "fiscal_summary";
+    readonly rows: readonly ExportOrderCsvRow[];
+    readonly ttlMs?: number | undefined;
+    readonly baseUrl?: string | undefined;
+  }): Promise<Omit<ExportJobMetadata, "orgId"> & { readonly organizationId: string }> {
+    const stub = this.env.EXPORT_CONTAINER.getByName(`export:${input.orgId}`);
+    const metadata = await stub.runExportJob({
+      orgId: input.orgId,
+      actorUserId: input.actorUserId,
+      eventId: input.eventId,
+      kind: input.kind,
+      rows: input.rows,
+      ttlMs: input.ttlMs,
+      baseUrl: input.baseUrl,
+    });
+    return {
+      jobId: metadata.jobId,
+      organizationId: metadata.orgId,
+      eventId: metadata.eventId,
+      actorUserId: metadata.actorUserId,
+      kind: metadata.kind,
+      status: metadata.status,
+      engine: metadata.engine,
+      rowCount: metadata.rowCount,
+      byteLength: metadata.byteLength,
+      sha256Hex: metadata.sha256Hex,
+      downloadUrl: metadata.downloadUrl,
+      expiresAtIso: metadata.expiresAtIso,
+      createdAtIso: metadata.createdAtIso,
+      completedAtIso: metadata.completedAtIso,
+    };
   }
 }

@@ -245,6 +245,7 @@ export interface RefundWorkflowDispatchInput {
 interface RefundWorkflowDispatcher {
   triggerRefundAndRevoke(
     input: RefundWorkflowDispatchInput,
+    env?: Env,
   ): Promise<{ readonly workflowId: string }>;
 }
 
@@ -256,8 +257,8 @@ interface ExportContainerDispatchInput {
   readonly rows: readonly FinanceExportRow[];
 }
 
-interface ExportContainerDispatcher {
-  runMassiveExport(input: ExportContainerDispatchInput): Promise<StudioExportJobDto>;
+export interface ExportContainerDispatcher {
+  runMassiveExport(input: ExportContainerDispatchInput, env?: Env): Promise<StudioExportJobDto>;
 }
 
 interface StoredExportJobEntry {
@@ -269,6 +270,7 @@ interface StoredExportJobEntry {
 export interface StudioFinanceStore {
   seedEvent(event: FinanceEventRecord): FinanceEventRecord;
   seedOrder(order: FinanceOrderRecord, tickets: readonly FinanceTicketRecord[]): void;
+  addTicketToOrder(orderId: string, ticket: FinanceTicketRecord): boolean;
   seedExtraExportRows(orgId: string, rows: readonly FinanceExportRow[]): void;
   getEventForOrg(orgId: string, eventId: string): FinanceEventRecord | null;
   getOrderForOrg(orgId: string, orderId: string): FinanceOrderRecord | null;
@@ -445,6 +447,16 @@ export function createStudioFinanceStore(options?: {
         order.id,
         tickets.map((t) => ({ ...t })),
       );
+    },
+    addTicketToOrder(orderId, ticket) {
+      if (!orders.has(orderId)) return false;
+      const existing = ticketsByOrder.get(orderId) ?? [];
+      if (existing.some((t) => t.ticketId === ticket.ticketId)) {
+        return true;
+      }
+      existing.push({ ...ticket, orderId });
+      ticketsByOrder.set(orderId, existing);
+      return true;
     },
     seedExtraExportRows(orgId, rows) {
       const existing = extraExportRowsByOrg.get(orgId) ?? [];
@@ -742,10 +754,54 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
   const router = new Hono<AuthAppEnv>();
   const store = options.store ?? createStudioFinanceStore({ seedDemoData: true });
   const nowFn = options.now ?? (() => Date.now());
-  const workflowDispatcher: RefundWorkflowDispatcher = options.workflowDispatcher ?? {
-    async triggerRefundAndRevoke(input) {
-      return { workflowId: `refund-${input.orderId}` };
-    },
+
+  // AUD2-08: Fail-closed fuera de development/test si no existe workflowDispatcher ni WORKFLOWS_SVC.triggerRefundAndRevoke
+  const resolveRefundWorkflowDispatcher = (env: Env | undefined): RefundWorkflowDispatcher | null => {
+    if (options.workflowDispatcher) return options.workflowDispatcher;
+    if (env) {
+      const workflowsSvc: unknown = Reflect.get(env, "WORKFLOWS_SVC");
+      if (workflowsSvc && typeof workflowsSvc === "object") {
+        const triggerFn: unknown = Reflect.get(workflowsSvc, "triggerRefundAndRevoke");
+        if (typeof triggerFn === "function") {
+          return {
+            triggerRefundAndRevoke: async (input) => {
+              const workflowPayload = {
+                orderId: input.orderId,
+                eventId: input.eventId,
+                organizationId: input.organizationId,
+                actorUserId: input.actorUserId,
+                reason: input.reason,
+                provider: input.provider,
+                externalPaymentId: input.externalPaymentId,
+                ...(input.stripeAccountId ? { stripeAccountId: input.stripeAccountId } : {}),
+                refundApplicationFee: input.refundApplicationFee,
+                amountCents: input.amountCents,
+                originalAmountCents: input.originalAmountCents,
+                idempotencyKey: input.idempotencyKey,
+                tickets: input.revokedNonces.map((rec) => ({
+                  ticketId: rec.ticketId,
+                  qrNonceB64Url: rec.qrNonceB64Url,
+                })),
+              };
+              return await (
+                triggerFn as (
+                  payload: typeof workflowPayload,
+                ) => Promise<{ readonly workflowId: string }>
+              ).call(workflowsSvc, workflowPayload);
+            },
+          };
+        }
+      }
+    }
+    const environment = readOptionalEnvValue(env, "ENVIRONMENT") ?? "production";
+    if (environment === "development" || environment === "test") {
+      return {
+        async triggerRefundAndRevoke(input) {
+          return { workflowId: `refund-${input.orderId}` };
+        },
+      };
+    }
+    return null;
   };
 
   let ephemeralSigningSecret: string | null = null;
@@ -1011,7 +1067,19 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
         );
       }
 
-      // 4) Candados síncronos anti-TOCTOU: bloquear carreras con cancelación masiva del evento O con otro refund de la orden
+      // 4) AUD2-08: Verificar disponibilidad de RefundAndRevokeWorkflow ANTES de revocar o mutar orden
+      const activeWorkflowDispatcher = resolveRefundWorkflowDispatcher(c.env);
+      if (!activeWorkflowDispatcher) {
+        return authErrorResponse(
+          c,
+          503,
+          "REFUND_WORKFLOW_UNAVAILABLE",
+          "El servicio RefundAndRevokeWorkflow (WORKFLOWS_SVC) no está disponible en este entorno.",
+          true,
+        );
+      }
+
+      // 5) Candados síncronos anti-TOCTOU: bloquear carreras con cancelación masiva del evento O con otro refund de la orden
       if (inFlightEventIds.has(order.eventId)) {
         return authErrorResponse(
           c,
@@ -1059,21 +1127,25 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
           options.onNoncesRevoked?.(revokedNonces);
         }
 
-        const dispatched = await workflowDispatcher.triggerRefundAndRevoke({
-          orderId,
-          eventId: order.eventId,
-          organizationId: orgId,
-          actorUserId: user.id,
-          reason,
-          provider: order.provider,
-          externalPaymentId: order.externalPaymentId,
-          stripeAccountId: order.stripeAccountId,
-          refundApplicationFee,
-          amountCents: toSafeNumber(requestedAmountCents),
-          originalAmountCents: toSafeNumber(order.paidAmountCents),
-          idempotencyKey,
-          revokedNonces,
-        });
+        // AUD2-08: Clave de idempotencia determinista por orden (`refund-${orderId}`) al despachar Workflow
+        const dispatched = await activeWorkflowDispatcher.triggerRefundAndRevoke(
+          {
+            orderId,
+            eventId: order.eventId,
+            organizationId: orgId,
+            actorUserId: user.id,
+            reason,
+            provider: order.provider,
+            externalPaymentId: order.externalPaymentId,
+            stripeAccountId: order.stripeAccountId,
+            refundApplicationFee,
+            amountCents: toSafeNumber(requestedAmountCents),
+            originalAmountCents: toSafeNumber(order.paidAmountCents),
+            idempotencyKey: `refund-${orderId}`,
+            revokedNonces,
+          },
+          c.env,
+        );
 
         const finalStatus: "refunded" | "disputed" =
           reason === "chargeback_dispute" ? "disputed" : "refunded";
@@ -1331,6 +1403,17 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
 
       // Verificación y adquisición síncrona cross-endpoint contra carreras TOCTOU con POST /orders/:orderId/refund
       const eventOrdersSnapshot = store.listOrdersByEventForOrg(orgId, eventId);
+      const hasPaidOrdersToRefund = eventOrdersSnapshot.some((o) => o.status === "paid");
+      const activeWorkflowDispatcher = resolveRefundWorkflowDispatcher(c.env);
+      if (hasPaidOrdersToRefund && !activeWorkflowDispatcher) {
+        return authErrorResponse(
+          c,
+          503,
+          "REFUND_WORKFLOW_UNAVAILABLE",
+          "El servicio RefundAndRevokeWorkflow (WORKFLOWS_SVC) no está disponible para reembolsar el evento cancelado.",
+          true,
+        );
+      }
       for (const order of eventOrdersSnapshot) {
         if (inFlightOrderIds.has(order.id)) {
           return authErrorResponse(
@@ -1381,21 +1464,24 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
           const orderRevoked = store
             .listRevokedNonces(orgId, eventId)
             .filter((rec) => rec.orderId === order.id);
-          const dispatched = await workflowDispatcher.triggerRefundAndRevoke({
-            orderId: order.id,
-            eventId,
-            organizationId: orgId,
-            actorUserId: user.id,
-            reason: "event_cancelled",
-            provider: order.provider,
-            externalPaymentId: order.externalPaymentId,
-            stripeAccountId: order.stripeAccountId,
-            refundApplicationFee,
-            amountCents: toSafeNumber(order.paidAmountCents),
-            originalAmountCents: toSafeNumber(order.paidAmountCents),
-            idempotencyKey: `refund-${order.id}`,
-            revokedNonces: orderRevoked,
-          });
+          const dispatched = await activeWorkflowDispatcher!.triggerRefundAndRevoke(
+            {
+              orderId: order.id,
+              eventId,
+              organizationId: orgId,
+              actorUserId: user.id,
+              reason: "event_cancelled",
+              provider: order.provider,
+              externalPaymentId: order.externalPaymentId,
+              stripeAccountId: order.stripeAccountId,
+              refundApplicationFee,
+              amountCents: toSafeNumber(order.paidAmountCents),
+              originalAmountCents: toSafeNumber(order.paidAmountCents),
+              idempotencyKey: `refund-${order.id}`,
+              revokedNonces: orderRevoked,
+            },
+            c.env,
+          );
           progress.workflowIds.push(dispatched.workflowId);
           progress.refundedOrderIds.add(order.id);
           store.markOrderStatus({
@@ -1570,13 +1656,16 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
 
       if (rows.length > EXPORT_CONTAINER_THRESHOLD_ROWS && options.exportDispatcher) {
         try {
-          job = await options.exportDispatcher.runMassiveExport({
-            orgId,
-            actorUserId: user.id,
-            eventId,
-            kind,
-            rows,
-          });
+          job = await options.exportDispatcher.runMassiveExport(
+            {
+              orgId,
+              actorUserId: user.id,
+              eventId,
+              kind,
+              rows,
+            },
+            c.env,
+          );
         } catch {
           return authErrorResponse(
             c,

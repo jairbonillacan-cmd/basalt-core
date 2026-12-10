@@ -17,6 +17,8 @@ import {
   DEMO_WALLET_TICKETS,
   computeWalletOrderSummary,
   filterWalletTicketsByScope,
+  isDemoFallbackEligible,
+  parseWalletTicketsResponse,
 } from "./wallet-data";
 
 describe("F1-007 storefront tickets: deterministic QR SVG & Ed25519 wallet data", () => {
@@ -158,6 +160,80 @@ describe("F1-007 storefront tickets: deterministic QR SVG & Ed25519 wallet data"
       subtotalFormatted: "$0.00 MXN",
       feesAndVatFormatted: "$0.00 MXN",
       totalPaidFormatted: "$0.00 MXN",
+    });
+  });
+
+  it("AUD1-07: gates demo ticket fallback strictly to dev or loopback ?demo=1 and parses authenticated /api/v1/me/tickets payloads safely", () => {
+    // Nunca permite fallback demo en producción ni con ?demo=1
+    expect(
+      isDemoFallbackEligible({ isDev: false, demoRequested: false, hostname: "eventos.now" }),
+    ).toBe(false);
+    expect(
+      isDemoFallbackEligible({ isDev: false, demoRequested: true, hostname: "eventos.now" }),
+    ).toBe(false);
+    expect(
+      isDemoFallbackEligible({ isDev: false, demoRequested: true, hostname: "boletos.solaris.mx" }),
+    ).toBe(false);
+    expect(
+      isDemoFallbackEligible({ isDev: false, demoRequested: false, hostname: "localhost" }),
+    ).toBe(false);
+
+    // Permitido solo en dev o ?demo=1 explícito en loopback local (preview/test)
+    expect(
+      isDemoFallbackEligible({ isDev: true, demoRequested: false, hostname: "localhost" }),
+    ).toBe(true);
+    expect(
+      isDemoFallbackEligible({ isDev: false, demoRequested: true, hostname: "localhost" }),
+    ).toBe(true);
+    expect(
+      isDemoFallbackEligible({ isDev: false, demoRequested: true, hostname: "127.0.0.1" }),
+    ).toBe(true);
+
+    // Respuesta vacía válida -> [] (jamás null ni fallback demo)
+    expect(parseWalletTicketsResponse({ tickets: [] })).toEqual([]);
+    expect(parseWalletTicketsResponse(null)).toBeNull();
+    expect(parseWalletTicketsResponse({ invalid: true })).toBeNull();
+
+    // Parseo compatible con WalletTicketPass y alias TicketPassDTO
+    const parsed = parseWalletTicketsResponse({
+      tickets: [
+        {
+          ticketId: "019b04a2-8c1e-7a21-b410-9f4a20269901",
+          orderCode: "EV-2026-9901",
+          eventId: "019b04a2-8c1e-7a21-b410-9f4a20260101",
+          eventSlug: "solaris-sessions-vinicola-el-marques",
+          eventTitle: "Solaris Sessions · Real API Ticket",
+          tierName: "VIP Mesa",
+          holderName: "Carlos Rivera",
+          venueName: "Vinícola El Marqués",
+          startsAtIso: "2026-12-19T22:00:00.000Z",
+          serialNumber: "EV-9901-API",
+          uiStatus: "vip-table",
+          qrPayloadV1: DEMO_WALLET_TICKETS[0]!.qrPayload,
+          subtotalCents: 100_000,
+          serviceFeeCents: 6_000,
+          vatCents: 960,
+          totalPaidCents: 106_960,
+        },
+        {
+          // Malformed entry sin qrPayload se descarta
+          id: "bad-ticket",
+          eventTitle: "Incomplete",
+        },
+      ],
+    });
+    expect(parsed).toHaveLength(1);
+    expect(parsed?.[0]).toMatchObject({
+      id: "019b04a2-8c1e-7a21-b410-9f4a20269901",
+      eventTitle: "Solaris Sessions · Real API Ticket",
+      tierLabel: "VIP Mesa",
+      venue: "Vinícola El Marqués",
+      shortCode: "EV-9901-API",
+      status: "vip-table",
+      scope: "upcoming",
+      month: "DIC",
+      day: "19",
+      totalPaidCents: 106_960,
     });
   });
 });

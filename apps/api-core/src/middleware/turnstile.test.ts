@@ -14,6 +14,7 @@
 import { apiErrorEnvelopeSchema, generateUuidV7 } from "@eventos/ticketing-domain";
 import { Hono } from "hono";
 import { describe, expect, it, vi } from "vitest";
+import { TEST_UNBOUND_FETCHER } from "../test-env-helpers";
 import {
   InMemoryTurnstileReplayStore,
   requireTurnstile,
@@ -29,6 +30,8 @@ const BASE_ENV: Env = {
   BETTER_AUTH_URL: "http://127.0.0.1:8787",
   TURNSTILE_ALLOWED_HOSTNAMES: "eventos.now,studio.eventos.now",
   EMAIL_FROM_TRANSACTIONAL: "tickets@eventos.now",
+  WORKFLOWS_SVC: TEST_UNBOUND_FETCHER,
+  REALTIME: TEST_UNBOUND_FETCHER,
 };
 
 function buildProtectedApp(options: {

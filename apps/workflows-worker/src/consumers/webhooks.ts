@@ -13,6 +13,7 @@
 import { cents, isValidUuid, type LineItemKind } from "@eventos/ticketing-domain";
 import {
   validateAndNormalizeParams,
+  type AllocatedFulfillmentTicket,
   type OrderFulfillmentItem,
   type OrderFulfillmentParams,
 } from "../workflows/order-fulfillment";
@@ -77,6 +78,7 @@ export interface WebhookQueueMessage {
   readonly buyerPhoneE164?: string | undefined;
   readonly keyVersion?: number | undefined;
   readonly items?: readonly OrderFulfillmentItem[] | undefined;
+  readonly allocatedTickets?: readonly AllocatedFulfillmentTicket[] | undefined;
   readonly tickets?: readonly RefundTicketTarget[] | undefined;
 }
 
@@ -255,6 +257,64 @@ function parseOptionalItems(
   return { ok: true, items: parsed };
 }
 
+function parseOptionalAllocatedTickets(
+  rawAllocated: unknown,
+):
+  | { readonly ok: true; readonly allocatedTickets: readonly AllocatedFulfillmentTicket[] | undefined }
+  | { readonly ok: false; readonly reason: string } {
+  if (rawAllocated === undefined) {
+    return { ok: true, allocatedTickets: undefined };
+  }
+  if (
+    !Array.isArray(rawAllocated) ||
+    rawAllocated.length === 0 ||
+    rawAllocated.length > MAX_TICKETS_PER_ORDER
+  ) {
+    return { ok: false, reason: "invalid_allocated_tickets_array" };
+  }
+  const parsed: AllocatedFulfillmentTicket[] = [];
+  for (const entry of rawAllocated) {
+    if (!isRecord(entry)) return { ok: false, reason: "invalid_allocated_ticket_entry" };
+    const ticketId = readCleanString(entry, "ticketId", 64);
+    const qrNonceB64Url = readCleanString(entry, "qrNonceB64Url", 32);
+    if (!ticketId || !isValidUuid(ticketId) || !qrNonceB64Url || !B64URL_NONCE_RE.test(qrNonceB64Url)) {
+      return { ok: false, reason: "invalid_allocated_ticket_target" };
+    }
+    const releaseId = readCleanString(entry, "releaseId", 64);
+    if (Reflect.get(entry, "releaseId") !== undefined && (!releaseId || !isValidUuid(releaseId))) {
+      return { ok: false, reason: "invalid_allocated_release_id" };
+    }
+    const tierName = readCleanString(entry, "tierName", 120);
+    if (Reflect.get(entry, "tierName") !== undefined && !tierName) {
+      return { ok: false, reason: "invalid_allocated_tier_name" };
+    }
+    const rawKind: unknown = Reflect.get(entry, "kind");
+    if (rawKind !== undefined && (typeof rawKind !== "string" || !VALID_ITEM_KINDS.has(rawKind as LineItemKind))) {
+      return { ok: false, reason: "invalid_allocated_kind" };
+    }
+    const rawSeatLabel: unknown = Reflect.get(entry, "seatLabel");
+    let seatLabel: string | null | undefined;
+    if (rawSeatLabel === null) {
+      seatLabel = null;
+    } else if (rawSeatLabel !== undefined) {
+      const cleanSeat = readCleanString(entry, "seatLabel", 64);
+      if (!cleanSeat) {
+        return { ok: false, reason: "invalid_allocated_seat_label" };
+      }
+      seatLabel = cleanSeat;
+    }
+    parsed.push({
+      ticketId,
+      qrNonceB64Url,
+      ...(releaseId !== undefined ? { releaseId } : {}),
+      ...(tierName !== undefined ? { tierName } : {}),
+      ...(rawKind !== undefined ? { kind: rawKind as LineItemKind } : {}),
+      ...(seatLabel !== undefined ? { seatLabel } : {}),
+    });
+  }
+  return { ok: true, allocatedTickets: parsed };
+}
+
 function parseOptionalTickets(
   rawTickets: unknown,
 ):
@@ -400,6 +460,11 @@ function parseWebhookQueueMessage(raw: unknown): ParseMessageResult {
     return itemsResult;
   }
 
+  const allocatedTicketsResult = parseOptionalAllocatedTickets(Reflect.get(raw, "allocatedTickets"));
+  if (!allocatedTicketsResult.ok) {
+    return allocatedTicketsResult;
+  }
+
   const ticketsResult = parseOptionalTickets(Reflect.get(raw, "tickets"));
   if (!ticketsResult.ok) {
     return ticketsResult;
@@ -435,6 +500,9 @@ function parseWebhookQueueMessage(raw: unknown): ParseMessageResult {
       ...(buyerPhoneE164 !== undefined ? { buyerPhoneE164 } : {}),
       ...(keyVersion !== undefined ? { keyVersion } : {}),
       ...(itemsResult.items !== undefined ? { items: itemsResult.items } : {}),
+      ...(allocatedTicketsResult.allocatedTickets !== undefined
+        ? { allocatedTickets: allocatedTicketsResult.allocatedTickets }
+        : {}),
       ...(ticketsResult.tickets !== undefined ? { tickets: ticketsResult.tickets } : {}),
     },
   };
@@ -512,6 +580,7 @@ async function resolveParamsForFulfillment(
     totalCents: msg.amountCents,
     ...(msg.keyVersion !== undefined ? { keyVersion: msg.keyVersion } : {}),
     items: msg.items,
+    ...(msg.allocatedTickets !== undefined ? { allocatedTickets: msg.allocatedTickets } : {}),
   };
 }
 

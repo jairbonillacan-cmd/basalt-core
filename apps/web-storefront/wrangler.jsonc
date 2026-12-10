@@ -14,5 +14,15 @@
     "PUBLIC_APP_URL": "http://localhost:3000",
     "PUBLIC_API_URL": "http://127.0.0.1:8787",
     "PUBLIC_RT_URL": "ws://127.0.0.1:8788"
+  },
+  "env": {
+    "production": {
+      "vars": {
+        "ENVIRONMENT": "production",
+        "PUBLIC_APP_URL": "https://eventos.now",
+        "PUBLIC_API_URL": "https://api.eventos.now",
+        "PUBLIC_RT_URL": "wss://rt.eventos.now"
+      }
+    }
   }
 }

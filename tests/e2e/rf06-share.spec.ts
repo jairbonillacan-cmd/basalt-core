@@ -46,9 +46,9 @@ test.describe("@rf06-share — F1-008 Canvas 2D Share Generators (1080x1080 + 10
       requestedUrls.push(req.url());
     });
 
-    // 1. Abrir /tickets y verificar que el chunk ShareTicketDrawer NO se descarga en carga inicial
+    // 1. Abrir /tickets?demo=1 y verificar que el chunk ShareTicketDrawer NO se descarga en carga inicial
     await page.setViewportSize({ width: 1280, height: 900 });
-    await page.goto("/tickets", { waitUntil: "networkidle" });
+    await page.goto("/tickets?demo=1", { waitUntil: "networkidle" });
 
     await expect(page.getByRole("heading", { level: 1 })).toContainText("Mis boletos");
     await expect(page.getByTestId("share-ticket-drawer")).toHaveCount(0);

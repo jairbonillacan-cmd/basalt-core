@@ -1,5 +1,7 @@
+import { createExecutionContext, env } from "cloudflare:test";
 import { MoneyDomainError, generateUuidV7, type Cents } from "@eventos/ticketing-domain";
 import { describe, expect, it } from "vitest";
+import WorkflowsWorkerEntrypoint from "../index";
 import {
   ExportContainerDO,
   ExportContainerEngine,
@@ -377,5 +379,136 @@ describe("@rf05-refund — ExportContainerDO & Streaming RFC-4180 CSV (>10,000 r
       }),
     );
     expect(badEventIdRes.status).toBe(400);
+  });
+
+  it("@rf05-refund AUD2-10: returns 413 EXPORT_PAYLOAD_TOO_LARGE on oversized exports/rows/JSON body WITHOUT evicting existing cached tenant jobs", async () => {
+    const orgTenantA = generateUuidV7();
+    const orgTenantB = generateUuidV7();
+    const actorA = generateUuidV7();
+    const actorB = generateUuidV7();
+    const eventId = generateUuidV7();
+
+    const engine = new ExportContainerEngine({
+      signingSecretOverride: "aud2-10-export-bounded-secret-32-bytes-ok",
+      maxExportRows: 10,
+      maxTotalCacheBytes: 2_048,
+      maxRequestBodyBytes: 4_096,
+    });
+
+    // 1. Tenant A crea una exportación válida que entra en caché
+    const tenantAJob = await engine.runExportJob({
+      orgId: orgTenantA,
+      actorUserId: actorA,
+      eventId,
+      rows: generateMassiveOrderRows(2, eventId),
+    });
+    expect(tenantAJob.rowCount).toBe(2);
+
+    // 2. Tenant B intenta exportar más bytes que maxTotalCacheBytes -> 413 EXPORT_PAYLOAD_TOO_LARGE
+    const hugeRow: ExportOrderCsvRow = {
+      orderId: generateUuidV7(),
+      orderCode: "EV-HUGE-01",
+      eventId,
+      eventTitle: "X".repeat(2_500),
+      buyerName: "Attacker",
+      buyerEmailMasked: "a***@evil.mx",
+      status: "paid",
+      paymentMethod: "card",
+      ticketsCount: 1,
+      grossCents: 10_000,
+      organizerNetCents: 9_000,
+      platformFeeCents: 1_000,
+      rpCode: null,
+      createdAtIso: "2026-12-10T00:00:00.000Z",
+    };
+    await expect(
+      engine.runExportJob({
+        orgId: orgTenantB,
+        actorUserId: actorB,
+        eventId,
+        rows: [hugeRow],
+      }),
+    ).rejects.toMatchObject({
+      code: "EXPORT_PAYLOAD_TOO_LARGE",
+      status: 413,
+    });
+
+    // 3. Tenant B intenta exportar más filas que maxExportRows -> 413 EXPORT_PAYLOAD_TOO_LARGE
+    await expect(
+      engine.runExportJob({
+        orgId: orgTenantB,
+        actorUserId: actorB,
+        eventId,
+        rows: generateMassiveOrderRows(11, eventId),
+      }),
+    ).rejects.toMatchObject({
+      code: "EXPORT_PAYLOAD_TOO_LARGE",
+      status: 413,
+    });
+
+    // 4. POST HTTP con cuerpo JSON sobredimensionado -> 413 ANTES de JSON.parse
+    const oversizedJsonRes = await engine.handleFetch(
+      new Request("https://exports.eventos.now/internal/exports", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Org-Id": orgTenantB,
+          "X-Actor-User-Id": actorB,
+        },
+        body: JSON.stringify({ rows: [], padding: "Z".repeat(5_000) }),
+      }),
+    );
+    expect(oversizedJsonRes.status).toBe(413);
+    const oversizedJsonBody = (await oversizedJsonRes.json()) as { error: { code: string } };
+    expect(oversizedJsonBody.error.code).toBe("EXPORT_PAYLOAD_TOO_LARGE");
+
+    // 5. POST HTTP con > maxExportRows -> 413 EXPORT_PAYLOAD_TOO_LARGE
+    const tooManyRowsRes = await engine.handleFetch(
+      new Request("https://exports.eventos.now/internal/exports", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Org-Id": orgTenantB,
+          "X-Actor-User-Id": actorB,
+        },
+        body: JSON.stringify({ rows: Array.from({ length: 11 }, () => ({})) }),
+      }),
+    );
+    expect(tooManyRowsRes.status).toBe(413);
+
+    // 6. INVARIANTE AUD2-10: El trabajo en caché de Tenant A sigue 100% intacto y descargable (CERO evicción!)
+    const stillThere = engine.getExportJob(orgTenantA, tenantAJob.jobId);
+    expect(stillThere.jobId).toBe(tenantAJob.jobId);
+    const downloadA = await engine.handleFetch(
+      new Request(tenantAJob.downloadUrl, {
+        method: "GET",
+        headers: { "X-Org-Id": orgTenantA },
+      }),
+    );
+    expect(downloadA.status).toBe(200);
+    const csvTextA = await downloadA.text();
+    expect(csvTextA).toContain("EV-2026-10000");
+  });
+
+  it("Finding #1 Ratchet: WorkflowsWorkerEntrypoint.runMassiveExport delegates to ExportContainerDO per org and returns StudioExportJobDto shape", async () => {
+    const orgId = generateUuidV7();
+    const actorUserId = generateUuidV7();
+    const eventId = generateUuidV7();
+    const entrypoint = new WorkflowsWorkerEntrypoint(createExecutionContext(), env);
+    const job = await entrypoint.runMassiveExport({
+      orgId,
+      actorUserId,
+      eventId,
+      kind: "orders_csv",
+      rows: Array.from(generateMassiveOrderRows(12, eventId)),
+    });
+
+    expect(job.organizationId).toBe(orgId);
+    expect(job.eventId).toBe(eventId);
+    expect(job.actorUserId).toBe(actorUserId);
+    expect(job.status).toBe("completed");
+    expect(job.rowCount).toBe(12);
+    expect(job.sha256Hex).toMatch(/^[a-f0-9]{64}$/);
+    expect(job.downloadUrl).toContain(`/internal/exports/${job.jobId}/download`);
   });
 });

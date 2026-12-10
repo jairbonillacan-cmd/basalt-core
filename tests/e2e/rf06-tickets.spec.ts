@@ -20,9 +20,9 @@ test.describe("@rf06-tickets — F1-007 Billetera Digital /tickets (QR SVG Ed255
     expect(ssrRes.headers()["cache-control"]).toBe("private, no-store");
     expect(ssrRes.headers()["set-cookie"]).toBeUndefined();
 
-    // 2. Render en desktop 1280x900
+    // 2. Render en desktop 1280x900 (modo demo explícito permitido únicamente en preview/dev local)
     await page.setViewportSize({ width: 1280, height: 900 });
-    await page.goto("/tickets", { waitUntil: "networkidle" });
+    await page.goto("/tickets?demo=1", { waitUntil: "networkidle" });
 
     await expect(page.getByRole("heading", { level: 1 })).toContainText("Mis boletos");
     await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", "noindex, nofollow");
@@ -136,5 +136,97 @@ test.describe("@rf06-tickets — F1-007 Billetera Digital /tickets (QR SVG Ed255
     expect(axeEmpty.violations).toEqual([]);
 
     expect(consoleErrors).toEqual([]);
+  });
+
+  test("@rf06-tickets AUD1-07 fetches /api/v1/me/tickets with credentials, renders sign-in CTA on 401 and empty state on [] without leaking demo tickets", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    // 1. Sin sesión (401) -> CTA de inicio de sesión hacia /login?redirectTo=/tickets, cero boletos demo
+    await page.route("**/api/v1/me/tickets", async (route) => {
+      await route.fulfill({
+        status: 401,
+        contentType: "application/json",
+        body: JSON.stringify({ error: { code: "UNAUTHORIZED", message: "Inicia sesión." } }),
+      });
+    });
+
+    await page.goto("/tickets", { waitUntil: "networkidle" });
+    await expect(page.getByTestId("wallet-signin-cta")).toBeVisible();
+    await expect(page.getByTestId("wallet-signin-link")).toHaveAttribute(
+      "href",
+      "/login?redirectTo=/tickets",
+    );
+    await expect(page.locator('article svg[role="img"][data-qr-version]')).toHaveCount(0);
+    await expect(page.getByText("$21,142.86 MXN")).toHaveCount(0);
+
+    const axeUnauth = await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+      .analyze();
+    expect(axeUnauth.violations).toEqual([]);
+
+    // 2. Sesión autenticada con 0 boletos (200 { tickets: [] }) -> EmptyState, jamás boletos demo
+    await page.unroute("**/api/v1/me/tickets");
+    await page.route("**/api/v1/me/tickets", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ tickets: [] }),
+      });
+    });
+
+    await page.goto("/tickets", { waitUntil: "networkidle" });
+    await expect(
+      page.getByRole("heading", { level: 3, name: "Aún no tienes boletos próximos" }),
+    ).toBeVisible();
+    await expect(page.getByText("$21,142.86 MXN")).toHaveCount(0);
+
+    // 3. Sesión autenticada con boleto real retornado por /api/v1/me/tickets
+    await page.unroute("**/api/v1/me/tickets");
+    await page.route("**/api/v1/me/tickets", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          tickets: [
+            {
+              id: "019b04a2-8c1e-7a21-b410-9f4a20269999",
+              orderCode: "EV-2026-API1",
+              eventId: "019b04a2-8c1e-7a21-b410-9f4a20260101",
+              eventSlug: "solaris-sessions-vinicola-el-marques",
+              eventTitle: "Solaris Sessions · Boleto Autenticado",
+              organizerName: "Solaris MX",
+              tierLabel: "Acceso General · API",
+              holderName: "Usuario Autenticado",
+              venue: "Vinícola El Marqués · Querétaro",
+              city: "Querétaro",
+              month: "DIC",
+              day: "19",
+              dateLabel: "Sáb 19 Dic · 4:00 PM",
+              shortCode: "EV-API1-QRO",
+              status: "valid",
+              scope: "upcoming",
+              qrPayload:
+                "v1.AZsEooweeiG0EJ9KICaQAQ.AZsEooweeiE.1.obLD1OX2Bxg.4cHhbvIg8E-9fd9Z4ZzAv0x_f65GbuQbfB9JjMiYUs5xre4FWtF1G1R3-AAjALZSic68mo1PJOgG1bIPSA5kCw",
+              keyVersion: 1,
+              subtotalCents: 95000,
+              serviceFeeCents: 5950,
+              vatCents: 952,
+              totalPaidCents: 101902,
+              paymentMethodLabel: "SPEI · Verificado",
+            },
+          ],
+        }),
+      });
+    });
+
+    await page.goto("/tickets", { waitUntil: "networkidle" });
+    await expect(
+      page.getByRole("heading", { level: 3, name: "Solaris Sessions · Boleto Autenticado" }),
+    ).toBeVisible();
+    await expect(page.getByTestId("wallet-order-summary")).toContainText("$1,019.02 MXN");
+    expect(pageErrors).toEqual([]);
   });
 });

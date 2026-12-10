@@ -11,7 +11,7 @@
  * 5. Cero PII y cero secretos/cabeceras de firma en logs JSON estructurados.
  */
 
-import { generateUuidV7, isValidUuid } from "@eventos/ticketing-domain";
+import { cents, generateUuidV7, isValidUuid } from "@eventos/ticketing-domain";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { verifyStripeWebhookSignature } from "../../adapters/stripe";
@@ -24,6 +24,8 @@ import type {
   OnOrderDisputedCallback,
   OnOrderPaidCallback,
   OnOrderRefundedCallback,
+  OnResalePaymentFailedCallback,
+  OnResalePaymentSettledCallback,
   StoredWebhookEventRecord,
   WebhookInFlightResult,
 } from "../v1/checkout";
@@ -37,6 +39,8 @@ export interface StripeWebhookHandlerOptions {
   readonly onOrderPaid?: OnOrderPaidCallback | undefined;
   readonly onOrderDisputed?: OnOrderDisputedCallback | undefined;
   readonly onOrderRefunded?: OnOrderRefundedCallback | undefined;
+  readonly onResalePaymentSettled?: OnResalePaymentSettledCallback | undefined;
+  readonly onResalePaymentFailed?: OnResalePaymentFailedCallback | undefined;
   readonly toleranceSeconds?: number | undefined;
   readonly now?: (() => number) | undefined;
 }
@@ -78,6 +82,13 @@ function readMetadataOrderId(obj: Record<string, unknown>): string | undefined {
   if (!isPlainRecord(meta)) return undefined;
   const orderId = readStringField(meta, "order_id");
   return orderId && isValidUuid(orderId) ? orderId : undefined;
+}
+
+function readMetadataResaleOrderId(obj: Record<string, unknown>): string | undefined {
+  const meta: unknown = Reflect.get(obj, "metadata");
+  if (!isPlainRecord(meta)) return undefined;
+  const resaleOrderId = readStringField(meta, "resale_order_id");
+  return resaleOrderId && isValidUuid(resaleOrderId) ? resaleOrderId : undefined;
 }
 
 function resolveRequestId(c: Context<CheckoutAppEnv>): string {
@@ -363,6 +374,88 @@ export function createStripeWebhookHandler(options: StripeWebhookHandlerOptions)
 
         const order = lookup.order;
         if (!order) {
+          const resaleOrderId = readMetadataResaleOrderId(dataObject);
+          if (resaleOrderId && options.onResalePaymentSettled) {
+            if (amountReceived === undefined || !currency) {
+              inFlightResult = {
+                ok: false,
+                status: 422,
+                code: "AMOUNT_MISMATCH",
+                message: "Monto o moneda ausentes para liquidar la reventa oficial.",
+                retryable: false,
+              };
+              return webhookErrorResponse(
+                c,
+                422,
+                "AMOUNT_MISMATCH",
+                "Monto o moneda ausentes para liquidar la reventa oficial.",
+                false,
+              );
+            }
+            const settled = await options.onResalePaymentSettled(
+              {
+                resaleOrderId,
+                provider: "stripe",
+                externalEventId,
+                externalTxId: piId ?? externalEventId,
+                receivedAmountCents: cents(amountReceived),
+                currency: currency.toUpperCase(),
+                paidAt: nowIso,
+                paidAtMs: nowMs,
+              },
+              c.env,
+            );
+            if (settled.handled) {
+              if (!settled.ok) {
+                inFlightResult = {
+                  ok: false,
+                  status: settled.status,
+                  code: settled.code,
+                  message: settled.message,
+                  retryable: settled.retryable,
+                };
+                return webhookErrorResponse(
+                  c,
+                  settled.status,
+                  settled.code,
+                  settled.message,
+                  settled.retryable,
+                );
+              }
+              recordToPersist = {
+                id: generateUuidV7(nowMs),
+                provider: "stripe",
+                externalEventId,
+                eventType,
+                orderId: resaleOrderId,
+                processedAt: nowIso,
+              };
+              inFlightResult = {
+                ok: true,
+                eventId: externalEventId,
+                eventType,
+                orderId: resaleOrderId,
+                orderStatus: "paid",
+              };
+              c.header("X-Request-Id", requestId);
+              c.header("Cache-Control", "private, no-store");
+              return c.json(
+                {
+                  ok: true,
+                  deduplicated: false,
+                  provider: "stripe",
+                  eventId: externalEventId,
+                  eventType,
+                  resaleOrderId,
+                  listingId: settled.listingId,
+                  newTicketId: settled.newTicketId,
+                  orderStatus: "paid",
+                },
+                200,
+              );
+            }
+          }
+
           recordToPersist = {
             id: generateUuidV7(nowMs),
             provider: "stripe",
@@ -468,6 +561,7 @@ export function createStripeWebhookHandler(options: StripeWebhookHandlerOptions)
                 applicationFeeCents: order.applicationFeeCents,
                 organizerNetCents: order.organizerNetCents,
                 rpCode: order.rpCode,
+                buyerUserId: order.buyerUserId ?? null,
                 buyerEmail: order.buyerEmail,
                 buyerName: order.buyerName,
                 paidAt: nowIso,
@@ -561,6 +655,21 @@ export function createStripeWebhookHandler(options: StripeWebhookHandlerOptions)
             requestId,
             timestamp: nowIso,
           });
+        } else if (!order) {
+          const resaleOrderId = readMetadataResaleOrderId(dataObject);
+          if (resaleOrderId && options.onResalePaymentFailed) {
+            await options.onResalePaymentFailed(
+              {
+                resaleOrderId,
+                provider: "stripe",
+                externalEventId,
+                reason: targetStatus,
+                failedAt: nowIso,
+                failedAtMs: nowMs,
+              },
+              c.env,
+            );
+          }
         }
 
         recordToPersist = {

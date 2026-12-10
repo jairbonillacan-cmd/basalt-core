@@ -18,6 +18,8 @@ import {
   DEMO_WALLET_TICKETS,
   computeWalletOrderSummary,
   filterWalletTicketsByScope,
+  isDemoFallbackEligible,
+  parseWalletTicketsResponse,
   type WalletTabScope,
   type WalletTicketPass,
 } from "./wallet-data";
@@ -87,15 +89,35 @@ function TicketQrSvg({ payload, label, sizePx, className }: TicketQrSvgProps) {
   );
 }
 
+type WalletLoadState = "loading" | "ready" | "unauthenticated" | "error";
+
+function resolveMeTicketsUrl(): string {
+  const configured = import.meta.env.VITE_API_CORE_URL;
+  if (typeof configured === "string" && configured.trim().length > 0) {
+    return `${configured.trim().replace(/\/+$/, "")}/api/v1/me/tickets`;
+  }
+  return "/api/v1/me/tickets";
+}
+
 export interface TicketsWalletViewProps {
   readonly initialTickets?: readonly WalletTicketPass[] | undefined;
   readonly forceEmpty?: boolean | undefined;
+  readonly demoMode?: boolean | undefined;
 }
 
 export default function TicketsWalletView({
-  initialTickets = DEMO_WALLET_TICKETS,
+  initialTickets,
   forceEmpty = false,
+  demoMode = false,
 }: TicketsWalletViewProps) {
+  const hasExplicitTickets = initialTickets !== undefined;
+  const [fetchedTickets, setFetchedTickets] = useState<readonly WalletTicketPass[]>(
+    () => initialTickets ?? [],
+  );
+  const [loadState, setLoadState] = useState<WalletLoadState>(() =>
+    forceEmpty || hasExplicitTickets ? "ready" : "loading",
+  );
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [scope, setScope] = useState<WalletTabScope>("upcoming");
   const [gateBrightness, setGateBrightness] = useState(false);
   const [focusedTicketId, setFocusedTicketId] = useState<string | null>(null);
@@ -106,9 +128,84 @@ export default function TicketsWalletView({
 
   useEffect(() => {
     if (forceEmpty) {
+      setFetchedTickets([]);
+      setLoadState("ready");
+      return;
+    }
+    if (hasExplicitTickets) {
+      setFetchedTickets(initialTickets ?? []);
+      setLoadState("ready");
+      return;
+    }
+
+    const isDev = Boolean(import.meta.env.DEV);
+    const hostname = typeof window !== "undefined" ? window.location.hostname : undefined;
+    const demoEligible = isDemoFallbackEligible({
+      isDev,
+      demoRequested: demoMode,
+      hostname,
+    });
+
+    if (demoMode && demoEligible) {
+      setFetchedTickets(DEMO_WALLET_TICKETS);
+      setLoadState("ready");
+      return;
+    }
+
+    const controller = new AbortController();
+    setLoadState("loading");
+
+    void fetch(resolveMeTicketsUrl(), {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (controller.signal.aborted) return;
+        if (res.status === 401 || res.status === 403) {
+          setFetchedTickets([]);
+          setLoadState("unauthenticated");
+          return;
+        }
+        if (res.ok) {
+          const payload: unknown = await res.json().catch(() => null);
+          const parsed = parseWalletTicketsResponse(payload);
+          if (parsed !== null) {
+            setFetchedTickets(parsed);
+            setLoadState("ready");
+            return;
+          }
+        }
+        if (isDev) {
+          setFetchedTickets(DEMO_WALLET_TICKETS);
+          setLoadState("ready");
+        } else {
+          setFetchedTickets([]);
+          setLoadState("error");
+        }
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        if (isDev) {
+          setFetchedTickets(DEMO_WALLET_TICKETS);
+          setLoadState("ready");
+        } else {
+          setFetchedTickets([]);
+          setLoadState("error");
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [demoMode, forceEmpty, hasExplicitTickets, initialTickets, reloadNonce]);
+
+  useEffect(() => {
+    if (forceEmpty || loadState !== "ready") {
       setGateBrightness(false);
     }
-  }, [forceEmpty]);
+  }, [forceEmpty, loadState]);
 
   const releaseWakeLock = useCallback(() => {
     const sentinel = wakeLockRef.current;
@@ -147,8 +244,8 @@ export default function TicketsWalletView({
   }, [gateBrightness, releaseWakeLock]);
 
   const activeTickets = useMemo<readonly WalletTicketPass[]>(
-    () => (forceEmpty ? [] : initialTickets),
-    [forceEmpty, initialTickets],
+    () => (forceEmpty ? [] : hasExplicitTickets ? (initialTickets ?? []) : fetchedTickets),
+    [fetchedTickets, forceEmpty, hasExplicitTickets, initialTickets],
   );
 
   const summary = useMemo(() => computeWalletOrderSummary(activeTickets), [activeTickets]);
@@ -272,8 +369,83 @@ export default function TicketsWalletView({
         </div>
       </header>
 
-      {/* Panel de Alto Contraste para Escaneo en Puerta (MWG component-specific-light-dark-theme) */}
-      {gateBrightness && spotlightTicket ? (
+      {loadState === "loading" ? (
+        <Surface
+          elevation="low"
+          aria-busy="true"
+          data-testid="wallet-loading-state"
+          className="min-h-56 p-6 text-center"
+        >
+          <p className="m-0 text-sm text-[var(--ev-secondary)]">
+            Cargando tus boletos verificados…
+          </p>
+        </Surface>
+      ) : loadState === "unauthenticated" ? (
+        <Surface
+          elevation="low"
+          data-testid="wallet-signin-cta"
+          className="min-w-0 space-y-4 p-6 text-center sm:p-8"
+        >
+          <div className="mx-auto max-w-md space-y-2">
+            <h2 className="m-0 text-lg font-bold text-[var(--ev-on-bg)]">
+              Inicia sesión para ver tus boletos
+            </h2>
+            <p className="m-0 text-sm leading-relaxed text-[var(--ev-secondary)]">
+              Accede con tu correo, Passkey, Apple o Google para abrir tu billetera y vincular
+              compras realizadas como invitado.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+            <a
+              href="/login?redirectTo=/tickets"
+              data-testid="wallet-signin-link"
+              className="ev-btn inline-flex min-h-11 items-center justify-center rounded-full bg-[var(--ev-primary)] px-6 py-2.5 text-sm font-semibold text-[var(--ev-on-primary)] no-underline shadow-[var(--ev-shadow-xs)]"
+            >
+              Iniciar sesión
+            </a>
+            <Link
+              to="/"
+              className="ev-btn inline-flex min-h-11 items-center justify-center rounded-full border border-[var(--ev-outline-variant)] bg-transparent px-5 py-2.5 text-sm font-medium text-[var(--ev-on-bg)] no-underline"
+            >
+              Explorar cartelera
+            </Link>
+          </div>
+        </Surface>
+      ) : loadState === "error" ? (
+        <Surface
+          elevation="low"
+          data-testid="wallet-error-state"
+          className="min-w-0 space-y-4 p-6 text-center sm:p-8"
+        >
+          <div className="mx-auto max-w-md space-y-2">
+            <h2 className="m-0 text-lg font-bold text-[var(--ev-on-bg)]">
+              No pudimos cargar tu billetera
+            </h2>
+            <p className="m-0 text-sm leading-relaxed text-[var(--ev-secondary)]">
+              Verifica tu conexión o vuelve a iniciar sesión para consultar tus boletos emitidos.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+            <Button
+              variant="primary"
+              size="md"
+              shape="pill"
+              onClick={() => setReloadNonce((n) => n + 1)}
+            >
+              Reintentar
+            </Button>
+            <a
+              href="/login?redirectTo=/tickets"
+              className="ev-btn inline-flex min-h-11 items-center justify-center rounded-full border border-[var(--ev-outline-variant)] bg-transparent px-5 py-2.5 text-sm font-medium text-[var(--ev-on-bg)] no-underline"
+            >
+              Iniciar sesión
+            </a>
+          </div>
+        </Surface>
+      ) : (
+        <>
+          {/* Panel de Alto Contraste para Escaneo en Puerta (MWG component-specific-light-dark-theme) */}
+          {gateBrightness && spotlightTicket ? (
         <section
           aria-labelledby="gate-brightness-heading"
           data-testid="gate-brightness-panel"
@@ -569,6 +741,8 @@ export default function TicketsWalletView({
           />
         </Suspense>
       ) : null}
+        </>
+      )}
     </section>
   );
 }

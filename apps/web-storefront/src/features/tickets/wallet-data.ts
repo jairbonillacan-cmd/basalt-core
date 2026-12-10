@@ -165,6 +165,140 @@ export const DEMO_WALLET_TICKETS: readonly WalletTicketPass[] = [
   },
 ];
 
+const MONTHS_ES = [
+  "ENE",
+  "FEB",
+  "MAR",
+  "ABR",
+  "MAY",
+  "JUN",
+  "JUL",
+  "AGO",
+  "SEP",
+  "OCT",
+  "NOV",
+  "DIC",
+] as const;
+
+export function isDemoFallbackEligible(options: {
+  readonly isDev: boolean;
+  readonly demoRequested: boolean;
+  readonly hostname?: string | undefined;
+}): boolean {
+  if (options.isDev) return true;
+  if (!options.demoRequested) return false;
+  const host = (options.hostname ?? "").trim().toLowerCase();
+  return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+}
+
+function readNonEmptyString(obj: object, ...keys: readonly string[]): string | null {
+  for (const key of keys) {
+    const value: unknown = Reflect.get(obj, key);
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+  return null;
+}
+
+function readNonNegSafeInt(obj: object, key: string): number {
+  const value: unknown = Reflect.get(obj, key);
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+function normalizeTicketPassStatus(raw: string | null): TicketPassStatus {
+  switch (raw) {
+    case "valid":
+    case "scanned":
+    case "courtesy":
+    case "vip-table":
+    case "transferred":
+    case "revoked":
+      return raw;
+    case "checked_in":
+      return "scanned";
+    case "refunded":
+      return "revoked";
+    default:
+      return "valid";
+  }
+}
+
+/**
+ * Parsea la respuesta `{ tickets: ... }` de `GET /api/v1/me/tickets` con validación estricta.
+ * Retorna `null` si el payload no tiene la forma esperada; acepta listas vacías `[]`.
+ */
+export function parseWalletTicketsResponse(payload: unknown): readonly WalletTicketPass[] | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+  const rawTickets: unknown = Reflect.get(payload, "tickets");
+  if (!Array.isArray(rawTickets)) return null;
+
+  const parsed: WalletTicketPass[] = [];
+  for (const item of rawTickets) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const id = readNonEmptyString(item, "id", "ticketId");
+    const eventTitle = readNonEmptyString(item, "eventTitle");
+    const qrPayload = readNonEmptyString(item, "qrPayload", "qrPayloadV1");
+    if (!id || !eventTitle || !qrPayload) continue;
+
+    const status = normalizeTicketPassStatus(readNonEmptyString(item, "uiStatus", "status"));
+    const rawScope = readNonEmptyString(item, "scope");
+    const scope: WalletTabScope =
+      rawScope === "upcoming" || rawScope === "past"
+        ? rawScope
+        : status === "scanned" || status === "revoked" || status === "transferred"
+          ? "past"
+          : "upcoming";
+
+    const startsAtRaw = readNonEmptyString(item, "startsAtIso", "startsAt");
+    const startsAtDate = startsAtRaw ? new Date(startsAtRaw) : null;
+    const validDate = startsAtDate && !Number.isNaN(startsAtDate.getTime()) ? startsAtDate : null;
+    const month =
+      readNonEmptyString(item, "month") ??
+      (validDate ? (MONTHS_ES[validDate.getUTCMonth()] ?? "EVT") : "EVT");
+    const day =
+      readNonEmptyString(item, "day") ??
+      (validDate ? String(validDate.getUTCDate()).padStart(2, "0") : "--");
+
+    const keyVersionRaw: unknown = Reflect.get(item, "keyVersion");
+    const keyVersion =
+      typeof keyVersionRaw === "number" &&
+      Number.isSafeInteger(keyVersionRaw) &&
+      keyVersionRaw >= 1
+        ? keyVersionRaw
+        : 1;
+
+    parsed.push({
+      id,
+      orderCode: readNonEmptyString(item, "orderCode") ?? id.slice(0, 12).toUpperCase(),
+      eventId: readNonEmptyString(item, "eventId") ?? id,
+      eventSlug: readNonEmptyString(item, "eventSlug") ?? "eventos",
+      eventTitle,
+      organizerName: readNonEmptyString(item, "organizerName") ?? "eventos.now",
+      tierLabel: readNonEmptyString(item, "tierLabel", "tierName") ?? "Acceso General",
+      holderName: readNonEmptyString(item, "holderName") ?? "Asistente",
+      venue: readNonEmptyString(item, "venue", "venueName") ?? "Por confirmar",
+      city: readNonEmptyString(item, "city") ?? "México",
+      month,
+      day,
+      dateLabel: readNonEmptyString(item, "dateLabel", "eventDateLabel") ?? `${day} ${month}`,
+      seatLabel: readNonEmptyString(item, "seatLabel") ?? undefined,
+      shortCode: readNonEmptyString(item, "shortCode", "serialNumber") ?? id.slice(0, 10).toUpperCase(),
+      status,
+      stampSublabel: readNonEmptyString(item, "stampSublabel") ?? undefined,
+      scope,
+      qrPayload,
+      keyVersion,
+      subtotalCents: readNonNegSafeInt(item, "subtotalCents"),
+      serviceFeeCents: readNonNegSafeInt(item, "serviceFeeCents"),
+      vatCents: readNonNegSafeInt(item, "vatCents"),
+      totalPaidCents: readNonNegSafeInt(item, "totalPaidCents"),
+      paymentMethodLabel: readNonEmptyString(item, "paymentMethodLabel") ?? "Orden verificada",
+    });
+  }
+  return parsed;
+}
+
 export function filterWalletTicketsByScope(
   tickets: readonly WalletTicketPass[],
   scope: WalletTabScope,

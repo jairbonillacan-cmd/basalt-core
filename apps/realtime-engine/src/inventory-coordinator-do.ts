@@ -42,6 +42,12 @@ export type CreateHoldResult =
       readonly conflictUnitId?: string;
     };
 
+export interface ExtendHoldResult {
+  readonly extended: boolean;
+  readonly expiresAtMs?: number;
+  readonly reason?: string;
+}
+
 export interface DeltaLogEntry {
   readonly seq: number;
   readonly delta: {
@@ -82,6 +88,8 @@ const MAX_DELTA_LOG_ROWS = 2_000;
 const MAX_HOLD_ITEMS = 20;
 const MAX_HOLD_TOTAL_QTY = 50;
 const MAX_HOLD_ID_LEN = 128;
+const MIN_EXTEND_HOLD_TTL_SECONDS = 60;
+const MAX_EXTEND_HOLD_TTL_SECONDS = 86_400;
 
 export class InventoryCoordinatorDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -488,6 +496,75 @@ export class InventoryCoordinatorDO extends DurableObject<Env> {
       await this.syncNextAlarm();
     }
     return out;
+  }
+
+  /**
+   * Extiende atómicamente el TTL de un hold activo (ej. ventana SPEI de 24h) en SQLite síncrono.
+   * Valida que el hold siga activo, no esté expirado ni finalizado, acota `newTtlSeconds` a [60..86400]
+   * y reprograma la DO Alarm sin introducir `await` dentro de `transactionSync`.
+   */
+  async extendHold(holdToken: string, newTtlSeconds: number): Promise<ExtendHoldResult> {
+    if (
+      typeof holdToken !== "string" ||
+      holdToken.length === 0 ||
+      holdToken.length > MAX_HOLD_ID_LEN ||
+      typeof newTtlSeconds !== "number" ||
+      !Number.isFinite(newTtlSeconds) ||
+      newTtlSeconds <= 0
+    ) {
+      return { extended: false, reason: "INVALID_EXTEND_REQUEST" };
+    }
+
+    const clampedTtlSeconds = Math.max(
+      MIN_EXTEND_HOLD_TTL_SECONDS,
+      Math.min(MAX_EXTEND_HOLD_TTL_SECONDS, Math.trunc(newTtlSeconds)),
+    );
+    const nowMs = Date.now();
+    const candidateExpiresAtMs = nowMs + clampedTtlSeconds * 1_000;
+    let alarmNeedsSync = false;
+
+    const result = this.ctx.storage.transactionSync<ExtendHoldResult>(() => {
+      const finalizedRows = this.ctx.storage.sql
+        .exec<{ order_id: string }>(
+          "SELECT order_id FROM finalized_holds WHERE hold_id = ?",
+          holdToken,
+        )
+        .toArray();
+      if (finalizedRows.length > 0) {
+        return { extended: false, reason: "HOLD_ALREADY_FINALIZED" };
+      }
+
+      const activeRows = this.ctx.storage.sql
+        .exec<{ expires_at: number }>(
+          "SELECT expires_at FROM active_holds WHERE hold_id = ?",
+          holdToken,
+        )
+        .toArray();
+      if (activeRows.length === 0) {
+        return { extended: false, reason: "HOLD_NOT_FOUND" };
+      }
+
+      const currentExpiresAtMs = Number(activeRows[0]!.expires_at);
+      if (currentExpiresAtMs <= nowMs) {
+        this.releaseHoldSync(holdToken, nowMs);
+        alarmNeedsSync = true;
+        return { extended: false, reason: "HOLD_EXPIRED" };
+      }
+
+      const nextExpiresAtMs = Math.max(currentExpiresAtMs, candidateExpiresAtMs);
+      this.ctx.storage.sql.exec(
+        "UPDATE active_holds SET expires_at = ? WHERE hold_id = ?",
+        nextExpiresAtMs,
+        holdToken,
+      );
+      alarmNeedsSync = true;
+      return { extended: true, expiresAtMs: nextExpiresAtMs };
+    });
+
+    if (alarmNeedsSync) {
+      await this.syncNextAlarm();
+    }
+    return result;
   }
 
   /**

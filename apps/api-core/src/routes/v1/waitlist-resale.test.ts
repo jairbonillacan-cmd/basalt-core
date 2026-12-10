@@ -15,6 +15,7 @@ import {
 } from "@eventos/ticketing-domain";
 import { Hono } from "hono";
 import { describe, expect, it, vi } from "vitest";
+import { TEST_UNBOUND_FETCHER } from "../../test-env-helpers";
 import {
   InMemoryAuthStore,
   SESSION_COOKIE_NAME,
@@ -25,6 +26,7 @@ import {
 import type { OrgRole } from "../../auth/types";
 import { createStaffStore } from "./staff";
 import {
+  RESALE_RESERVATION_TTL_MS,
   TRANSFER_INVITE_TTL_MS,
   WAITLIST_CLAIM_TTL_MS,
   createWaitlistResaleRoutes,
@@ -35,6 +37,7 @@ import {
   type StoredManagedTicket,
   type TicketNonceRevokedEvent,
   type WaitlistNotifyBatchItem,
+  type WaitlistResaleController,
   type WaitlistResaleEventSeed,
   type WaitlistResaleRoutesOptions,
   type WaitlistResaleStore,
@@ -55,6 +58,8 @@ function createTestEnv(
     BETTER_AUTH_URL: "http://127.0.0.1:8787",
     TURNSTILE_ALLOWED_HOSTNAMES: "eventos.now,studio.eventos.now",
     EMAIL_FROM_TRANSACTIONAL: "tickets@eventos.now",
+    WORKFLOWS_SVC: TEST_UNBOUND_FETCHER,
+    REALTIME: TEST_UNBOUND_FETCHER,
   };
   return extra ? Object.assign(base, extra) : base;
 }
@@ -90,10 +95,14 @@ async function createWaitlistResaleHarness(opts?: {
 
   const dispatchedWaitlistBatches: Array<readonly WaitlistNotifyBatchItem[]> = [];
   const revocationEvents: TicketNonceRevokedEvent[] = [];
+  let controller: WaitlistResaleController | null = null;
 
   const routeOptions: WaitlistResaleRoutesOptions = {
     authService,
     store: waitlistStore,
+    onControllerReady: (ctrl) => {
+      controller = ctrl;
+    },
     resolveEventSigningKey: opts?.resolveEventSigningKey,
     ...(opts?.turnstile !== undefined ? { turnstile: opts.turnstile } : {}),
     ...(opts?.omitWaitlistCallback
@@ -317,6 +326,7 @@ async function createWaitlistResaleHarness(opts?: {
 
   return {
     app,
+    controller: controller!,
     waitlistStore,
     staffStore,
     walletsStore,
@@ -616,7 +626,8 @@ describe("@rf07-transfer-resale - F2-005 Waitlist FIFO, Transfer 1-a-1 Ed25519 &
       },
     ]);
 
-    // 3. Carrera Promise.all de 5 compradores simultáneos sobre el mismo listing -> 1x 200, 4x 409
+    // 3. AUD1-01 / AUD2-01 (Fase 1): Carrera Promise.all de 5 compradores simultáneos -> 1x 202 pending_payment, 4x 409
+    //    Fase 1 NUNCA firma QR, NUNCA revoca boleto del vendedor y NUNCA retorna qrPayload!
     const raceResponses = await Promise.all(
       buyers.map((buyer, idx) =>
         h.app.request(
@@ -637,20 +648,26 @@ describe("@rf07-transfer-resale - F2-005 Waitlist FIFO, Transfer 1-a-1 Ed25519 &
     );
 
     const statuses = raceResponses.map((r) => r.status).sort((a, b) => a - b);
-    expect(statuses).toEqual([200, 409, 409, 409, 409]);
+    expect(statuses).toEqual([202, 409, 409, 409, 409]);
 
-    const winnerIdx = raceResponses.findIndex((r) => r.status === 200);
+    const winnerIdx = raceResponses.findIndex((r) => r.status === 202);
     expect(winnerIdx).toBeGreaterThanOrEqual(0);
     const winnerBuyer = buyers[winnerIdx]!;
-    const winnerBody = (await raceResponses[winnerIdx]!.json()) as ResalePurchaseResponseDto;
+    const winnerRawText = await raceResponses[winnerIdx]!.text();
+    const winnerBody = JSON.parse(winnerRawText) as ResalePurchaseResponseDto;
 
-    expect(winnerBody.status).toBe("sold");
+    expect(winnerBody.status).toBe("pending_payment");
     expect(winnerBody.buyerUserId).toBe(winnerBuyer.userId);
-    expect(winnerBody.oldTicketId).toBe(ticket.ticketId);
-    expect(winnerBody.newTicketId).not.toBe(ticket.ticketId);
-    expect(winnerBody.qrNonce).not.toBe(oldQrNonce);
-    expect(winnerBody.oldQrNonceRevoked).toBe(true);
+    expect(winnerBody.listingId).toBe(listBody.listingId);
+    expect(winnerBody.askingPriceCents).toBe(150_000);
     expect(winnerBody.idempotentReplay).toBe(false);
+    expect(winnerRawText).not.toContain("qrPayload");
+    expect(winnerRawText).not.toContain("qrNonce");
+    // Boleto del vendedor sigue en "listed_for_resale" y su QR NO ha sido revocado antes del webhook
+    expect(h.waitlistStore.getTicketById(ticket.ticketId)?.status).toBe("listed_for_resale");
+    expect(h.waitlistStore.isNonceRevoked(h.eventAId, oldQrNonce)).toBe(false);
+    expect(h.waitlistStore.getResaleListingById(listBody.listingId)?.status).toBe("reserved");
+    expect(h.revocationEvents).toHaveLength(0);
 
     // Los 4 perdedores reciben 409 RESALE_LISTING_NOT_AVAILABLE con RFC 9457 válido
     for (let i = 0; i < raceResponses.length; i += 1) {
@@ -662,17 +679,49 @@ describe("@rf07-transfer-resale - F2-005 Waitlist FIFO, Transfer 1-a-1 Ed25519 &
       );
     }
 
-    // 4. Nuevo QR firmado Ed25519 real + revocación inmediata del QR antiguo en staff y wallet
+    // 4. AUD1-01 / AUD2-01 (Fase 2): Monto manipulado en webhook -> 422 AMOUNT_MISMATCH sin revocar boleto
+    const tamperedSettlement = await h.controller.completeResalePurchaseFromWebhook({
+      resaleOrderId: winnerBody.resaleOrderId,
+      receivedAmountCents: cents(149_999),
+      currency: "MXN",
+      paidAtMs: h.getNowMs(),
+      env,
+    });
+    expect(tamperedSettlement.ok).toBe(false);
+    if (!tamperedSettlement.ok) {
+      expect(tamperedSettlement.status).toBe(422);
+      expect(tamperedSettlement.code).toBe("AMOUNT_MISMATCH");
+    }
+    expect(h.waitlistStore.isNonceRevoked(h.eventAId, oldQrNonce)).toBe(false);
+
+    // Liquidación verificada desde webhook: ahora SÍ rota Ed25519, revoca QR antiguo y marca listing "sold"
+    const settled = await h.controller.completeResalePurchaseFromWebhook({
+      resaleOrderId: winnerBody.resaleOrderId,
+      receivedAmountCents: cents(150_000),
+      currency: "MXN",
+      paidAtMs: h.getNowMs(),
+      env,
+    });
+    expect(settled.ok).toBe(true);
+    if (!settled.ok) throw new Error("Expected resale settlement to succeed");
+    expect(settled.status).toBe("sold");
+    expect(settled.oldTicketId).toBe(ticket.ticketId);
+    expect(settled.newTicketId).not.toBe(ticket.ticketId);
+    expect(settled.qrNonce).not.toBe(oldQrNonce);
+    expect(settled.oldQrNonceRevoked).toBe(true);
+    expect(h.waitlistStore.getTicketById(ticket.ticketId)?.status).toBe("revoked");
+    expect(h.waitlistStore.getResaleListingById(listBody.listingId)?.status).toBe("sold");
+
     const pubKeys = h.waitlistStore.getEventPublicKeys(h.eventAId);
     const verifiedNew = await verifyTicketQr({
-      payload: winnerBody.qrPayload,
+      payload: settled.qrPayload,
       expectedEventId: h.eventAId,
       publicKeysByVersion: pubKeys,
     });
     expect(verifiedNew.ok).toBe(true);
     if (verifiedNew.ok) {
-      expect(verifiedNew.ticketId).toBe(winnerBody.newTicketId);
-      expect(verifiedNew.nonceB64Url).toBe(winnerBody.qrNonce);
+      expect(verifiedNew.ticketId).toBe(settled.newTicketId);
+      expect(verifiedNew.nonceB64Url).toBe(settled.qrNonce);
     }
 
     expect(h.waitlistStore.isNonceRevoked(h.eventAId, oldQrNonce)).toBe(true);
@@ -693,7 +742,7 @@ describe("@rf07-transfer-resale - F2-005 Waitlist FIFO, Transfer 1-a-1 Ed25519 &
     }
     expect(h.walletsStore.getTicketById(ticket.ticketId)?.status).toBe("transferred");
 
-    // 5. Replay idempotente con misma Idempotency-Key -> 200 idempotentReplay: true
+    // 5. Replay idempotente con misma Idempotency-Key -> 202 idempotentReplay: true con mismo resaleOrderId
     const replayRes = await h.app.request(
       `https://api.eventos.now/api/v1/resale/${listBody.listingId}/purchase`,
       {
@@ -708,10 +757,10 @@ describe("@rf07-transfer-resale - F2-005 Waitlist FIFO, Transfer 1-a-1 Ed25519 &
       },
       env,
     );
-    expect(replayRes.status).toBe(200);
+    expect(replayRes.status).toBe(202);
     const replayBody = (await replayRes.json()) as ResalePurchaseResponseDto;
     expect(replayBody.idempotentReplay).toBe(true);
-    expect(replayBody.newTicketId).toBe(winnerBody.newTicketId);
+    expect(replayBody.resaleOrderId).toBe(winnerBody.resaleOrderId);
 
     // Misma Idempotency-Key con payload distinto -> 409
     const mismatchIdem = await h.app.request(
@@ -1451,7 +1500,9 @@ describe("@rf07-transfer-resale - F2-005 Waitlist FIFO, Transfer 1-a-1 Ed25519 &
       );
       expect(idorCancelListing.status).toBe(403);
 
-      // Fail-closed en producción sin llave Ed25519 configurada -> 503 SIGNING_KEY_UNAVAILABLE y rollback de listing a "active"
+      // Fail-closed en producción sin llave Ed25519 configurada:
+      // Fase 1 reserva (202 pending_payment), Fase 2 webhook falla cerrado 503 SIGNING_KEY_UNAVAILABLE sin revocar boleto;
+      // y releaseResaleReservation / expiración TTL devuelve listing a "active"!
       const noKeyHarness = await createWaitlistResaleHarness({ omitEventKeyPair: true });
       const nkOwner = await noKeyHarness.createUserSession("nk.owner@example.com", "NK Owner");
       const nkBuyer = await noKeyHarness.createUserSession("nk.buyer@example.com", "NK Buyer");
@@ -1485,9 +1536,69 @@ describe("@rf07-transfer-resale - F2-005 Waitlist FIFO, Transfer 1-a-1 Ed25519 &
         },
         env,
       );
-      expect(nkBuy.status).toBe(503);
+      expect(nkBuy.status).toBe(202);
+      const nkPending = (await nkBuy.json()) as ResalePurchaseResponseDto;
+      const nkSettle = await noKeyHarness.controller.completeResalePurchaseFromWebhook({
+        resaleOrderId: nkPending.resaleOrderId,
+        receivedAmountCents: cents(50_000),
+        currency: "MXN",
+        env,
+      });
+      expect(nkSettle.ok).toBe(false);
+      if (!nkSettle.ok) {
+        expect(nkSettle.status).toBe(503);
+        expect(nkSettle.code).toBe("SIGNING_KEY_UNAVAILABLE");
+      }
+      expect(noKeyHarness.waitlistStore.getTicketById(nkTicket.ticketId)?.status).toBe(
+        "listed_for_resale",
+      );
+      // Liberar reserva por fallo de pago -> listing vuelve a "active"
+      const released = noKeyHarness.controller.releaseResaleReservation({
+        resaleOrderId: nkPending.resaleOrderId,
+        reason: "payment_failed",
+      });
+      expect(released.released).toBe(true);
       expect(noKeyHarness.waitlistStore.getResaleListingById(nkList.listingId)?.status).toBe(
         "active",
+      );
+
+      // Re-reservar y dejar expirar TTL (10m) -> auto-liberación al consultar catálogo público!
+      const nkBuy2 = await noKeyHarness.app.request(
+        `https://api.eventos.now/api/v1/resale/${nkList.listingId}/purchase`,
+        {
+          method: "POST",
+          headers: {
+            Cookie: nkBuyer.cookie,
+            Origin: PROD_ORIGIN,
+            "Idempotency-Key": "nk-prod-expiry-002",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({}),
+        },
+        env,
+      );
+      expect(nkBuy2.status).toBe(202);
+      expect(noKeyHarness.waitlistStore.getResaleListingById(nkList.listingId)?.status).toBe(
+        "reserved",
+      );
+      noKeyHarness.advanceMs(RESALE_RESERVATION_TTL_MS + 1_000);
+      const afterExpirePublic = (await (
+        await noKeyHarness.app.request(
+          `https://api.eventos.now/api/v1/events/${noKeyHarness.eventAId}/resale`,
+          {},
+          env,
+        )
+      ).json()) as { listings: readonly PublicResaleListingDto[] };
+      expect(afterExpirePublic.listings.some((l) => l.listingId === nkList.listingId)).toBe(true);
+      expect(noKeyHarness.waitlistStore.getResaleListingById(nkList.listingId)?.status).toBe(
+        "active",
+      );
+
+      // AUD2-02: markTicketCheckedIn y revokeTicket cancelan flujos activos y bloquean transfer/resale
+      noKeyHarness.waitlistStore.markTicketCheckedIn(nkTicket.ticketId, noKeyHarness.getNowMs());
+      expect(noKeyHarness.waitlistStore.getTicketById(nkTicket.ticketId)?.status).toBe("checked_in");
+      expect(noKeyHarness.waitlistStore.getResaleListingById(nkList.listingId)?.status).toBe(
+        "cancelled",
       );
 
       // Auditoría de logs: CERO PII, CERO tokens planos, CERO qrPayload/qrNonce

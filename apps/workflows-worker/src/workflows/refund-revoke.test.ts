@@ -662,4 +662,69 @@ describe("@rf05-refund — RefundAndRevokeWorkflow (immediate QR nonce revocatio
     ).rejects.toThrow(NonRetryableError);
     expect(stateStore.getRevokedNonce(eventId, qr2.nonceB64Url)).not.toBeNull();
   });
+
+  it("Finding #2 Ratchet: accepts reason='oversell_prevented' with tickets=[] and executes gateway refund + audit, while still rejecting tickets=[] for standard refunds", async () => {
+    const stateStore = createInMemoryRefundRevokeStore();
+    const orgId = generateUuidV7();
+    const eventId = generateUuidV7();
+    const orderId = generateUuidV7();
+    const actorUserId = "00000000-0000-7000-8000-000000000000";
+
+    // Standard refund with empty tickets MUST still fail validation
+    const badHarness = createReplayableRefundStepHarness();
+    await expect(
+      executeRefundAndRevoke(
+        {
+          orderId: generateUuidV7(),
+          eventId,
+          organizationId: orgId,
+          actorUserId,
+          reason: "refund",
+          provider: "stripe_connect",
+          externalPaymentId: "pi_empty_tickets_reject",
+          amountCents: 50_000,
+          originalAmountCents: 50_000,
+          tickets: [],
+        },
+        { ENVIRONMENT: "production", STRIPE_SECRET_KEY: "test_stripe_key" },
+        badHarness.runner,
+        { stateStore },
+      ),
+    ).rejects.toThrow(NonRetryableError);
+
+    // oversell_prevented with tickets: [] executes full Stripe Connect refund + audit cleanly
+    let stripeRefundCalls = 0;
+    const oversellHarness = createReplayableRefundStepHarness();
+    const result = await executeRefundAndRevoke(
+      {
+        orderId,
+        eventId,
+        organizationId: orgId,
+        actorUserId,
+        reason: "oversell_prevented",
+        provider: "stripe_connect",
+        externalPaymentId: "pi_oversell_auto_refund_01",
+        refundApplicationFee: true,
+        amountCents: 125_000,
+        originalAmountCents: 125_000,
+        idempotencyKey: `refund-${orderId}`,
+        tickets: [],
+      },
+      { ENVIRONMENT: "production", STRIPE_SECRET_KEY: "test_stripe_key" },
+      oversellHarness.runner,
+      {
+        stateStore,
+        fetchImpl: async () => {
+          stripeRefundCalls += 1;
+          return Response.json({ id: "re_oversell_01", status: "succeeded" }, { status: 200 });
+        },
+      },
+    );
+
+    expect(stripeRefundCalls).toBe(1);
+    expect(result.status).toBe("refunded");
+    expect(result.revokedNonces).toHaveLength(0);
+    expect(result.gatewayRefund.gatewayRefundId).toBe("re_oversell_01");
+    expect(result.auditLog.action).toBe("order.oversell_auto_refunded");
+  });
 });

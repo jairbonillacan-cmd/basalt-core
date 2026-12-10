@@ -17,11 +17,13 @@ import { generateUuidV7, isValidUuid } from "@eventos/ticketing-domain";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import {
+  centsToDecimalString,
   decimalToCentsStrict,
   verifyMercadoPagoWebhookSignature,
 } from "../../adapters/mercadopago";
 import { utf8Encode } from "../../auth/crypto";
 import { readOptionalEnvValue } from "../../auth/types";
+import type { OnboardingStore } from "../v1/orgs-onboarding";
 import type {
   CheckoutAppEnv,
   CheckoutOrderRecord,
@@ -29,6 +31,8 @@ import type {
   OnOrderDisputedCallback,
   OnOrderPaidCallback,
   OnOrderRefundedCallback,
+  OnResalePaymentFailedCallback,
+  OnResalePaymentSettledCallback,
   StoredWebhookEventRecord,
   WebhookInFlightResult,
 } from "../v1/checkout";
@@ -44,6 +48,8 @@ interface MercadoPagoWebhookPaymentDetails {
   readonly transactionAmount?: number | string | undefined;
   readonly currencyId?: string | undefined;
   readonly externalReference?: string | undefined;
+  readonly collectorId?: string | number | undefined;
+  readonly applicationFee?: number | string | undefined;
 }
 
 export type FetchMercadoPagoPaymentFn = (input: {
@@ -52,11 +58,14 @@ export type FetchMercadoPagoPaymentFn = (input: {
 
 export interface MercadoPagoWebhookHandlerOptions {
   readonly store: CheckoutStore;
+  readonly onboardingStore?: OnboardingStore | undefined;
   readonly mpWebhookSecretOverride?: string | undefined;
   readonly fetchMercadoPagoPayment?: FetchMercadoPagoPaymentFn | undefined;
   readonly onOrderPaid?: OnOrderPaidCallback | undefined;
   readonly onOrderDisputed?: OnOrderDisputedCallback | undefined;
   readonly onOrderRefunded?: OnOrderRefundedCallback | undefined;
+  readonly onResalePaymentSettled?: OnResalePaymentSettledCallback | undefined;
+  readonly onResalePaymentFailed?: OnResalePaymentFailedCallback | undefined;
   readonly toleranceSeconds?: number | undefined;
   readonly now?: (() => number) | undefined;
 }
@@ -166,6 +175,69 @@ function resolveOrderSafely(
   return { ok: true, order: resolved };
 }
 
+function extractApplicationFeeFromMpPayload(
+  body: Record<string, unknown>,
+): number | string | undefined {
+  const directFee: unknown = Reflect.get(body, "application_fee");
+  if (typeof directFee === "number" || typeof directFee === "string") {
+    return directFee;
+  }
+
+  // Mercado Pago reporta comisiones de marketplace en `fee_details` (type: "application_fee")
+  // o en `charges_details` (type: "fee", name: "application_fee" | "marketplace_fee")
+  const feeDetails: unknown = Reflect.get(body, "fee_details");
+  if (Array.isArray(feeDetails)) {
+    let totalFeeCents = 0n;
+    let found = false;
+    for (const item of feeDetails) {
+      if (!isPlainRecord(item)) continue;
+      const type = readStringField(item, "type")?.toLowerCase();
+      if (type === "application_fee" || type === "marketplace_fee") {
+        const rawAmt: unknown = Reflect.get(item, "amount");
+        const parsed = decimalToCentsStrict(
+          typeof rawAmt === "number" || typeof rawAmt === "string" ? rawAmt : undefined,
+        );
+        if (parsed !== null) {
+          totalFeeCents += parsed;
+          found = true;
+        }
+      }
+    }
+    if (found) {
+      return centsToDecimalString(totalFeeCents as Parameters<typeof centsToDecimalString>[0]);
+    }
+  }
+
+  const chargesDetails: unknown = Reflect.get(body, "charges_details");
+  if (Array.isArray(chargesDetails)) {
+    let totalFeeCents = 0n;
+    let found = false;
+    for (const item of chargesDetails) {
+      if (!isPlainRecord(item)) continue;
+      const type = readStringField(item, "type")?.toLowerCase();
+      const name = readStringField(item, "name")?.toLowerCase();
+      if (type === "fee" && (name === "application_fee" || name === "marketplace_fee")) {
+        const amountsField: unknown = Reflect.get(item, "amounts");
+        const rawAmt: unknown = isPlainRecord(amountsField)
+          ? Reflect.get(amountsField, "original")
+          : Reflect.get(item, "amount");
+        const parsed = decimalToCentsStrict(
+          typeof rawAmt === "number" || typeof rawAmt === "string" ? rawAmt : undefined,
+        );
+        if (parsed !== null) {
+          totalFeeCents += parsed;
+          found = true;
+        }
+      }
+    }
+    if (found) {
+      return centsToDecimalString(totalFeeCents as Parameters<typeof centsToDecimalString>[0]);
+    }
+  }
+
+  return undefined;
+}
+
 async function fetchMercadoPagoPaymentAuthoritative(
   paymentId: string,
   accessToken: string,
@@ -217,6 +289,8 @@ async function fetchMercadoPagoPaymentAuthoritative(
     typeof rawAmount === "number" || typeof rawAmount === "string" ? rawAmount : undefined;
   const currencyId = readStringField(body, "currency_id");
   const externalReference = readStringField(body, "external_reference");
+  const collectorId = readStringOrIntField(body, "collector_id");
+  const applicationFee = extractApplicationFeeFromMpPayload(body);
 
   return {
     ok: true,
@@ -226,6 +300,8 @@ async function fetchMercadoPagoPaymentAuthoritative(
       transactionAmount,
       currencyId,
       externalReference,
+      collectorId,
+      applicationFee,
     },
   };
 }
@@ -358,8 +434,10 @@ export function createMercadoPagoWebhookHandler(options: MercadoPagoWebhookHandl
       );
     }
 
-    // 4. Deduplicación atómica anti-TOCTOU por ("mercadopago", externalEventId)
-    const acquisition = options.store.beginWebhookProcessing("mercadopago", externalEventId);
+    // 4. AUD1-06: Deduplicación atómica anti-TOCTOU basada EXCLUSIVAMENTE en campos autenticados por HMAC
+    // (`effectiveDataId`, `x-request-id`, `ts`), jamás en el `id` JSON sin firmar del cuerpo.
+    const hmacDedupKey = `${effectiveDataId.toLowerCase()}:${mpRequestIdHeader?.trim() ?? ""}:${sigResult.timestampSec}`;
+    const acquisition = options.store.beginWebhookProcessing("mercadopago", hmacDedupKey);
 
     if (acquisition.status === "duplicate") {
       emitMpWebhookLog({
@@ -499,6 +577,8 @@ export function createMercadoPagoWebhookHandler(options: MercadoPagoWebhookHandl
             typeof rawAmount === "number" || typeof rawAmount === "string" ? rawAmount : undefined;
           const inlineCurrency = readStringField(dataObj, "currency_id");
           const inlineExtRef = readStringField(dataObj, "external_reference");
+          const inlineCollectorId = readStringOrIntField(dataObj, "collector_id");
+          const inlineAppFee = extractApplicationFeeFromMpPayload(dataObj);
 
           const isChargebackEvent =
             eventType.toLowerCase().includes("chargeback") ||
@@ -510,6 +590,8 @@ export function createMercadoPagoWebhookHandler(options: MercadoPagoWebhookHandl
             transactionAmount: inlineAmount,
             currencyId: inlineCurrency,
             externalReference: inlineExtRef,
+            collectorId: inlineCollectorId,
+            applicationFee: inlineAppFee,
           };
         }
       }
@@ -579,6 +661,115 @@ export function createMercadoPagoWebhookHandler(options: MercadoPagoWebhookHandl
 
       const order = lookup.order;
       if (!order) {
+        const normalizedResaleStatus = paymentDetails.status.toLowerCase();
+        const rawRef = paymentDetails.externalReference?.trim();
+        const resaleOrderId =
+          rawRef && rawRef.startsWith("resale:")
+            ? rawRef.slice("resale:".length)
+            : rawRef && isValidUuid(rawRef)
+              ? rawRef
+              : undefined;
+        if (resaleOrderId && isValidUuid(resaleOrderId)) {
+          if (normalizedResaleStatus === "approved" && options.onResalePaymentSettled) {
+            const receivedCents = decimalToCentsStrict(paymentDetails.transactionAmount);
+            if (receivedCents === null || !paymentDetails.currencyId) {
+              inFlightResult = {
+                ok: false,
+                status: 422,
+                code: "AMOUNT_MISMATCH",
+                message: "Monto o moneda ausentes para liquidar la reventa oficial.",
+                retryable: false,
+              };
+              return webhookErrorResponse(
+                c,
+                422,
+                "AMOUNT_MISMATCH",
+                "Monto o moneda ausentes para liquidar la reventa oficial.",
+                false,
+              );
+            }
+            const settled = await options.onResalePaymentSettled(
+              {
+                resaleOrderId,
+                provider: "mercadopago",
+                externalEventId,
+                externalTxId: paymentDetails.id,
+                receivedAmountCents: receivedCents,
+                currency: paymentDetails.currencyId.toUpperCase(),
+                paidAt: nowIso,
+                paidAtMs: nowMs,
+              },
+              c.env,
+            );
+            if (settled.handled) {
+              if (!settled.ok) {
+                inFlightResult = {
+                  ok: false,
+                  status: settled.status,
+                  code: settled.code,
+                  message: settled.message,
+                  retryable: settled.retryable,
+                };
+                return webhookErrorResponse(
+                  c,
+                  settled.status,
+                  settled.code,
+                  settled.message,
+                  settled.retryable,
+                );
+              }
+              recordToPersist = {
+                id: generateUuidV7(nowMs),
+                provider: "mercadopago",
+                externalEventId,
+                eventType,
+                orderId: resaleOrderId,
+                processedAt: nowIso,
+              };
+              inFlightResult = {
+                ok: true,
+                eventId: externalEventId,
+                eventType,
+                orderId: resaleOrderId,
+                orderStatus: "paid",
+              };
+              c.header("X-Request-Id", requestId);
+              c.header("Cache-Control", "private, no-store");
+              return c.json(
+                {
+                  ok: true,
+                  deduplicated: false,
+                  provider: "mercadopago",
+                  eventId: externalEventId,
+                  eventType,
+                  resaleOrderId,
+                  listingId: settled.listingId,
+                  newTicketId: settled.newTicketId,
+                  orderStatus: "paid",
+                },
+                200,
+              );
+            }
+          } else if (
+            (normalizedResaleStatus === "rejected" ||
+              normalizedResaleStatus === "cancelled" ||
+              normalizedResaleStatus === "expired") &&
+            options.onResalePaymentFailed
+          ) {
+            await options.onResalePaymentFailed(
+              {
+                resaleOrderId,
+                provider: "mercadopago",
+                externalEventId,
+                reason: normalizedResaleStatus,
+                failedAt: nowIso,
+                failedAtMs: nowMs,
+              },
+              c.env,
+            );
+          }
+        }
+
         recordToPersist = {
           id: generateUuidV7(nowMs),
           provider: "mercadopago",
@@ -613,7 +804,7 @@ export function createMercadoPagoWebhookHandler(options: MercadoPagoWebhookHandl
       const normalizedStatus = paymentDetails.status.toLowerCase();
 
       if (normalizedStatus === "approved") {
-        // Verificación estricta de pasarela, monto (enteros Cents sin float) y moneda MXN antes de marcar `paid`
+        // AUD1-06: Verificación estricta de pasarela, monto, moneda, collector_id y application_fee (enteros Cents)
         const gatewayMatches = order.gateway === "mercadopago";
         const receivedCents = decimalToCentsStrict(paymentDetails.transactionAmount);
         const amountMatches = receivedCents !== null && receivedCents === order.buyerTotalCents;
@@ -621,7 +812,33 @@ export function createMercadoPagoWebhookHandler(options: MercadoPagoWebhookHandl
           paymentDetails.currencyId !== undefined &&
           paymentDetails.currencyId.toUpperCase() === order.currency.toUpperCase();
 
-        if (!gatewayMatches || !amountMatches || !currencyMatches) {
+        const orgMpAccount =
+          options.onboardingStore?.getPaymentAccount(order.organizationId, "mercadopago") ??
+          options.store.getPaymentAccount(order.organizationId, "mercadopago");
+        // Fail-closed: usar snapshot inmutable de expectedCollectorId de la orden o cuenta activa (jamás fail-open si null)
+        const expectedCollectorId =
+          order.expectedCollectorId ?? orgMpAccount?.externalAccountId ?? null;
+        const collectorMatches =
+          expectedCollectorId !== null &&
+          paymentDetails.collectorId !== undefined &&
+          String(paymentDetails.collectorId).trim() === expectedCollectorId;
+
+        const receivedFeeCents =
+          paymentDetails.applicationFee !== undefined
+            ? decimalToCentsStrict(paymentDetails.applicationFee)
+            : null;
+        const applicationFeeMatches =
+          order.applicationFeeCents === 0n
+            ? paymentDetails.applicationFee === undefined || receivedFeeCents === 0n
+            : receivedFeeCents !== null && receivedFeeCents === order.applicationFeeCents;
+
+        if (
+          !gatewayMatches ||
+          !amountMatches ||
+          !currencyMatches ||
+          !collectorMatches ||
+          !applicationFeeMatches
+        ) {
           emitMpWebhookLog({
             event: "webhook.amount_mismatch",
             outcome: "deny",
@@ -632,9 +849,21 @@ export function createMercadoPagoWebhookHandler(options: MercadoPagoWebhookHandl
               ? "gateway_mismatch"
               : !amountMatches
                 ? "transaction_amount_mismatch"
-                : "currency_mismatch",
-            expectedCents: order.buyerTotalCents.toString(),
-            receivedCents: receivedCents !== null ? receivedCents.toString() : "invalid_or_missing",
+                : !currencyMatches
+                  ? "currency_mismatch"
+                  : !collectorMatches
+                    ? "collector_id_mismatch"
+                    : "application_fee_mismatch",
+            expectedCents: !applicationFeeMatches
+              ? order.applicationFeeCents.toString()
+              : order.buyerTotalCents.toString(),
+            receivedCents: !applicationFeeMatches
+              ? receivedFeeCents !== null
+                ? receivedFeeCents.toString()
+                : "invalid_or_missing"
+              : receivedCents !== null
+                ? receivedCents.toString()
+                : "invalid_or_missing",
             expectedCurrency: order.currency,
             receivedCurrency: paymentDetails.currencyId ?? "missing",
             requestId,
@@ -645,14 +874,14 @@ export function createMercadoPagoWebhookHandler(options: MercadoPagoWebhookHandl
             status: 422,
             code: "AMOUNT_MISMATCH",
             message:
-              "El monto o moneda reportados por Mercado Pago no coinciden con la orden autorizada.",
+              "El monto, moneda, collector_id o application_fee reportados por Mercado Pago no coinciden con la orden autorizada.",
             retryable: false,
           };
           return webhookErrorResponse(
             c,
             422,
             "AMOUNT_MISMATCH",
-            "El monto o moneda reportados por Mercado Pago no coinciden con la orden autorizada.",
+            "El monto, moneda, collector_id o application_fee reportados por Mercado Pago no coinciden con la orden autorizada.",
             false,
           );
         }
@@ -678,6 +907,7 @@ export function createMercadoPagoWebhookHandler(options: MercadoPagoWebhookHandl
                 applicationFeeCents: order.applicationFeeCents,
                 organizerNetCents: order.organizerNetCents,
                 rpCode: order.rpCode,
+                buyerUserId: order.buyerUserId ?? null,
                 buyerEmail: order.buyerEmail,
                 buyerName: order.buyerName,
                 paidAt: nowIso,

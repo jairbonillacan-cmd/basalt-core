@@ -1424,4 +1424,170 @@ describe("F1-012 mobile-staff: Offline-First Ed25519, Multi-Door Conflict Resolu
     ).rejects.toThrow(SyntaxError);
     expect(manifestAttempts).toBe(1);
   });
+
+  it("AUD2-05 & AUD2-06: persists and transmits full qrPayload on syncPendingScans and drains all multi-page revocations while hasMore === true", async () => {
+    const kp = await generateEventSigningKeyPair();
+    const scannedTicketId = generateUuidV7();
+    const lateRevokedTicketId = generateUuidV7();
+    const signedScanned = await signTicketQr({
+      ticketId: scannedTicketId,
+      eventId: EVENT_A_ID,
+      keyVersion: 1,
+      privateKey: kp.privateKey,
+    });
+    const signedLateRevoked = await signTicketQr({
+      ticketId: lateRevokedTicketId,
+      eventId: EVENT_A_ID,
+      keyVersion: 1,
+      privateKey: kp.privateKey,
+    });
+
+    const store = new InMemoryWalStaffStore();
+    store.loadManifestBatch({
+      eventId: EVENT_A_ID,
+      eventTitle: "Solaris Multi-Page Drain",
+      activeKeyVersion: 1,
+      publicKeysByVersion: { 1: kp.publicKeySpkiB64Url },
+      cursor: "100",
+      tickets: [
+        {
+          ticketId: scannedTicketId,
+          qrNonce: signedScanned.nonceB64Url,
+          ticketTypeKind: "general",
+          holderName: "Valeria Cruz",
+          status: "valid",
+          keyVersion: 1,
+        },
+        {
+          ticketId: lateRevokedTicketId,
+          qrNonce: signedLateRevoked.nonceB64Url,
+          ticketTypeKind: "general",
+          holderName: "Boleto Revocado Página 3",
+          status: "valid",
+          keyVersion: 1,
+        },
+      ],
+    });
+
+    const verifier = new OfflineTicketVerifier(store);
+    const tScan = Date.parse("2026-12-20T03:00:00.000Z");
+    const checkIn = await verifier.verifyAndCheckInOffline({
+      qrPayload: signedScanned.payload,
+      eventId: EVENT_A_ID,
+      deviceId: "device-gate-01",
+      gateName: "Puerta 1",
+      scannedAtMs: tScan,
+    });
+    expect(checkIn.ok).toBe(true);
+
+    // AUD2-05: qrPayload íntegro persistido en scan_journal WAL
+    const pendingRows = store.getPendingScans(EVENT_A_ID);
+    expect(pendingRows).toHaveLength(1);
+    expect(pendingRows[0]?.qrPayload).toBe(signedScanned.payload);
+
+    // Simular servidor que reporta hasMore: true en /scans/sync (>2,000 updates pendientes)
+    // y entrega 2 páginas adicionales en /manifest donde la revocación tardía viene en la página 2 (cursor 4000 -> 4500)
+    const pushedPayloads: Array<{ scanId: string; qrPayload: string }> = [];
+    const manifestCursorsRequested: string[] = [];
+
+    const pagedTransport: StaffSyncTransport = {
+      async pushScanBatch(req): Promise<RemoteScanSyncResponse> {
+        for (const s of req.scans) {
+          pushedPayloads.push({ scanId: s.scanId, qrPayload: s.qrPayload });
+        }
+        return {
+          eventId: EVENT_A_ID,
+          results: req.scans.map((s) => ({
+            scanId: s.scanId,
+            ticketId: s.ticketId,
+            qrNonce: s.qrNonce,
+            status: "ACCEPTED" as const,
+          })),
+          serverUpdates: [],
+          revokedNonces: [],
+          nextCursor: "2100",
+          hasMore: true,
+          serverTimeMs: tScan + 1_000,
+        };
+      },
+      async fetchManifestDelta(req): Promise<RemoteManifestDeltaResponse> {
+        manifestCursorsRequested.push(req.cursor);
+        if (req.cursor === "2100") {
+          return {
+            eventId: EVENT_A_ID,
+            eventTitle: "Solaris Multi-Page Drain",
+            keyVersion: 1,
+            publicKeySpkiB64Url: kp.publicKeySpkiB64Url,
+            publicKeysByVersion: { 1: kp.publicKeySpkiB64Url },
+            cursor: "2100",
+            nextCursor: "4100",
+            hasMore: true,
+            serverTimeMs: tScan + 2_000,
+            tickets: [],
+            revokedNonces: [
+              {
+                qrNonce: makeDeterministicNonceB64Url(2_500),
+                reason: "refund_page_1",
+                revokedAtMs: tScan + 1_500,
+              },
+            ],
+          };
+        }
+        return {
+          eventId: EVENT_A_ID,
+          eventTitle: "Solaris Multi-Page Drain",
+          keyVersion: 1,
+          publicKeySpkiB64Url: kp.publicKeySpkiB64Url,
+          publicKeysByVersion: { 1: kp.publicKeySpkiB64Url },
+          cursor: req.cursor,
+          nextCursor: "4500",
+          hasMore: false,
+          serverTimeMs: tScan + 3_000,
+          tickets: [],
+          revokedNonces: [
+            {
+              qrNonce: signedLateRevoked.nonceB64Url,
+              reason: "chargeback_past_2000_limit",
+              revokedAtMs: tScan + 2_500,
+            },
+          ],
+        };
+      },
+    };
+
+    const report = await syncPendingScans({
+      store,
+      transport: pagedTransport,
+      eventId: EVENT_A_ID,
+      deviceId: "device-gate-01",
+      token: "tok-gate-01",
+      verifier,
+    });
+
+    // AUD2-05: el servidor recibió el qrPayload completo firmado
+    expect(pushedPayloads).toHaveLength(1);
+    expect(pushedPayloads[0]?.qrPayload).toBe(signedScanned.payload);
+
+    // AUD2-06: drenó ambas páginas pendientes (2100 -> 4100 -> 4500) y aplicó revocaciones > 2,000
+    expect(manifestCursorsRequested).toEqual(["2100", "4100"]);
+    expect(report.cursor).toBe("4500");
+    expect(store.getSyncCheckpoint(EVENT_A_ID)?.cursor).toBe("4500");
+    expect(store.isNonceRevoked(EVENT_A_ID, makeDeterministicNonceB64Url(2_500))?.reason).toBe(
+      "refund_page_1",
+    );
+    expect(store.isNonceRevoked(EVENT_A_ID, signedLateRevoked.nonceB64Url)?.reason).toBe(
+      "chargeback_past_2000_limit",
+    );
+
+    // El boleto revocado en la página 2 (>2,000 updates) ahora falla offline con REVOKED_TICKET
+    const revokedCheck = await verifier.verifyAndCheckInOffline({
+      qrPayload: signedLateRevoked.payload,
+      eventId: EVENT_A_ID,
+      deviceId: "device-gate-01",
+      gateName: "Puerta 1",
+      scannedAtMs: tScan + 5_000,
+    });
+    expect(revokedCheck.ok).toBe(false);
+    expect(revokedCheck.status).toBe("REVOKED_TICKET");
+  });
 });

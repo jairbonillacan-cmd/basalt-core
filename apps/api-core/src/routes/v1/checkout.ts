@@ -57,6 +57,7 @@ import {
   sha256Bytes,
   timingSafeEqualFixedBytes,
 } from "../../auth/crypto";
+import type { AuthService } from "../../auth/service";
 import { isValidEmail, parseStrictJsonObject, readOptionalEnvValue } from "../../auth/types";
 import {
   InMemoryTurnstileReplayStore,
@@ -74,7 +75,6 @@ import {
 
 const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9_.:-]{8,128}$/;
 const SESSION_ID_RE = /^[A-Za-z0-9_.:-]{6,128}$/;
-const STRIPE_CUSTOMER_ID_RE = /^cus_[A-Za-z0-9_]{6,64}$/;
 const RP_CODE_RE = /^[a-z0-9_-]{3,40}$/i;
 const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1_000;
 const MAX_IDEMPOTENCY_ENTRIES = 10_000;
@@ -129,8 +129,8 @@ interface CheckoutHoldRecord {
   readonly eventSlug: string;
   readonly eventTitle: string;
   readonly organizationId: string;
-  status: "active" | "converted" | "released" | "expired";
-  readonly expiresAtMs: number;
+  status: "active" | "converting" | "converted" | "released" | "expired";
+  expiresAtMs: number;
   readonly feeBearer: FeeBearer;
   readonly splitBuyerBps?: number | undefined;
   readonly discountCents: Cents;
@@ -188,6 +188,7 @@ export interface CheckoutOrderRecord {
   readonly eventId: string;
   readonly eventSlug: string;
   readonly organizationId: string;
+  readonly buyerUserId?: string | null | undefined;
   readonly buyerEmail: string;
   readonly buyerName: string;
   readonly buyerPhoneE164: string | null;
@@ -199,6 +200,7 @@ export interface CheckoutOrderRecord {
   readonly gateway: CheckoutOrderGateway;
   readonly paymentMethod: CheckoutPaymentMethod;
   readonly gatewayIntentId: string | null;
+  readonly expectedCollectorId?: string | null | undefined;
   readonly currency: "MXN";
   readonly buyerTotalCents: Cents;
   readonly applicationFeeCents: Cents;
@@ -226,6 +228,7 @@ export interface OrderPaidEvent {
   readonly applicationFeeCents: Cents;
   readonly organizerNetCents: Cents;
   readonly rpCode?: string | null | undefined;
+  readonly buyerUserId?: string | null | undefined;
   readonly buyerEmail?: string | undefined;
   readonly buyerName?: string | undefined;
   readonly paidAt: string;
@@ -251,6 +254,40 @@ export interface OrderRefundedEvent {
   readonly externalEventId: string;
   readonly refundedAt: string;
 }
+
+interface ResalePaymentSettledEvent {
+  readonly resaleOrderId: string;
+  readonly provider: WebhookProviderName;
+  readonly externalEventId: string;
+  readonly externalTxId: string;
+  readonly receivedAmountCents: Cents;
+  readonly currency: string;
+  readonly paidAt: string;
+  readonly paidAtMs: number;
+}
+
+interface ResalePaymentFailedEvent {
+  readonly resaleOrderId: string;
+  readonly provider: WebhookProviderName;
+  readonly externalEventId: string;
+  readonly reason: string;
+  readonly failedAt: string;
+  readonly failedAtMs: number;
+}
+
+export type OnResalePaymentSettledCallback = (
+  event: ResalePaymentSettledEvent,
+  env?: Env,
+) => Promise<
+  | { readonly handled: false }
+  | { readonly handled: true; readonly ok: true; readonly listingId: string; readonly newTicketId: string }
+  | { readonly handled: true; readonly ok: false; readonly status: ContentfulStatusCode; readonly code: string; readonly message: string; readonly retryable: boolean }
+>;
+
+export type OnResalePaymentFailedCallback = (
+  event: ResalePaymentFailedEvent,
+  env?: Env,
+) => void | Promise<void>;
 
 export type OnOrderPaidCallback = (event: OrderPaidEvent, env?: Env) => void | Promise<void>;
 export type OnOrderDisputedCallback = (event: OrderDisputedEvent, env?: Env) => void | Promise<void>;
@@ -317,6 +354,7 @@ export interface CheckoutStore {
     provider: PaymentGatewayProvider,
   ): StoredPaymentAccountRecord | null;
   listPaymentAccountsByOrg(orgId: string): readonly StoredPaymentAccountRecord[];
+  deletePaymentAccount(orgId: string, provider: PaymentGatewayProvider): boolean;
 
   createOrder(order: CheckoutOrderRecord): CheckoutOrderRecord;
   getOrderById(orderId: string): CheckoutOrderRecord | null;
@@ -396,9 +434,19 @@ export interface OrderDetailDto {
   readonly expiresAt: string | null;
 }
 
+interface ExtendHoldResult {
+  readonly extended: boolean;
+  readonly expiresAtMs?: number | undefined;
+  readonly reason?: string | undefined;
+}
+
 export interface CreateCheckoutRoutesOptions {
   readonly store?: CheckoutStore | undefined;
   readonly onboardingStore?: OnboardingStore | undefined;
+  readonly authService?: AuthService | undefined;
+  readonly extendHold?:
+    | ((holdId: string, newTtlSeconds: number, env?: Env) => Promise<ExtendHoldResult>)
+    | undefined;
   readonly stripeSecretKeyOverride?: string | undefined;
   readonly oauthEncryptionKeyOverride?: string | undefined;
   readonly stripeFetchImpl?: StripeFetchLike | undefined;
@@ -427,6 +475,7 @@ function hasControlChars(value: string): boolean {
 interface ParsedCheckoutSessionRequest {
   readonly holdId: string;
   readonly paymentMethod: CheckoutPaymentMethod;
+  readonly buyerUserId?: string | null | undefined;
   readonly buyerEmail: string;
   readonly buyerName: string;
   readonly buyerPhoneE164?: string | undefined;
@@ -435,7 +484,6 @@ interface ParsedCheckoutSessionRequest {
   readonly marketingOptIn?: boolean | undefined;
   readonly speiExpirationSeconds?: number | undefined;
   readonly mpMode?: MercadoPagoCheckoutMode | undefined;
-  readonly stripeCustomerId?: string | undefined;
 }
 
 interface ValidationIssue {
@@ -454,7 +502,6 @@ const ALLOWED_CHECKOUT_SESSION_KEYS = new Set<string>([
   "marketingOptIn",
   "speiExpirationSeconds",
   "mpMode",
-  "stripeCustomerId",
   "turnstileToken",
 ]);
 
@@ -602,18 +649,6 @@ function parseCheckoutSessionRequest(
     }
   }
 
-  let stripeCustomerId: string | undefined;
-  if (obj.stripeCustomerId !== undefined) {
-    if (
-      typeof obj.stripeCustomerId !== "string" ||
-      !STRIPE_CUSTOMER_ID_RE.test(obj.stripeCustomerId)
-    ) {
-      issues.push({ path: "stripeCustomerId", message: "stripeCustomerId inválido." });
-    } else {
-      stripeCustomerId = obj.stripeCustomerId;
-    }
-  }
-
   if (issues.length > 0 || !holdIdRes.success || !isCheckoutPaymentMethod(obj.paymentMethod)) {
     return { success: false, issues };
   }
@@ -631,7 +666,6 @@ function parseCheckoutSessionRequest(
       ...(marketingOptIn !== undefined ? { marketingOptIn } : {}),
       ...(speiExpirationSeconds !== undefined ? { speiExpirationSeconds } : {}),
       ...(mpMode !== undefined ? { mpMode } : {}),
-      ...(stripeCustomerId !== undefined ? { stripeCustomerId } : {}),
     },
   };
 }
@@ -747,6 +781,16 @@ class InMemoryCheckoutStore implements CheckoutStore {
       if (acct.organizationId === orgId) out.push(acct);
     }
     return out;
+  }
+
+  deletePaymentAccount(orgId: string, provider: PaymentGatewayProvider): boolean {
+    const key = `${orgId}:${provider}`;
+    const existing = this.paymentAccounts.get(key);
+    if (!existing) return false;
+    if (existing.oauthTokensEnc) {
+      existing.oauthTokensEnc.fill(0);
+    }
+    return this.paymentAccounts.delete(key);
   }
 
   createOrder(order: CheckoutOrderRecord): CheckoutOrderRecord {
@@ -1079,6 +1123,18 @@ export function createCheckoutRoutes(
   const idempotencyStore = new Map<string, CheckoutIdempotencyRecord>();
   const inFlightIdempotency = new Map<string, InFlightCheckoutEntry>();
   const inFlightHoldIds = new Set<string>();
+  // AUD1-05: Si una orden gratuita ($0) falla en onOrderPaid tras iniciar materialización,
+  // NO se revierte el hold a "active"; los reintentos con la misma Idempotency-Key reutilizan el mismo orderId.
+  const pendingFreeRetries = new Map<
+    string,
+    {
+      readonly holdTokenHash: Uint8Array;
+      readonly sessionIdHash: Uint8Array;
+      readonly payloadHash: Uint8Array;
+      readonly order: CheckoutOrderRecord;
+      readonly orderAccessToken: string;
+    }
+  >();
 
   const storeIdempotencyRecord = (
     key: string,
@@ -1106,11 +1162,10 @@ export function createCheckoutRoutes(
   } => {
     const org =
       onboardingStore?.getOrganizationById(orgId) ?? store.getOrganizationById(orgId);
-    const onboardingAccounts = onboardingStore?.listPaymentAccountsByOrg(orgId) ?? [];
-    const accounts =
-      onboardingAccounts.length > 0
-        ? onboardingAccounts
-        : store.listPaymentAccountsByOrg(orgId);
+    // AUD1-03: Cuando onboardingStore está conectado, nunca caer a copias obsoletas en checkoutStore
+    const accounts = onboardingStore
+      ? onboardingStore.listPaymentAccountsByOrg(orgId)
+      : store.listPaymentAccountsByOrg(orgId);
     return { org, accounts };
   };
 
@@ -1235,7 +1290,6 @@ export function createCheckoutRoutes(
           marketingOptIn: reqData.marketingOptIn ?? false,
           speiExpirationSeconds: reqData.speiExpirationSeconds ?? null,
           mpMode: reqData.mpMode ?? null,
-          stripeCustomerId: reqData.stripeCustomerId ?? null,
         }),
       ),
     ]);
@@ -1327,8 +1381,95 @@ export function createCheckoutRoutes(
       true,
     );
     let acquiredHoldLockId: string | null = null;
+    let holdCommittedOrMaterializing = false;
 
     try {
+      // 1.6b Reintento idempotente de orden gratuita que falló en onOrderPaid sin reactivar el hold (AUD1-05)
+      const pendingFreeRetry = pendingFreeRetries.get(rawIdemKey);
+      if (pendingFreeRetry) {
+        const sameHoldToken = timingSafeEqualFixedBytes(
+          pendingFreeRetry.holdTokenHash,
+          holdTokenHash,
+        );
+        const sameSession = timingSafeEqualFixedBytes(
+          pendingFreeRetry.sessionIdHash,
+          sessionIdHash,
+        );
+        const samePayload = timingSafeEqualFixedBytes(pendingFreeRetry.payloadHash, payloadHash);
+        if (!sameHoldToken || !sameSession || !samePayload) {
+          finalOutcome = failOutcome(
+            409,
+            "IDEMPOTENCY_KEY_CONFLICT",
+            "La llave Idempotency-Key ya fue usada con una sesión o solicitud diferente.",
+            false,
+          );
+          return checkoutErrorResponse(
+            c,
+            409,
+            "IDEMPOTENCY_KEY_CONFLICT",
+            "La llave Idempotency-Key ya fue usada con una sesión o solicitud diferente.",
+            false,
+          );
+        }
+
+        const freeOrder = pendingFreeRetry.order;
+        if (options.onOrderPaid) {
+          await options.onOrderPaid(
+            {
+              orderId: freeOrder.id,
+              orderCode: freeOrder.orderCode,
+              holdId: freeOrder.holdId,
+              eventId: freeOrder.eventId,
+              organizationId: freeOrder.organizationId,
+              gateway: "free",
+              externalTxId: `free:${freeOrder.id}`,
+              buyerTotalCents: ZERO_CENTS,
+              applicationFeeCents: ZERO_CENTS,
+              organizerNetCents: ZERO_CENTS,
+              rpCode: freeOrder.rpCode,
+              buyerUserId: freeOrder.buyerUserId ?? null,
+              buyerEmail: freeOrder.buyerEmail,
+              buyerName: freeOrder.buyerName,
+              paidAt: freeOrder.paidAt ?? nowIso,
+            },
+            c.env,
+          );
+        }
+        pendingFreeRetries.delete(rawIdemKey);
+        const retryResponseBody: CheckoutSessionResponseDto = {
+          orderId: freeOrder.id,
+          orderCode: freeOrder.orderCode,
+          orderAccessToken: pendingFreeRetry.orderAccessToken,
+          holdId: freeOrder.holdId,
+          eventId: freeOrder.eventId,
+          organizationId: freeOrder.organizationId,
+          status: "paid",
+          gateway: "free",
+          paymentMethod: "free",
+          currency: "MXN",
+          rpCode: freeOrder.rpCode,
+          freeFulfilled: true,
+          breakdown: freeOrder.breakdown,
+          createdAt: freeOrder.createdAt,
+          expiresAt: null,
+        };
+        storeIdempotencyRecord(
+          rawIdemKey,
+          {
+            holdTokenHash,
+            sessionIdHash,
+            payloadHash,
+            responseBody: retryResponseBody,
+            expiresAtMs: nowMs + IDEMPOTENCY_TTL_MS,
+          },
+          nowMs,
+        );
+        finalOutcome = { ok: true, responseBody: retryResponseBody };
+        c.header("X-Request-Id", requestId);
+        c.header("Cache-Control", "private, no-store");
+        return c.json(retryResponseBody, 201);
+      }
+
       // 1.7 Cargar y autenticar posesión del hold en tiempo constante
       const hold = store.getHold(reqData.holdId);
       if (!hold) {
@@ -1363,7 +1504,7 @@ export function createCheckoutRoutes(
         );
       }
 
-      // 1.8 Validar vigencia y estado del hold (409 HOLD_EXPIRED / HOLD_ALREADY_CONVERTED)
+      // 1.8 Validar vigencia y estado del hold (409 HOLD_EXPIRED / HOLD_ALREADY_CONVERTED / HOLD_CHECKOUT_IN_PROGRESS)
       if (hold.status === "expired" || hold.status === "released" || nowMs >= hold.expiresAtMs) {
         if (hold.status === "active") {
           store.markHoldStatus(hold.holdId, "expired");
@@ -1401,8 +1542,8 @@ export function createCheckoutRoutes(
         );
       }
 
-      // Bloqueo síncrono por holdId (impide carreras con 2 Idempotency-Keys distintas sobre el mismo hold)
-      if (inFlightHoldIds.has(hold.holdId)) {
+      // AUD2-04: Transición síncrona ANTES de cualquier `await` a `"converting"` para impedir TOCTOU con DELETE /holds/:holdId
+      if (hold.status === "converting" || inFlightHoldIds.has(hold.holdId)) {
         finalOutcome = failOutcome(
           409,
           "HOLD_CHECKOUT_IN_PROGRESS",
@@ -1419,6 +1560,7 @@ export function createCheckoutRoutes(
       }
       inFlightHoldIds.add(hold.holdId);
       acquiredHoldLockId = hold.holdId;
+      store.markHoldStatus(hold.holdId, "converting");
 
       // 1.9 Calcular desglose centavo-exacto con @eventos/ticketing-domain (cero float)
       const domainMethod = mapCheckoutMethodToDomainMethod(reqData.paymentMethod);
@@ -1534,6 +1676,13 @@ export function createCheckoutRoutes(
       const orderAccessToken = randomBase64Url(32);
       const orderAccessTokenHash = await sha256Bytes(`order-token:v1:${orderAccessToken}`);
       const effectiveRpCode = sanitizedRpCode ?? hold.rpCode ?? null;
+      let buyerUserId: string | null = null;
+      if (options.authService) {
+        const authResult = await options.authService.authenticateRequest(c.req.raw, c.env);
+        if (authResult.authenticated) {
+          buyerUserId = authResult.user.id;
+        }
+      }
 
       // 1.11 Flujo de orden gratuita (`buyerTotalCents === 0`): confirmar sin cobrar a pasarela
       if (!isPaidOrder) {
@@ -1544,6 +1693,7 @@ export function createCheckoutRoutes(
           eventId: hold.eventId,
           eventSlug: hold.eventSlug,
           organizationId: hold.organizationId,
+          buyerUserId,
           buyerEmail: normalizedEmail,
           buyerName: reqData.buyerName,
           buyerPhoneE164: reqData.buyerPhoneE164 ?? null,
@@ -1569,29 +1719,36 @@ export function createCheckoutRoutes(
 
         store.createOrder(freeOrder);
         store.markHoldStatus(hold.holdId, "converted", orderId);
+        holdCommittedOrMaterializing = true;
 
         if (options.onOrderPaid) {
-          try {
-            await options.onOrderPaid({
-              orderId: freeOrder.id,
-              orderCode: freeOrder.orderCode,
-              holdId: freeOrder.holdId,
-              eventId: freeOrder.eventId,
-              organizationId: freeOrder.organizationId,
-              gateway: "free",
-              externalTxId: `free:${orderId}`,
-              buyerTotalCents: ZERO_CENTS,
-              applicationFeeCents: ZERO_CENTS,
-              organizerNetCents: ZERO_CENTS,
-              rpCode: freeOrder.rpCode,
-              buyerEmail: freeOrder.buyerEmail,
-              buyerName: freeOrder.buyerName,
-              paidAt: nowIso,
-            }, c.env);
-          } catch (cbErr) {
-            store.revertFreeOrderOnCallbackError(freeOrder.id, hold.holdId);
-            throw cbErr;
-          }
+          // Registrar reintento idempotente ligado al mismo orderId ANTES de invocar onOrderPaid (AUD1-05):
+          // si onOrderPaid falla tras iniciar materialización, jamás reactivamos el hold a "active".
+          pendingFreeRetries.set(rawIdemKey, {
+            holdTokenHash,
+            sessionIdHash,
+            payloadHash,
+            order: freeOrder,
+            orderAccessToken,
+          });
+          await options.onOrderPaid({
+            orderId: freeOrder.id,
+            orderCode: freeOrder.orderCode,
+            holdId: freeOrder.holdId,
+            eventId: freeOrder.eventId,
+            organizationId: freeOrder.organizationId,
+            gateway: "free",
+            externalTxId: `free:${orderId}`,
+            buyerTotalCents: ZERO_CENTS,
+            applicationFeeCents: ZERO_CENTS,
+            organizerNetCents: ZERO_CENTS,
+            rpCode: freeOrder.rpCode,
+            buyerUserId,
+            buyerEmail: freeOrder.buyerEmail,
+            buyerName: freeOrder.buyerName,
+            paidAt: nowIso,
+          }, c.env);
+          pendingFreeRetries.delete(rawIdemKey);
         }
 
         const responseBody: CheckoutSessionResponseDto = {
@@ -1681,6 +1838,24 @@ export function createCheckoutRoutes(
         const stripeSecretKey =
           options.stripeSecretKeyOverride ?? readOptionalEnvValue(c.env, "STRIPE_SECRET_KEY") ?? "";
 
+        // AUD2-04: Para SPEI, extender el hold en DO al TTL solicitado o acotar expiresAt al TTL del hold activo
+        let effectiveSpeiExpSeconds = reqData.speiExpirationSeconds ?? DEFAULT_SPEI_EXPIRATION_SECONDS;
+        if (reqData.paymentMethod === "spei") {
+          const remainingHoldSeconds = Math.max(60, Math.floor((hold.expiresAtMs - nowMs) / 1_000));
+          if (effectiveSpeiExpSeconds > remainingHoldSeconds) {
+            if (options.extendHold) {
+              const ext = await options.extendHold(hold.holdId, effectiveSpeiExpSeconds, c.env);
+              if (ext.extended) {
+                hold.expiresAtMs = ext.expiresAtMs ?? nowMs + effectiveSpeiExpSeconds * 1_000;
+              } else {
+                effectiveSpeiExpSeconds = remainingHoldSeconds;
+              }
+            } else {
+              effectiveSpeiExpSeconds = remainingHoldSeconds;
+            }
+          }
+        }
+
         let piResult;
         try {
           piResult = await createStripePaymentIntent({
@@ -1696,8 +1871,8 @@ export function createCheckoutRoutes(
             organizationId: org.id,
             buyerEmail: normalizedEmail,
             description: `${hold.eventTitle} · Orden ${hold.orderCode}`,
-            stripeCustomerId: reqData.stripeCustomerId,
-            speiExpirationSeconds: reqData.speiExpirationSeconds,
+            speiExpirationSeconds:
+              reqData.paymentMethod === "spei" ? effectiveSpeiExpSeconds : undefined,
             requestId,
             fetchImpl: options.stripeFetchImpl,
             timeoutMs: options.timeoutMs,
@@ -1713,10 +1888,22 @@ export function createCheckoutRoutes(
 
         const orderStatus: CheckoutOrderStatus =
           reqData.paymentMethod === "spei" ? "pending_spei" : "pending_payment";
-        const speiExpSeconds = reqData.speiExpirationSeconds ?? DEFAULT_SPEI_EXPIRATION_SECONDS;
+        const rawSpeiExpMs = piResult.spei?.expiresAt
+          ? Date.parse(piResult.spei.expiresAt)
+          : nowMs + effectiveSpeiExpSeconds * 1_000;
+        const cappedSpeiExpMs = Math.min(
+          Number.isFinite(rawSpeiExpMs) ? rawSpeiExpMs : nowMs + effectiveSpeiExpSeconds * 1_000,
+          hold.expiresAtMs,
+        );
+        const cappedSpeiInstructions = piResult.spei
+          ? {
+              ...piResult.spei,
+              expiresAt: new Date(cappedSpeiExpMs).toISOString(),
+            }
+          : undefined;
         const orderExpiresAt =
           reqData.paymentMethod === "spei"
-            ? (piResult.spei?.expiresAt ?? new Date(nowMs + speiExpSeconds * 1_000).toISOString())
+            ? new Date(cappedSpeiExpMs).toISOString()
             : new Date(hold.expiresAtMs).toISOString();
 
         const createdOrder: CheckoutOrderRecord = {
@@ -1726,6 +1913,7 @@ export function createCheckoutRoutes(
           eventId: hold.eventId,
           eventSlug: hold.eventSlug,
           organizationId: org.id,
+          buyerUserId,
           buyerEmail: normalizedEmail,
           buyerName: reqData.buyerName,
           buyerPhoneE164: reqData.buyerPhoneE164 ?? null,
@@ -1742,7 +1930,7 @@ export function createCheckoutRoutes(
           applicationFeeCents: breakdown.applicationFeeCents,
           organizerNetCents: breakdown.organizerNetCents,
           breakdown: serializedBreakdown,
-          ...(piResult.spei ? { spei: piResult.spei } : {}),
+          ...(cappedSpeiInstructions ? { spei: cappedSpeiInstructions } : {}),
           createdAt: nowIso,
           updatedAt: nowIso,
           paidAt: null,
@@ -1752,6 +1940,7 @@ export function createCheckoutRoutes(
 
         store.createOrder(createdOrder);
         store.markHoldStatus(hold.holdId, "converted", orderId);
+        holdCommittedOrMaterializing = true;
 
         const responseBody: CheckoutSessionResponseDto = {
           orderId: createdOrder.id,
@@ -1767,7 +1956,7 @@ export function createCheckoutRoutes(
           rpCode: createdOrder.rpCode,
           ...(piResult.clientSecret ? { clientSecret: piResult.clientSecret } : {}),
           providerPaymentId: piResult.paymentIntentId,
-          ...(piResult.spei ? { spei: piResult.spei } : {}),
+          ...(cappedSpeiInstructions ? { spei: cappedSpeiInstructions } : {}),
           freeFulfilled: false,
           breakdown: serializedBreakdown,
           createdAt: nowIso,
@@ -1880,6 +2069,7 @@ export function createCheckoutRoutes(
           eventId: hold.eventId,
           eventSlug: hold.eventSlug,
           organizationId: org.id,
+          buyerUserId,
           buyerEmail: normalizedEmail,
           buyerName: reqData.buyerName,
           buyerPhoneE164: reqData.buyerPhoneE164 ?? null,
@@ -1891,6 +2081,7 @@ export function createCheckoutRoutes(
           gateway: "mercadopago",
           paymentMethod: "mercadopago",
           gatewayIntentId: mpResult.providerId,
+          expectedCollectorId: mpAccount.externalAccountId,
           currency: "MXN",
           buyerTotalCents: breakdown.buyerTotalCents,
           applicationFeeCents: breakdown.applicationFeeCents,
@@ -1907,6 +2098,7 @@ export function createCheckoutRoutes(
 
         store.createOrder(createdOrder);
         store.markHoldStatus(hold.holdId, "converted", orderId);
+        holdCommittedOrMaterializing = true;
 
         const responseBody: CheckoutSessionResponseDto = {
           orderId: createdOrder.id,
@@ -1989,6 +2181,12 @@ export function createCheckoutRoutes(
       );
     } finally {
       if (acquiredHoldLockId) {
+        if (
+          !holdCommittedOrMaterializing &&
+          store.getHold(acquiredHoldLockId)?.status === "converting"
+        ) {
+          store.markHoldStatus(acquiredHoldLockId, "active");
+        }
         inFlightHoldIds.delete(acquiredHoldLockId);
       }
       inFlightIdempotency.delete(rawIdemKey);
@@ -1996,7 +2194,7 @@ export function createCheckoutRoutes(
     }
   });
 
-  // 2. GET /orders/:orderId — Consulta estado, breakdown cent-exact e instrucciones SPEI (anti-IDOR)
+  // 2. GET /orders/:orderId — Consulta estado, breakdown cent-exact e instrucciones SPEI (AUD1-08 anti-enumeración)
   router.get("/orders/:orderId", async (c) => {
     const requestId = resolveRequestId(c);
     const orderId = c.req.param("orderId")?.trim() ?? "";
@@ -2010,50 +2208,26 @@ export function createCheckoutRoutes(
       );
     }
 
-    // Fail-closed ANTES de revelar existencia de la orden (anti-enumeración/IDOR)
-    const providedOrderToken = extractOrderToken(c);
-    const providedSessionId = c.req.header("X-Session-Id")?.trim();
-    const hasSession = Boolean(providedSessionId && SESSION_ID_RE.test(providedSessionId));
-
-    if (!providedOrderToken && !hasSession) {
-      return checkoutErrorResponse(
-        c,
-        403,
-        "ORDER_ACCESS_DENIED",
-        "Se requiere X-Order-Token o X-Session-Id válido para consultar esta orden.",
-        false,
-      );
-    }
-
     const order = store.getOrderById(orderId);
-    if (!order) {
-      return checkoutErrorResponse(c, 404, "ORDER_NOT_FOUND", "Orden no encontrada.", false);
-    }
+    const providedOrderToken = extractOrderToken(c);
 
-    let tokenMatches = true;
-    if (providedOrderToken) {
+    let authorized = false;
+    if (order && providedOrderToken) {
       const providedTokenHash = await sha256Bytes(`order-token:v1:${providedOrderToken}`);
-      tokenMatches = timingSafeEqualFixedBytes(providedTokenHash, order.orderAccessTokenHash);
+      authorized = timingSafeEqualFixedBytes(providedTokenHash, order.orderAccessTokenHash);
     }
 
-    let sessionMatches = true;
-    if (providedSessionId !== undefined && providedSessionId.length > 0) {
-      if (!SESSION_ID_RE.test(providedSessionId)) {
-        sessionMatches = false;
-      } else {
-        const providedSessionHash = await sha256Bytes(`session:v1:${providedSessionId}`);
-        sessionMatches = timingSafeEqualFixedBytes(providedSessionHash, order.sessionIdHash);
+    if (!authorized && order && order.buyerUserId && options.authService) {
+      const auth = await options.authService.authenticateRequest(c.req.raw, c.env);
+      if (auth.authenticated && auth.user.id === order.buyerUserId) {
+        authorized = true;
       }
     }
 
-    if (!tokenMatches || !sessionMatches) {
-      return checkoutErrorResponse(
-        c,
-        403,
-        "ORDER_ACCESS_DENIED",
-        "No tienes permiso para consultar esta orden.",
-        false,
-      );
+    // AUD1-08: Respuesta uniforme 404 ORDER_NOT_FOUND cuando la orden no existe o el token/sesión no autoriza
+    // (elimina oráculo de existencia 403 vs 404 y prohíbe polling únicamente con X-Session-Id).
+    if (!order || !authorized) {
+      return checkoutErrorResponse(c, 404, "ORDER_NOT_FOUND", "Orden no encontrada.", false);
     }
 
     c.header("X-Request-Id", requestId);

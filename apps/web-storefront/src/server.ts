@@ -65,9 +65,53 @@ export default {
   async fetch(request: Request, env?: StorefrontCacheEnv): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
+    const isHead = request.method === "HEAD";
 
-    // 1. Endpoint interno de purga quirúrgica por Cache-Tag (<5s SLA) con autenticación fail-closed
-    if (pathname === "/_internal/cache/purge" && request.method === "POST") {
+    // 1. Validación estricta de Host y aislamiento multi-tenant Tier 3 en TODOS los métodos HTTP
+    const hostRoute = resolveCustomHostRequest(request, customHostRegistry, {
+      environment: env?.ENVIRONMENT,
+    });
+    if (hostRoute.kind === "invalid_host") {
+      return Response.json(
+        { ok: false, error: { code: hostRoute.code, message: hostRoute.message } },
+        {
+          status: 400,
+          headers: {
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+          },
+        },
+      );
+    }
+    if (hostRoute.kind === "unknown_host") {
+      return new Response(isHead ? null : "Not Found", {
+        status: 404,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    }
+    if (hostRoute.kind === "not_found") {
+      const nfHeaders = new Headers({
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      applyCustomHostResponseHeaders(nfHeaders, {
+        hostname: hostRoute.hostname,
+        orgSlug: hostRoute.orgSlug,
+        canonicalOrigin: hostRoute.canonicalOrigin,
+      });
+      return new Response(isHead ? null : "Not Found", { status: 404, headers: nfHeaders });
+    }
+
+    // 1b. Endpoint interno de purga quirúrgica por Cache-Tag (<5s SLA) — exclusivo de hosts de plataforma
+    if (
+      hostRoute.kind === "platform" &&
+      pathname === "/_internal/cache/purge" &&
+      request.method === "POST"
+    ) {
       const auth = authorizePurgeRequest(request, env);
       if (!auth.ok) {
         return Response.json(
@@ -107,45 +151,63 @@ export default {
       );
     }
 
-    // Solo GET/HEAD pasan por caché pública; el resto delega directo
+    // 1c. Solo GET/HEAD pasan por caché pública; el resto se delega ya validado el host y el tenant
     if (request.method !== "GET" && request.method !== "HEAD") {
-      return handler.fetch(request);
-    }
-
-    const isHead = request.method === "HEAD";
-
-    // 1b. Resolución de dominios personalizados Tier 3 (Cloudflare for SaaS custom.eventos.now)
-    const hostRoute = resolveCustomHostRequest(request, customHostRegistry, {
-      environment: env?.ENVIRONMENT,
-    });
-    if (hostRoute.kind === "invalid_host") {
-      return Response.json(
-        { ok: false, error: { code: hostRoute.code, message: hostRoute.message } },
-        {
-          status: 400,
-          headers: {
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-          },
-        },
-      );
-    }
-    if (hostRoute.kind === "unknown_host") {
-      return new Response(isHead ? null : "Not Found", {
-        status: 404,
-        headers: {
-          "Content-Type": "text/plain; charset=utf-8",
+      if (hostRoute.kind === "platform") {
+        return handler.fetch(request);
+      }
+      if (hostRoute.kind === "custom_host_seo" || hostRoute.kind === "custom_host_rp") {
+        const mnaHeaders = new Headers({
+          Allow: "GET, HEAD",
           "Cache-Control": "no-store",
-          "X-Content-Type-Options": "nosniff",
-        },
+        });
+        applyCustomHostResponseHeaders(mnaHeaders, {
+          hostname: hostRoute.hostname,
+          orgSlug: hostRoute.orgSlug,
+          canonicalOrigin: hostRoute.canonicalOrigin,
+        });
+        return new Response("Method Not Allowed", { status: 405, headers: mnaHeaders });
+      }
+      if (hostRoute.kind === "custom_host_rewrite") {
+        const rewrittenUrl = `${hostRoute.canonicalOrigin}${hostRoute.rewrittenPathname}${url.search}`;
+        const res = await handler.fetch(new Request(rewrittenUrl, request));
+        const headers = new Headers(res.headers);
+        applyCustomHostResponseHeaders(headers, {
+          hostname: hostRoute.hostname,
+          orgSlug: hostRoute.orgSlug,
+          canonicalOrigin: hostRoute.canonicalOrigin,
+        });
+        return new Response(res.body, {
+          status: res.status,
+          statusText: res.statusText,
+          headers,
+        });
+      }
+      if (hostRoute.kind === "custom_host_static") {
+        return handler.fetch(request);
+      }
+      const res = await handler.fetch(request);
+      const headers = new Headers(res.headers);
+      applyCustomHostResponseHeaders(headers, {
+        hostname: hostRoute.hostname,
+        orgSlug: hostRoute.orgSlug,
+        canonicalOrigin: hostRoute.canonicalOrigin,
+      });
+      return new Response(res.body, {
+        status: res.status,
+        statusText: res.statusText,
+        headers,
       });
     }
+
+    // 1d. Manejo GET/HEAD de dominios personalizados Tier 3 (aislados por `cacheKeyOrigin` + `Vary: Host`)
     if (hostRoute.kind === "custom_host_static") {
       return handler.fetch(request);
     }
     if (hostRoute.kind === "custom_host_seo") {
       const { response } = await edgeCache.matchOrFill({
         request,
+        cacheKeyOrigin: hostRoute.canonicalOrigin,
         cacheControl: STATIC_EDGE_CACHE,
         cacheTags: hostRoute.cacheTags,
         htmlSecurityHeaders: false,
@@ -183,11 +245,16 @@ export default {
     if (hostRoute.kind === "custom_host_rewrite") {
       const { response } = await edgeCache.matchOrFill({
         request,
+        cacheKeyOrigin: hostRoute.canonicalOrigin,
         cacheControl: PUBLIC_FEED_CACHE,
         cacheTags: hostRoute.cacheTags,
         allowedQueryParams: NO_QUERY_ALLOWLIST,
         renderInner: async (innerReq) => {
-          const rewritten = new Request(hostRoute.rewrittenUrl, innerReq);
+          const rewrittenUrl = `${hostRoute.canonicalOrigin}${hostRoute.rewrittenPathname}${new URL(innerReq.url).search}`;
+          const rewritten = new Request(rewrittenUrl, {
+            method: innerReq.method,
+            headers: innerReq.headers,
+          });
           const rendered = await handler.fetch(rewritten);
           const headers = new Headers(rendered.headers);
           applyCustomHostResponseHeaders(headers, {
@@ -209,6 +276,7 @@ export default {
       if (hostRoute.cachePolicy === "public") {
         const { response } = await edgeCache.matchOrFill({
           request,
+          cacheKeyOrigin: hostRoute.canonicalOrigin,
           cacheControl: STATIC_EDGE_CACHE,
           cacheTags: hostRoute.cacheTags,
           allowedQueryParams: NO_QUERY_ALLOWLIST,
@@ -244,18 +312,6 @@ export default {
         status: privRes.status,
         headers: privHeaders,
       });
-    }
-    if (hostRoute.kind === "not_found") {
-      const nfHeaders = new Headers({
-        "Content-Type": "text/plain; charset=utf-8",
-        "Cache-Control": "no-store",
-      });
-      applyCustomHostResponseHeaders(nfHeaders, {
-        hostname: hostRoute.hostname,
-        orgSlug: hostRoute.orgSlug,
-        canonicalOrigin: hostRoute.canonicalOrigin,
-      });
-      return new Response(isHead ? null : "Not Found", { status: 404, headers: nfHeaders });
     }
 
     // 2. Assets estáticos (Vite/Cloudflare Static Assets) pasan sin envolver

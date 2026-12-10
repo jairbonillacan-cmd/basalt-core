@@ -259,7 +259,14 @@ describe("packages/db — Real PostgreSQL 17 Migrations, Anti-Oversell & Multi-T
     ]);
 
     await db.insert(schema.ticketTypes).values([
-      { id: typeAGeneral, eventId: eventAPublished, organizationId: orgA, kind: "general", name: "General Fase 1" },
+      {
+        id: typeAGeneral,
+        eventId: eventAPublished,
+        organizationId: orgA,
+        kind: "general",
+        name: "General Fase 1",
+        allowResale: true,
+      },
       { id: typeATable, eventId: eventAPublished, organizationId: orgA, kind: "table", name: "Mesa VIP" },
       { id: typeBGeneral, eventId: eventBPublished, organizationId: orgB, kind: "general", name: "General Beta" },
     ]);
@@ -556,6 +563,7 @@ describe("packages/db — Real PostgreSQL 17 Migrations, Anti-Oversell & Multi-T
     expect(readMigrationJournal().map((e) => e.tag)).toEqual([
       "0000_initial_schema",
       "0001_rls_and_roles",
+      "0002_rls_hardening",
     ]);
   });
 
@@ -1136,6 +1144,903 @@ describe("packages/db — Real PostgreSQL 17 Migrations, Anti-Oversell & Multi-T
         .delete(schema.seatLocks)
         .returning({ id: schema.seatLocks.id });
       expect(deleted).toHaveLength(0);
+    });
+  });
+
+  it("8. AUD3-01: blocks cross-tenant/cross-event write injection via RLS WITH CHECK (42501) AND composite FKs (23503)", async () => {
+    const seatMapB = generateUuidV7();
+    await db.insert(schema.seatMaps).values({
+      id: seatMapB,
+      organizationId: orgB,
+      venueId: venueB,
+      name: "Layout Beta Privado",
+      canvasWidth: 1000,
+      canvasHeight: 700,
+    });
+
+    const kp = await generateEventSigningKeyPair();
+    const startsAt = new Date("2027-05-01T03:00:00.000Z");
+    const endsAt = new Date("2027-05-01T09:00:00.000Z");
+
+    // -------------------------------------------------------------------------
+    // A. Capa RLS WITH CHECK (app_runtime_role como ownerA en orgA -> SQLSTATE 42501)
+    // -------------------------------------------------------------------------
+    // 1. events con venueId de orgB
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+        await tx.insert(schema.events).values({
+          id: generateUuidV7(),
+          organizationId: orgA,
+          venueId: venueB,
+          slug: "cross-tenant-venue-evt",
+          title: "Cross Tenant Venue",
+          categorySlug: "musica",
+          citySlug: "cdmx",
+          startsAt,
+          endsAt,
+          qrPublicKeyB64: kp.publicKeySpkiB64Url,
+          qrPrivateKeyEnc: kp.privateKeyPkcs8Bytes,
+        });
+      }),
+      "42501",
+    );
+
+    // 2. events con seatMapId de orgB
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+        await tx.insert(schema.events).values({
+          id: generateUuidV7(),
+          organizationId: orgA,
+          venueId: venueA,
+          seatMapId: seatMapB,
+          slug: "cross-tenant-seatmap-evt",
+          title: "Cross Tenant SeatMap",
+          categorySlug: "musica",
+          citySlug: "cdmx",
+          startsAt,
+          endsAt,
+          qrPublicKeyB64: kp.publicKeySpkiB64Url,
+          qrPrivateKeyEnc: kp.privateKeyPkcs8Bytes,
+        });
+      }),
+      "42501",
+    );
+
+    // 3. seat_maps con venueId de orgB
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+        await tx.insert(schema.seatMaps).values({
+          id: generateUuidV7(),
+          organizationId: orgA,
+          venueId: venueB,
+          name: "Cross Tenant Map",
+          canvasWidth: 800,
+          canvasHeight: 600,
+        });
+      }),
+      "42501",
+    );
+
+    // 4. ticket_types con eventId de orgB
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+        await tx.insert(schema.ticketTypes).values({
+          id: generateUuidV7(),
+          organizationId: orgA,
+          eventId: eventBPublished,
+          kind: "general",
+          name: "Injected Type",
+        });
+      }),
+      "42501",
+    );
+
+    // 5. ticket_releases con ticketTypeId de orgB (mismo eventA) y con eventId de orgB
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+        await tx.insert(schema.ticketReleases).values({
+          id: generateUuidV7(),
+          organizationId: orgA,
+          eventId: eventAPublished,
+          ticketTypeId: typeBGeneral,
+          name: "Injected Release Type",
+          priceCents: 10_000n,
+          capacity: 10,
+        });
+      }),
+      "42501",
+    );
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+        await tx.insert(schema.ticketReleases).values({
+          id: generateUuidV7(),
+          organizationId: orgA,
+          eventId: eventBPublished,
+          ticketTypeId: typeAGeneral,
+          name: "Injected Release Event",
+          priceCents: 10_000n,
+          capacity: 10,
+        });
+      }),
+      "42501",
+    );
+
+    // 6. rp_links, promo_codes y staff_access_codes con eventId de orgB
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+        await tx.insert(schema.rpLinks).values({
+          id: generateUuidV7(),
+          organizationId: orgA,
+          eventId: eventBPublished,
+          code: "inject_rp_b",
+          displayName: "Injected RP",
+        });
+      }),
+      "42501",
+    );
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+        await tx.insert(schema.promoCodes).values({
+          id: generateUuidV7(),
+          organizationId: orgA,
+          eventId: eventBPublished,
+          code: "INJECTB",
+          discountType: "percent_bps",
+          discountValue: 500n,
+        });
+      }),
+      "42501",
+    );
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+        await tx.insert(schema.staffAccessCodes).values({
+          id: generateUuidV7(),
+          organizationId: orgA,
+          eventId: eventBPublished,
+          codeHash: "hash_inject_b",
+          label: "Injected Door",
+          scope: "door_only",
+          validFrom: startsAt,
+          validUntil: endsAt,
+          createdBy: ownerA,
+        });
+      }),
+      "42501",
+    );
+
+    // 7. orders (org branch) con eventId de orgB
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+        await tx.insert(schema.orders).values({
+          id: generateUuidV7(),
+          orderCode: "EVN-INJ-ORD1",
+          eventId: eventBPublished,
+          organizationId: orgA,
+          buyerUserId: buyerUser,
+          buyerName: "Injected Buyer",
+          buyerEmail: "sofia@eventos.now",
+          status: "pending",
+          gateway: "box_office",
+          paymentMethod: "cash",
+          ticketSubtotalCents: 10_000n,
+          discountCents: 0n,
+          platformFeeCents: 0n,
+          platformVatCents: 0n,
+          gatewayFeeCents: 0n,
+          gatewayVatCents: 0n,
+          buyerTotalCents: 10_000n,
+          organizerNetCents: 10_000n,
+          analyticsEventId: generateUuidV7(),
+        });
+      }),
+      "42501",
+    );
+
+    // 8. tickets con eventId de orgB
+    const signedInject = await signTicketQr({
+      ticketId: generateUuidV7(),
+      eventId: eventBPublished,
+      keyVersion: 1,
+      privateKey: kp.privateKey,
+    });
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+        await tx.insert(schema.tickets).values({
+          id: generateUuidV7(),
+          orderId: orderA,
+          orderItemId: orderItemA,
+          eventId: eventBPublished,
+          organizationId: orgA,
+          ticketTypeId: typeAGeneral,
+          ownerUserId: buyerUser,
+          serialCode: "EVN-INJ-TKT1",
+          holderName: "Injected Holder",
+          qrKeyVersion: 1,
+          qrNonce: signedInject.nonceBytes,
+          qrSignature: signedInject.signatureBytes,
+        });
+      }),
+      "42501",
+    );
+
+    // 9. payout_records con orderId de orgB
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+        await tx.insert(schema.payoutRecords).values({
+          id: generateUuidV7(),
+          orderId: orderB,
+          organizationId: orgA,
+          provider: "stripe_connect",
+          grossCents: 53_480n,
+          platformFeeCents: 3_000n,
+          taxVatCents: 480n,
+          netOrganizerCents: 50_000n,
+          status: "settled_direct",
+        });
+      }),
+      "42501",
+    );
+
+    // 10. cashless_wallets con eventId de orgB y ticketId de orgB
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+        await tx.insert(schema.cashlessWallets).values({
+          id: generateUuidV7(),
+          ticketId: ticketB,
+          eventId: eventBPublished,
+          organizationId: orgA,
+          cachedBalanceCents: 0n,
+        });
+      }),
+      "42501",
+    );
+
+    // 11. cashless_ledger_entries con walletId de orgA pero eventId de orgB
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+        await tx.insert(schema.cashlessLedgerEntries).values({
+          id: generateUuidV7(),
+          walletId: walletA,
+          eventId: eventBPublished,
+          entryType: "topup_box",
+          amountCents: 1_000n,
+          idempotencyKey: "cross-event-ledger-rls",
+        });
+      }),
+      "42501",
+    );
+
+    // -------------------------------------------------------------------------
+    // B. Capa física FKs compuestas (incluso sin RLS -> SQLSTATE 23503)
+    // -------------------------------------------------------------------------
+    await expectPgErrorCode(
+      db.insert(schema.seatMaps).values({
+        id: generateUuidV7(),
+        organizationId: orgA,
+        venueId: venueB,
+        name: "FK Broken SeatMap",
+        canvasWidth: 800,
+        canvasHeight: 600,
+      }),
+      "23503",
+    );
+    await expectPgErrorCode(
+      db.insert(schema.events).values({
+        id: generateUuidV7(),
+        organizationId: orgA,
+        venueId: venueB,
+        slug: "fk-broken-venue-evt",
+        title: "FK Broken Venue",
+        categorySlug: "musica",
+        citySlug: "cdmx",
+        startsAt,
+        endsAt,
+        qrPublicKeyB64: kp.publicKeySpkiB64Url,
+        qrPrivateKeyEnc: kp.privateKeyPkcs8Bytes,
+      }),
+      "23503",
+    );
+    await expectPgErrorCode(
+      db.insert(schema.events).values({
+        id: generateUuidV7(),
+        organizationId: orgA,
+        venueId: venueA,
+        seatMapId: seatMapB,
+        slug: "fk-broken-seatmap-evt",
+        title: "FK Broken SeatMap",
+        categorySlug: "musica",
+        citySlug: "cdmx",
+        startsAt,
+        endsAt,
+        qrPublicKeyB64: kp.publicKeySpkiB64Url,
+        qrPrivateKeyEnc: kp.privateKeyPkcs8Bytes,
+      }),
+      "23503",
+    );
+    await expectPgErrorCode(
+      db.insert(schema.ticketTypes).values({
+        id: generateUuidV7(),
+        organizationId: orgA,
+        eventId: eventBPublished,
+        kind: "general",
+        name: "FK Broken Type",
+      }),
+      "23503",
+    );
+    await expectPgErrorCode(
+      db.insert(schema.ticketReleases).values({
+        id: generateUuidV7(),
+        organizationId: orgA,
+        eventId: eventAPublished,
+        ticketTypeId: typeBGeneral,
+        name: "FK Broken Release",
+        priceCents: 10_000n,
+        capacity: 10,
+      }),
+      "23503",
+    );
+    await expectPgErrorCode(
+      db.insert(schema.promoCodes).values({
+        id: generateUuidV7(),
+        organizationId: orgA,
+        eventId: eventBPublished,
+        code: "FKBROKEN",
+        discountType: "percent_bps",
+        discountValue: 500n,
+      }),
+      "23503",
+    );
+    await expectPgErrorCode(
+      db.insert(schema.orders).values({
+        id: generateUuidV7(),
+        orderCode: "EVN-FK-BROKEN",
+        eventId: eventBPublished,
+        organizationId: orgA,
+        buyerUserId: buyerUser,
+        buyerName: "FK Broken Order",
+        buyerEmail: "sofia@eventos.now",
+        status: "pending",
+        gateway: "free",
+        paymentMethod: "free",
+        ticketSubtotalCents: 0n,
+        discountCents: 0n,
+        platformFeeCents: 0n,
+        platformVatCents: 0n,
+        gatewayFeeCents: 0n,
+        gatewayVatCents: 0n,
+        buyerTotalCents: 0n,
+        organizerNetCents: 0n,
+        analyticsEventId: generateUuidV7(),
+      }),
+      "23503",
+    );
+    await expectPgErrorCode(
+      db.insert(schema.payoutRecords).values({
+        id: generateUuidV7(),
+        orderId: orderB,
+        organizationId: orgA,
+        provider: "stripe_connect",
+        grossCents: 53_480n,
+        platformFeeCents: 3_000n,
+        taxVatCents: 480n,
+        netOrganizerCents: 50_000n,
+        status: "settled_direct",
+      }),
+      "23503",
+    );
+    const ticketBWithoutWallet = generateUuidV7();
+    const signedB2 = await signTicketQr({
+      ticketId: ticketBWithoutWallet,
+      eventId: eventBPublished,
+      keyVersion: 1,
+      privateKey: kp.privateKey,
+    });
+    await db.insert(schema.tickets).values({
+      id: ticketBWithoutWallet,
+      orderId: orderB,
+      orderItemId: orderItemB,
+      eventId: eventBPublished,
+      organizationId: orgB,
+      ticketTypeId: typeBGeneral,
+      ownerUserId: ownerB,
+      serialCode: "EVN-TKT-B2",
+      holderName: "Owner Org B 2",
+      qrKeyVersion: 1,
+      qrNonce: signedB2.nonceBytes,
+      qrSignature: signedB2.signatureBytes,
+    });
+    await expectPgErrorCode(
+      db.insert(schema.cashlessWallets).values({
+        id: generateUuidV7(),
+        ticketId: ticketBWithoutWallet,
+        eventId: eventAPublished,
+        organizationId: orgA,
+        cachedBalanceCents: 0n,
+      }),
+      "23503",
+    );
+    await expectPgErrorCode(
+      db.insert(schema.cashlessLedgerEntries).values({
+        id: generateUuidV7(),
+        walletId: walletA,
+        eventId: eventBPublished,
+        entryType: "topup_online",
+        amountCents: 5_000n,
+        idempotencyKey: "fk-broken-ledger",
+      }),
+      "23503",
+    );
+
+    // Verificar MATCH SIMPLE (seat_map_id NULL permitido) + ON DELETE SET NULL (seat_map_id) PG15+
+    const tempMapId = generateUuidV7();
+    const tempEventId = generateUuidV7();
+    await db.insert(schema.seatMaps).values({
+      id: tempMapId,
+      organizationId: orgA,
+      venueId: venueA,
+      name: "Mapa Temporal Deletable",
+      canvasWidth: 640,
+      canvasHeight: 480,
+    });
+    await db.insert(schema.events).values({
+      id: tempEventId,
+      organizationId: orgA,
+      venueId: venueA,
+      seatMapId: tempMapId,
+      slug: "temp-set-null-seatmap",
+      title: "Temp Set Null SeatMap",
+      categorySlug: "musica",
+      citySlug: "cdmx",
+      startsAt,
+      endsAt,
+      qrPublicKeyB64: kp.publicKeySpkiB64Url,
+      qrPrivateKeyEnc: kp.privateKeyPkcs8Bytes,
+    });
+    await db.delete(schema.seatMaps).where(eq(schema.seatMaps.id, tempMapId));
+    const [afterDelete] = await db
+      .select({ seatMapId: schema.events.seatMapId, organizationId: schema.events.organizationId })
+      .from(schema.events)
+      .where(eq(schema.events.id, tempEventId));
+    expect(afterDelete?.seatMapId).toBeNull();
+    expect(afterDelete?.organizationId).toBe(orgA);
+  });
+
+  it("9. AUD3-02: enforces column-level UPDATE/INSERT grants (blocks KYC/tier self-escalation, fee zeroing, QR key overwrite & resale cap bypass)", async () => {
+    // 1. Direct INSERT into organizations as app_runtime_role DEBE fallar con 42501
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: buyerUser }, async (tx) => {
+        await tx.insert(schema.organizations).values({
+          id: generateUuidV7(),
+          slug: "rogue-tier3-org",
+          displayName: "Rogue Tier 3",
+          trustTier: "tier_3",
+          kycStatus: "verified",
+          openSalesLimitCents: 999_999_999n,
+        });
+      }),
+      "42501",
+    );
+
+    // Bootstrap oficial vía SECURITY DEFINER fuerza defaults tier_1 / kyc_status='none' / open_sales_limit_cents=0
+    const safeOrgId = generateUuidV7();
+    await withRlsContext(db, { userId: buyerUser }, async (tx) => {
+      await tx.execute(
+        sql`SELECT app_private.create_organization_with_owner(${safeOrgId}::uuid, 'safe-bootstrap-org', 'Safe Bootstrap Org', ${generateUuidV7()}::uuid)`,
+      );
+      const [created] = await tx
+        .select({
+          trustTier: schema.organizations.trustTier,
+          kycStatus: schema.organizations.kycStatus,
+          openSalesLimitCents: schema.organizations.openSalesLimitCents,
+        })
+        .from(schema.organizations)
+        .where(eq(schema.organizations.id, safeOrgId));
+      expect(created).toEqual({
+        trustTier: "tier_1",
+        kycStatus: "none",
+        openSalesLimitCents: 0n,
+      });
+    });
+
+    // 2. organizations: ownerA NO puede auto-escalar trust_tier, kyc_status, kyc_provider_ref, open_sales_limit_cents ni created_at (42501)
+    for (const forbiddenPatch of [
+      { trustTier: "tier_3" },
+      { kycStatus: "verified" },
+      { kycProviderRef: "forged_kyc_ref" },
+      { openSalesLimitCents: 999_999_999n },
+      { createdAt: new Date("2020-01-01T00:00:00.000Z") },
+    ]) {
+      await expectPgErrorCode(
+        withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+          await tx
+            .update(schema.organizations)
+            .set(forbiddenPatch)
+            .where(eq(schema.organizations.id, orgA));
+        }),
+        "42501",
+      );
+    }
+    // Columnas seguras de organizations SÍ se pueden editar
+    await withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+      const updated = await tx
+        .update(schema.organizations)
+        .set({ bio: "Productora verificada CDMX" })
+        .where(eq(schema.organizations.id, orgA))
+        .returning({ bio: schema.organizations.bio });
+      expect(updated[0]?.bio).toBe("Productora verificada CDMX");
+    });
+
+    // 3. events: ownerA NO puede poner a cero platform_* fees ni sobrescribir llaves QR / organization_id / created_at (42501)
+    const rogueKp = await generateEventSigningKeyPair();
+    for (const forbiddenEventPatch of [
+      { platformTicketBps: 0 },
+      { platformTicketFixedCents: 0n },
+      { platformTableBps: 0 },
+      { platformTableFixedCents: 0n },
+      { qrPrivateKeyEnc: rogueKp.privateKeyPkcs8Bytes },
+      { qrPublicKeyB64: rogueKp.publicKeySpkiB64Url },
+      { qrKeyVersion: 99 },
+      { trendingScore: 99999 },
+      { organizationId: orgB },
+      { createdAt: new Date("2020-01-01T00:00:00.000Z") },
+    ]) {
+      await expectPgErrorCode(
+        withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+          await tx
+            .update(schema.events)
+            .set(forbiddenEventPatch)
+            .where(eq(schema.events.id, eventADraft));
+        }),
+        "42501",
+      );
+    }
+    // Tampoco puede forjar platform_ticket_bps = 0 al crear un evento nuevo
+    const startsAt = new Date("2027-06-01T03:00:00.000Z");
+    const endsAt = new Date("2027-06-01T09:00:00.000Z");
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+        await tx.insert(schema.events).values({
+          id: generateUuidV7(),
+          organizationId: orgA,
+          venueId: venueA,
+          slug: "zero-fee-forged-evt",
+          title: "Zero Fee Forged",
+          categorySlug: "musica",
+          citySlug: "cdmx",
+          startsAt,
+          endsAt,
+          platformTicketBps: 0,
+          qrPublicKeyB64: rogueKp.publicKeySpkiB64Url,
+          qrPrivateKeyEnc: rogueKp.privateKeyPkcs8Bytes,
+        });
+      }),
+      "42501",
+    );
+    // Creación y edición legítima de eventos SÍ funcionan con defaults canónicos de comisión
+    const legitEventId = generateUuidV7();
+    await withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+      await tx.insert(schema.events).values({
+        id: legitEventId,
+        organizationId: orgA,
+        venueId: venueA,
+        slug: "legit-runtime-evt",
+        title: "Legit Runtime Event",
+        categorySlug: "musica",
+        citySlug: "cdmx",
+        startsAt,
+        endsAt,
+        qrPublicKeyB64: rogueKp.publicKeySpkiB64Url,
+        qrPrivateKeyEnc: rogueKp.privateKeyPkcs8Bytes,
+      });
+      const updated = await tx
+        .update(schema.events)
+        .set({ title: "Legit Runtime Event v2" })
+        .where(eq(schema.events.id, legitEventId))
+        .returning({
+          title: schema.events.title,
+          platformTicketBps: schema.events.platformTicketBps,
+          platformTicketFixedCents: schema.events.platformTicketFixedCents,
+        });
+      expect(updated[0]).toEqual({
+        title: "Legit Runtime Event v2",
+        platformTicketBps: 500,
+        platformTicketFixedCents: 500n,
+      });
+    });
+
+    // 4. users: buyerUser NO puede auto-verificar email_verified / phone_verified ni alterar is_shadow_guest / created_at (42501)
+    for (const forbiddenUserPatch of [
+      { emailVerified: false },
+      { phoneVerified: true },
+      { isShadowGuest: true },
+      { createdAt: new Date("2020-01-01T00:00:00.000Z") },
+    ]) {
+      await expectPgErrorCode(
+        withRlsContext(db, { userId: buyerUser }, async (tx) => {
+          await tx
+            .update(schema.users)
+            .set(forbiddenUserPatch)
+            .where(eq(schema.users.id, buyerUser));
+        }),
+        "42501",
+      );
+    }
+    // Edición de perfil seguro (full_name / locale) SÍ funciona
+    await withRlsContext(db, { userId: buyerUser }, async (tx) => {
+      const updated = await tx
+        .update(schema.users)
+        .set({ fullName: "Sofía Mendoza R." })
+        .where(eq(schema.users.id, buyerUser))
+        .returning({ fullName: schema.users.fullName });
+      expect(updated[0]?.fullName).toBe("Sofía Mendoza R.");
+    });
+
+    // 5. resale_listings: vendedor NO puede subir max_allowed_cents ni tocar face_value_cents/buyer_order_id/seller_user_id/event_id/ticket_id (42501)
+    const [existingListing] = await db
+      .select({ id: schema.resaleListings.id })
+      .from(schema.resaleListings)
+      .where(eq(schema.resaleListings.ticketId, ticketA));
+    if (!existingListing) {
+      throw new Error("Expected existing resale listing for ticketA");
+    }
+    const listingId = existingListing.id;
+
+    for (const forbiddenResalePatch of [
+      { maxAllowedCents: 500_000n },
+      { faceValueCents: 500_000n },
+      { buyerOrderId: orderA },
+      { sellerUserId: ownerA },
+      { eventId: eventBPublished },
+      { ticketId: ticketB },
+      { createdAt: new Date("2020-01-01T00:00:00.000Z") },
+    ]) {
+      await expectPgErrorCode(
+        withRlsContext(db, { userId: buyerUser }, async (tx) => {
+          await tx
+            .update(schema.resaleListings)
+            .set(forbiddenResalePatch)
+            .where(eq(schema.resaleListings.id, listingId));
+        }),
+        "42501",
+      );
+    }
+    // Ajustar asking_price_cents dentro del tope SÍ funciona; exceder el tope falla con 23514
+    await withRlsContext(db, { userId: buyerUser }, async (tx) => {
+      const updated = await tx
+        .update(schema.resaleListings)
+        .set({ askingPriceCents: 108_000n })
+        .where(eq(schema.resaleListings.id, listingId))
+        .returning({ askingPriceCents: schema.resaleListings.askingPriceCents });
+      expect(updated[0]?.askingPriceCents).toBe(108_000n);
+    });
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: buyerUser }, async (tx) => {
+        await tx
+          .update(schema.resaleListings)
+          .set({ askingPriceCents: 120_000n })
+          .where(eq(schema.resaleListings.id, listingId));
+      }),
+      "23514",
+    );
+
+    // RE-AUD-03: vendedor NO puede falsificar status='sold' en UPDATE, ni inflar face_value_cents en INSERT,
+    // ni listar un ticket_type con allow_resale=false (42501)
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: buyerUser }, async (tx) => {
+        await tx
+          .update(schema.resaleListings)
+          .set({ status: "sold" })
+          .where(eq(schema.resaleListings.id, listingId));
+      }),
+      "42501",
+    );
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: buyerUser }, async (tx) => {
+        await tx.insert(schema.resaleListings).values({
+          id: generateUuidV7(),
+          ticketId: ticketA,
+          eventId: eventAPublished,
+          sellerUserId: buyerUser,
+          faceValueCents: 10_000_000n,
+          askingPriceCents: 11_000_000n,
+          maxAllowedCents: 11_000_000n,
+        });
+      }),
+      "42501",
+    );
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: ownerB }, async (tx) => {
+        await tx.insert(schema.resaleListings).values({
+          id: generateUuidV7(),
+          ticketId: ticketB,
+          eventId: eventBPublished,
+          sellerUserId: ownerB,
+          faceValueCents: 50_000n,
+          askingPriceCents: 50_000n,
+          maxAllowedCents: 55_000n,
+        });
+      }),
+      "42501",
+    );
+  });
+
+  it("10. AUD3-03: blocks forged status='paid' buyer orders & forged status='notified'/token unauthenticated waitlist inserts (42501)", async () => {
+    const baseBuyerOrder = {
+      eventId: eventAPublished,
+      organizationId: orgA,
+      buyerUserId: buyerUser,
+      buyerName: "Sofía Mendoza",
+      buyerEmail: "sofia@eventos.now",
+      gateway: "stripe_connect",
+      paymentMethod: "spei",
+      ticketSubtotalCents: 100_000n,
+      discountCents: 0n,
+      platformFeeCents: 5_500n,
+      platformVatCents: 880n,
+      gatewayFeeCents: 0n,
+      gatewayVatCents: 0n,
+      buyerTotalCents: 106_380n,
+      organizerNetCents: 100_000n,
+    };
+
+    // 1. Comprador NO puede insertar orden directamente con status = 'paid' (42501)
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: buyerUser }, async (tx) => {
+        await tx.insert(schema.orders).values({
+          ...baseBuyerOrder,
+          id: generateUuidV7(),
+          orderCode: "EVN-FORGED-PAID",
+          status: "paid",
+          analyticsEventId: generateUuidV7(),
+        });
+      }),
+      "42501",
+    );
+
+    // 2. Comprador NO puede insertar orden 'pending' con paid_at falsificado (42501)
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: buyerUser }, async (tx) => {
+        await tx.insert(schema.orders).values({
+          ...baseBuyerOrder,
+          id: generateUuidV7(),
+          orderCode: "EVN-FORGED-PAIDAT",
+          status: "pending",
+          paidAt: new Date(),
+          analyticsEventId: generateUuidV7(),
+        });
+      }),
+      "42501",
+    );
+
+    // 3. Comprador NO puede insertar orden sobre evento en estado 'draft' (42501)
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: buyerUser }, async (tx) => {
+        await tx.insert(schema.orders).values({
+          ...baseBuyerOrder,
+          id: generateUuidV7(),
+          orderCode: "EVN-FORGED-DRAFT",
+          eventId: eventADraft,
+          status: "pending",
+          analyticsEventId: generateUuidV7(),
+        });
+      }),
+      "42501",
+    );
+
+    // 4. Comprador NO puede insertar orden con organizationId desalineado del evento (42501)
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: buyerUser }, async (tx) => {
+        await tx.insert(schema.orders).values({
+          ...baseBuyerOrder,
+          id: generateUuidV7(),
+          orderCode: "EVN-FORGED-ORG",
+          organizationId: orgB,
+          status: "pending",
+          analyticsEventId: generateUuidV7(),
+        });
+      }),
+      "42501",
+    );
+
+    // Comprador SÍ puede crear orden legítima en estado 'awaiting_spei' sobre evento publicado
+    const legitSpeiOrderId = generateUuidV7();
+    await withRlsContext(db, { userId: buyerUser }, async (tx) => {
+      await tx.insert(schema.orders).values({
+        ...baseBuyerOrder,
+        id: legitSpeiOrderId,
+        orderCode: "EVN-SPEI-LEGIT",
+        status: "awaiting_spei",
+        analyticsEventId: generateUuidV7(),
+      });
+    });
+
+    // Comprador NO puede inyectar order_items de otro evento/org (releaseB) en su orden pendiente de eventA (42501)
+    await expectPgErrorCode(
+      withRlsContext(db, { userId: buyerUser }, async (tx) => {
+        await tx.insert(schema.orderItems).values({
+          id: generateUuidV7(),
+          orderId: legitSpeiOrderId,
+          ticketTypeId: typeBGeneral,
+          ticketReleaseId: releaseB,
+          quantity: 1,
+          unitPriceCents: 50_000n,
+          lineSubtotalCents: 50_000n,
+          lineFeeCents: 3_000n,
+        });
+      }),
+      "42501",
+    );
+
+    // 5. Storefront anónimo NO puede forjar waitlist_entries con status='notified', claim_token_hash, notified_at o expires_at (42501)
+    await expectPgErrorCode(
+      withRlsContext(db, {}, async (tx) => {
+        await tx.insert(schema.waitlistEntries).values({
+          id: generateUuidV7(),
+          eventId: eventAPublished,
+          email: "forged-notified@eventos.now",
+          status: "notified",
+        });
+      }),
+      "42501",
+    );
+    await expectPgErrorCode(
+      withRlsContext(db, {}, async (tx) => {
+        await tx.insert(schema.waitlistEntries).values({
+          id: generateUuidV7(),
+          eventId: eventAPublished,
+          email: "forged-token@eventos.now",
+          status: "waiting",
+          claimTokenHash: "forged_claim_token_hash",
+        });
+      }),
+      "42501",
+    );
+    await expectPgErrorCode(
+      withRlsContext(db, {}, async (tx) => {
+        await tx.insert(schema.waitlistEntries).values({
+          id: generateUuidV7(),
+          eventId: eventAPublished,
+          email: "forged-notified-at@eventos.now",
+          status: "waiting",
+          notifiedAt: new Date(),
+        });
+      }),
+      "42501",
+    );
+    await expectPgErrorCode(
+      withRlsContext(db, {}, async (tx) => {
+        await tx.insert(schema.waitlistEntries).values({
+          id: generateUuidV7(),
+          eventId: eventAPublished,
+          email: "forged-expires-at@eventos.now",
+          status: "waiting",
+          expiresAt: new Date(Date.now() + 600_000),
+        });
+      }),
+      "42501",
+    );
+    await expectPgErrorCode(
+      withRlsContext(db, {}, async (tx) => {
+        await tx.insert(schema.waitlistEntries).values({
+          id: generateUuidV7(),
+          eventId: eventAPublished,
+          ticketTypeId: typeBGeneral,
+          email: "forged-cross-event-type@eventos.now",
+          status: "waiting",
+        });
+      }),
+      "42501",
+    );
+
+    // Registro anónimo legítimo en waitlist (status='waiting', campos de notificación NULL) SÍ funciona
+    await withRlsContext(db, {}, async (tx) => {
+      await tx.insert(schema.waitlistEntries).values({
+        id: generateUuidV7(),
+        eventId: eventAPublished,
+        ticketTypeId: typeAGeneral,
+        email: "fan-legit-waitlist@eventos.now",
+        desiredQty: 2,
+      });
     });
   });
 });

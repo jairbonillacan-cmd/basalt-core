@@ -10,8 +10,19 @@
     "traces": { "enabled": true, "head_sampling_rate": 0.1 }
   },
   "vars": {
+    "ENVIRONMENT": "development",
     "PUBLIC_APP_URL": "http://localhost:3001",
     "PUBLIC_STOREFRONT_URL": "http://localhost:3000",
     "PUBLIC_API_URL": "http://127.0.0.1:8787"
+  },
+  "env": {
+    "production": {
+      "vars": {
+        "ENVIRONMENT": "production",
+        "PUBLIC_APP_URL": "https://studio.eventos.now",
+        "PUBLIC_STOREFRONT_URL": "https://eventos.now",
+        "PUBLIC_API_URL": "https://api.eventos.now"
+      }
+    }
   }
 }

@@ -38,6 +38,12 @@
       }
     ]
   },
+  "services": [
+    {
+      "binding": "REALTIME_SVC",
+      "service": "eventos-realtime-engine"
+    }
+  ],
   "migrations": [
     {
       "tag": "v1",
@@ -81,6 +87,12 @@
           }
         ]
       },
+      "services": [
+        {
+          "binding": "REALTIME_SVC",
+          "service": "eventos-realtime-engine"
+        }
+      ],
       "triggers": {
         "crons": ["*/5 * * * *", "0 10 * * *"]
       },

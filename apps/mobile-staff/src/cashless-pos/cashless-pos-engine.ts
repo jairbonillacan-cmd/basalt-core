@@ -259,10 +259,27 @@ export interface CashlessPosFlushReport {
   readonly outcomes: readonly CashlessPosOfflineSyncServerOutcome[];
 }
 
+export interface PersistedPosDeviceKeyMaterial {
+  readonly publicKeySpkiB64Url: string;
+  readonly privateKeyPkcs8B64Url: string;
+}
+
+/**
+ * Adaptador inyectable (ej. Expo SecureStore / Keychain / Keystore) para persistir
+ * el par de llaves Ed25519 propio del dispositivo POS entre reinicios (`AUD3-11`).
+ */
+export interface CashlessPosDeviceKeyStorage {
+  load(
+    deviceId: string,
+  ): Promise<PersistedPosDeviceKeyMaterial | null> | PersistedPosDeviceKeyMaterial | null;
+  save(deviceId: string, material: PersistedPosDeviceKeyMaterial): Promise<void> | void;
+}
+
 export interface CashlessPosEngineOptions {
   readonly store: SqliteWalDriver;
   readonly deviceId: string;
   readonly transport?: CashlessPosTransport | undefined;
+  readonly deviceKeyStorage?: CashlessPosDeviceKeyStorage | undefined;
   readonly isOnline?: boolean | undefined;
   readonly maxOfflineCapCents?: number | undefined;
   readonly maxOfflineTxCount?: number | undefined;
@@ -446,6 +463,7 @@ export class CashlessPosEngine {
   private readonly store: SqliteWalDriver;
   private readonly deviceId: string;
   private readonly transport: CashlessPosTransport | undefined;
+  private readonly deviceKeyStorage: CashlessPosDeviceKeyStorage | undefined;
   private readonly maxOfflineCapCents: number;
   private readonly maxOfflineTxCount: number;
   private readonly haptics: HapticsAdapter | undefined;
@@ -487,12 +505,52 @@ export class CashlessPosEngine {
     this.store = options.store;
     this.deviceId = options.deviceId.trim();
     this.transport = options.transport;
+    this.deviceKeyStorage = options.deviceKeyStorage;
     this.isOnline = options.isOnline ?? true;
     this.maxOfflineCapCents = maxCap;
     this.maxOfflineTxCount = maxTx;
     this.reduceMotion = options.reduceMotion ?? false;
     this.haptics = options.haptics;
     this.nowFn = options.now ?? (() => Date.now());
+
+    // AUD3-11: Hidratar snapshots de carteras y outbox offline desde SqliteWalDriver al iniciar
+    this.hydrateFromWalStore();
+  }
+
+  private hydrateFromWalStore(): void {
+    const snapshots = this.store.listCashlessWalletSnapshots();
+    for (const snap of snapshots) {
+      this.balanceSnapshots.set(`${snap.eventId}:${snap.ticketId}`, {
+        cachedBalanceCents: snap.cachedBalanceCents,
+        revoked: snap.revoked,
+        syncedAtMs: snap.syncedAtMs,
+      });
+    }
+
+    const outboxRecords = this.store.listCashlessOutboxRecords();
+    for (const rec of outboxRecords) {
+      const entry: MutableOutboxEntry = {
+        idempotencyKey: rec.idempotencyKey,
+        eventId: rec.eventId,
+        ticketId: rec.ticketId,
+        qrNonce: rec.qrNonce,
+        amountCents: rec.amountCents,
+        itemsSummary: rec.itemsSummary,
+        deviceId: rec.deviceId,
+        deviceSig: rec.deviceSig,
+        deviceSigPromise: null,
+        offlineSeq: rec.offlineSeq,
+        capturedAtMs: rec.capturedAtMs,
+        syncState: rec.syncState,
+        serverSeq: rec.serverSeq,
+        rejectionCode: rec.rejectionCode,
+        debtFlagged: rec.debtFlagged,
+      };
+      this.outboxByIdempotencyKey.set(entry.idempotencyKey, entry);
+      this.outboxOrder.push(entry);
+    }
+
+    this.offlineSeqCounter = this.store.getMaxCashlessOfflineSeq(this.deviceId);
   }
 
   private async ensureDeviceKeyPair(): Promise<{
@@ -501,15 +559,58 @@ export class CashlessPosEngine {
   }> {
     if (!this.deviceKeyPairPromise) {
       this.deviceKeyPairPromise = (async () => {
+        if (this.deviceKeyStorage) {
+          const persisted = await this.deviceKeyStorage.load(this.deviceId);
+          if (persisted) {
+            const pkcs8Bytes = decodeBase64UrlStrict(persisted.privateKeyPkcs8B64Url);
+            if (!pkcs8Bytes || pkcs8Bytes.byteLength < 32) {
+              throw new RangeError("Material de llave privada del dispositivo POS inválido en deviceKeyStorage.");
+            }
+            await importEd25519PublicKey(persisted.publicKeySpkiB64Url);
+            const privateKey = await globalThis.crypto.subtle.importKey(
+              "pkcs8",
+              new Uint8Array(pkcs8Bytes),
+              { name: "Ed25519" },
+              false,
+              ["sign"],
+            );
+            return {
+              privateKey,
+              publicKeySpkiB64Url: persisted.publicKeySpkiB64Url,
+            };
+          }
+        }
+
         const pair = (await globalThis.crypto.subtle.generateKey(
           { name: "Ed25519" },
           true,
           ["sign", "verify"],
         )) as CryptoKeyPair;
         const spki = new Uint8Array(await globalThis.crypto.subtle.exportKey("spki", pair.publicKey));
+        const publicKeySpkiB64Url = encodeBase64Url(spki);
+
+        if (this.deviceKeyStorage) {
+          const pkcs8 = new Uint8Array(await globalThis.crypto.subtle.exportKey("pkcs8", pair.privateKey));
+          await this.deviceKeyStorage.save(this.deviceId, {
+            publicKeySpkiB64Url,
+            privateKeyPkcs8B64Url: encodeBase64Url(pkcs8),
+          });
+          const nonExtractablePrivateKey = await globalThis.crypto.subtle.importKey(
+            "pkcs8",
+            new Uint8Array(pkcs8),
+            { name: "Ed25519" },
+            false,
+            ["sign"],
+          );
+          return {
+            privateKey: nonExtractablePrivateKey,
+            publicKeySpkiB64Url,
+          };
+        }
+
         return {
           privateKey: pair.privateKey,
-          publicKeySpkiB64Url: encodeBase64Url(spki),
+          publicKeySpkiB64Url,
         };
       })();
     }
@@ -545,10 +646,18 @@ export class CashlessPosEngine {
     if (!Number.isSafeInteger(balanceCents) || balanceCents < 0) {
       throw new RangeError(`balanceCents inválido en seedWalletBalanceSnapshot: ${balanceCents}`);
     }
+    const syncedAtMs = this.nowFn();
     this.balanceSnapshots.set(`${eventId}:${ticketId}`, {
       cachedBalanceCents: balanceCents,
       revoked,
-      syncedAtMs: this.nowFn(),
+      syncedAtMs,
+    });
+    this.store.upsertCashlessWalletSnapshot({
+      eventId,
+      ticketId,
+      cachedBalanceCents: balanceCents,
+      revoked,
+      syncedAtMs,
     });
   }
 
@@ -1079,16 +1188,19 @@ export class CashlessPosEngine {
     entry.deviceSigPromise = sigPromise;
     this.outboxByIdempotencyKey.set(idempotencyKey, entry);
     this.outboxOrder.push(entry);
+    this.store.upsertCashlessOutboxRecord(toReadonlyOutboxRecord(entry));
 
     try {
       const signedSig = await sigPromise;
       entry.deviceSig = signedSig;
       entry.deviceSigPromise = null;
+      this.store.upsertCashlessOutboxRecord(toReadonlyOutboxRecord(entry));
     } catch (err) {
-      // Rollback atómico si falla WebCrypto al firmar el recibo del dispositivo
+      // Rollback atómico en RAM y WAL si falla WebCrypto al firmar el recibo del dispositivo
       this.outboxByIdempotencyKey.delete(idempotencyKey);
       const idx = this.outboxOrder.indexOf(entry);
       if (idx >= 0) this.outboxOrder.splice(idx, 1);
+      this.store.deleteCashlessOutboxRecord(idempotencyKey);
       throw err;
     }
 
@@ -1215,6 +1327,7 @@ export class CashlessPosEngine {
           entry.serverSeq = outcome.seq;
           entry.rejectionCode = null;
           entry.debtFlagged = false;
+          this.store.upsertCashlessOutboxRecord(toReadonlyOutboxRecord(entry));
           this.seedWalletBalanceSnapshot(eventId, entry.ticketId, outcome.newBalanceCents, false);
           if (outcome.replayed) {
             replayed += 1;
@@ -1225,6 +1338,7 @@ export class CashlessPosEngine {
           entry.syncState = "synced_rejected";
           entry.rejectionCode = outcome.code;
           entry.debtFlagged = outcome.code === "CASHLESS_INSUFFICIENT_FUNDS";
+          this.store.upsertCashlessOutboxRecord(toReadonlyOutboxRecord(entry));
           if (entry.debtFlagged) {
             debtFlaggedCount += 1;
           }

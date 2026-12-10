@@ -122,7 +122,7 @@ export class FanOutShardDO extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server, [
       `channel:${channel}`,
       `event:${eventId}`,
-      `client:${clientId}`,
+      `channel:${channel}:client:${clientId}`,
     ]);
     server.serializeAttachment(attachment);
 
@@ -229,19 +229,28 @@ export class FanOutShardDO extends DurableObject<Env> {
   }
 
   /**
-   * Envía un frame dirigido exclusivamente a un `clientId` específico (ej. `queue_pass` con token privado).
+   * Envía un frame dirigido exclusivamente a un `clientId` específico dentro del canal autorizado
+   * (por defecto `waiting_room` para `queue_pass`, aislando sockets `seat_map` no autenticados).
    */
   async sendToClient(
     clientId: string,
     frame: RealtimeServerFrame,
+    channel: WsClientAttachment["channel"] = "waiting_room",
   ): Promise<{ readonly delivered: number }> {
     if (!CLIENT_ID_RE.test(clientId)) {
       throw new RangeError("clientId inválido en sendToClient.");
     }
+    if (frame.t === "queue_pass" && channel !== "waiting_room") {
+      throw new RangeError("queue_pass solo puede entregarse por el canal autenticado waiting_room.");
+    }
     const serialized = JSON.stringify(frame);
-    const sockets = this.ctx.getWebSockets(`client:${clientId}`);
+    const sockets = this.ctx.getWebSockets(`channel:${channel}:client:${clientId}`);
     let delivered = 0;
     for (const ws of sockets) {
+      const att = ws.deserializeAttachment() as WsClientAttachment | null;
+      if (!att || att.channel !== channel) {
+        continue;
+      }
       try {
         ws.send(serialized);
         delivered += 1;

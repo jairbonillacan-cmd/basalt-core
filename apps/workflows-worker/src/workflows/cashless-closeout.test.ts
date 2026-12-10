@@ -311,10 +311,34 @@ describe("@rf13-cashless - CashlessCloseoutWorkflow (48h Dispute Window, Exact C
       return { gatewayRefundId: `ref_${req.ticketId.slice(0, 8)}`, gatewayStatus: "succeeded" };
     };
 
+    const prodEventId = generateUuidV7();
+    const prodRealtime: CashlessRealtimeCloseoutClient = {
+      async freezeEventForCloseout() {
+        return { frozen: true, frozenAtMs: nowFixedMs };
+      },
+      async exportCloseoutSnapshot() {
+        return {
+          eventFrozen: true,
+          invariantM4Ok: true,
+          wallets: [
+            {
+              ticketId,
+              balanceCents: 15_000,
+              revoked: false,
+              eligibleForAutoRefund: true,
+            },
+          ],
+        };
+      },
+      async settleCloseoutRefund() {
+        return { ok: true, newBalanceCents: 0 };
+      },
+    };
+
     const prodHarness = createReplayableCloseoutStepHarness();
     const prodResult = await executeCashlessCloseout(
       {
-        eventId: generateUuidV7(),
+        eventId: prodEventId,
         initiatedBy: generateUuidV7(),
         eventEndedAtIso: ended50hAgoIso,
         wallets: [
@@ -330,6 +354,7 @@ describe("@rf13-cashless - CashlessCloseoutWorkflow (48h Dispute Window, Exact C
       prodHarness.runner,
       {
         stateStore: createInMemoryCashlessCloseoutStore(),
+        realtimeClient: prodRealtime,
         gatewayRefundAdapter,
         now: () => nowFixedMs,
       },
@@ -416,14 +441,14 @@ describe("@rf13-cashless - CashlessCloseoutWorkflow (48h Dispute Window, Exact C
       STRIPE_SECRET_KEY: "stripe-test-key-partial-replay",
     };
 
-    // Crash simulado justo antes de persistir checkpoint de `process-auto-refunds`
+    // Crash simulado justo antes de persistir checkpoint de `process-auto-refunds-batch-0`
     const harness = createReplayableCloseoutStepHarness({
-      crashBeforeCommitStep: "process-auto-refunds",
+      crashBeforeCommitStep: "process-auto-refunds-batch-0",
     });
 
     await expect(
       executeCashlessCloseout(params, env, harness.runner, { stateStore, fetchImpl }),
-    ).rejects.toThrow(/SIMULATED_CRASH_BEFORE_CHECKPOINT:process-auto-refunds/);
+    ).rejects.toThrow(/SIMULATED_CRASH_BEFORE_CHECKPOINT:process-auto-refunds-batch-0/);
 
     // En intento 1, los 2 exitosos quedaron guardados en stateStore; el fallido NO
     expect(gatewayCallsByTicket.get(ticketOk1)).toBe(1);
@@ -461,6 +486,31 @@ describe("@rf13-cashless - CashlessCloseoutWorkflow (48h Dispute Window, Exact C
     const eventId = generateUuidV7();
     const initiatedBy = generateUuidV7();
     const ended50hAgoIso = new Date(Date.now() - 50 * 3_600_000).toISOString();
+    const stripeTicketId = generateUuidV7();
+    const mpTicketId = generateUuidV7();
+
+    const makeMockRealtime = (tId: string): CashlessRealtimeCloseoutClient => ({
+      async freezeEventForCloseout() {
+        return { frozen: true, frozenAtMs: Date.now() };
+      },
+      async exportCloseoutSnapshot() {
+        return {
+          eventFrozen: true,
+          invariantM4Ok: true,
+          wallets: [
+            {
+              ticketId: tId,
+              balanceCents: 10_000,
+              revoked: false,
+              eligibleForAutoRefund: true,
+            },
+          ],
+        };
+      },
+      async settleCloseoutRefund() {
+        return { ok: true, newBalanceCents: 0 };
+      },
+    });
 
     // 1. Producción sin STRIPE_SECRET_KEY -> NonRetryableError
     await expect(
@@ -471,7 +521,7 @@ describe("@rf13-cashless - CashlessCloseoutWorkflow (48h Dispute Window, Exact C
           eventEndedAtIso: ended50hAgoIso,
           wallets: [
             {
-              ticketId: generateUuidV7(),
+              ticketId: stripeTicketId,
               balanceCents: 10_000,
               provider: "stripe_connect",
               externalPaymentId: "pi_3ProdMissingCreds01",
@@ -480,7 +530,10 @@ describe("@rf13-cashless - CashlessCloseoutWorkflow (48h Dispute Window, Exact C
         },
         { ENVIRONMENT: "production" },
         createReplayableCloseoutStepHarness().runner,
-        { stateStore: createInMemoryCashlessCloseoutStore() },
+        {
+          stateStore: createInMemoryCashlessCloseoutStore(),
+          realtimeClient: makeMockRealtime(stripeTicketId),
+        },
       ),
     ).rejects.toThrow(/STRIPE_CONFIG_MISSING/);
 
@@ -493,7 +546,7 @@ describe("@rf13-cashless - CashlessCloseoutWorkflow (48h Dispute Window, Exact C
           eventEndedAtIso: ended50hAgoIso,
           wallets: [
             {
-              ticketId: generateUuidV7(),
+              ticketId: mpTicketId,
               balanceCents: 10_000,
               provider: "mercadopago",
               externalPaymentId: "5544332211",
@@ -502,7 +555,10 @@ describe("@rf13-cashless - CashlessCloseoutWorkflow (48h Dispute Window, Exact C
         },
         { ENVIRONMENT: "production" },
         createReplayableCloseoutStepHarness().runner,
-        { stateStore: createInMemoryCashlessCloseoutStore() },
+        {
+          stateStore: createInMemoryCashlessCloseoutStore(),
+          realtimeClient: makeMockRealtime(mpTicketId),
+        },
       ),
     ).rejects.toThrow(/MP_CONFIG_MISSING/);
 
@@ -739,30 +795,30 @@ describe("@rf13-cashless - CashlessCloseoutWorkflow (48h Dispute Window, Exact C
       return { gatewayRefundId: "re_settle_once_01", gatewayStatus: "succeeded" };
     };
 
-    // Intento 1: pasarela aprueba, DO falla settle -> JAMÁS reporta `completed` silencioso
-    const run1 = await executeCashlessCloseout(
-      settleParams,
-      { ENVIRONMENT: "production", REALTIME_SVC: flakyDoClient },
-      createReplayableCloseoutStepHarness().runner,
-      { stateStore: sharedStore, gatewayRefundAdapter: gatewayAdapter },
-    );
-    expect(run1.status).toBe("completed_with_failures");
-    expect(run1.refundedWalletsCount).toBe(0);
-    expect(run1.failedWalletsCount).toBe(1);
-    expect(run1.failedRefunds[0]).toMatchObject({
-      ticketId: ticketSettle,
-      amountCents: 20_000,
-      errorCode: "DO_CLOSEOUT_SETTLE_FAILED",
-      retryable: true,
-    });
+    // Intento 1 (AUD3-06): pasarela aprueba, DO falla settle -> LANZA Error retryable (NO completa silenciosamente!)
+    const settleHarness = createReplayableCloseoutStepHarness();
+    let run1Err: unknown = null;
+    try {
+      await executeCashlessCloseout(
+        settleParams,
+        { ENVIRONMENT: "production", REALTIME_SVC: flakyDoClient },
+        settleHarness.runner,
+        { stateStore: sharedStore, gatewayRefundAdapter: gatewayAdapter },
+      );
+    } catch (err) {
+      run1Err = err;
+    }
+    expect(run1Err).toBeInstanceOf(Error);
+    expect(run1Err).not.toBeInstanceOf(NonRetryableError);
+    expect((run1Err as Error).message).toContain("DO_CLOSEOUT_SETTLE_FAILED");
     expect(gatewayCalls).toBe(1);
     expect(settleBalance).toBe(20_000);
 
-    // Intento 2 (recuperación): reutiliza confirmación de pasarela (0 doble refund), liquida DO a $0 y completa
+    // Intento 2 (retry del paso Workflows): reutiliza confirmación de pasarela (0 doble refund), liquida DO a $0 y converge a completed
     const run2 = await executeCashlessCloseout(
       settleParams,
       { ENVIRONMENT: "production", REALTIME_SVC: flakyDoClient },
-      createReplayableCloseoutStepHarness().runner,
+      settleHarness.runner,
       { stateStore: sharedStore, gatewayRefundAdapter: gatewayAdapter },
     );
     expect(gatewayCalls).toBe(1);
@@ -773,6 +829,221 @@ describe("@rf13-cashless - CashlessCloseoutWorkflow (48h Dispute Window, Exact C
     expect(run2.totalRefundedCents).toBe(20_000);
     expect(run2.refundedWallets[0]?.settledInDo).toBe(true);
     expect(run2.refundedWallets[0]?.deduplicated).toBe(true);
+  });
+
+  it("@rf13-cashless AUD3-04/AUD3-05/AUD3-06: fails closed without REALTIME_SVC in prod, skips wallet frozen mid-48h-sleep (0 gateway calls), and partitions >20 wallets with retryable 503 convergence", async () => {
+    const initiatedBy = generateUuidV7();
+    const ended50hAgoIso = new Date(Date.now() - 50 * 3_600_000).toISOString();
+
+    // 1. AUD3-04: En producción sin REALTIME_SVC -> NonRetryableError("REALTIME_BINDING_MISSING") en Paso 2
+    await expect(
+      executeCashlessCloseout(
+        {
+          eventId: generateUuidV7(),
+          initiatedBy,
+          eventEndedAtIso: ended50hAgoIso,
+          wallets: [],
+        },
+        { ENVIRONMENT: "production" },
+        createReplayableCloseoutStepHarness().runner,
+        { stateStore: createInMemoryCashlessCloseoutStore() },
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof NonRetryableError && err.message.includes("REALTIME_BINDING_MISSING"),
+    );
+
+    // 2. AUD3-05: Cartera elegible antes de step.sleep("wait-48h-dispute-window") congelada por fraude
+    //    DURANTE la ventana de 48h -> al re-consultar DO en Paso 4 recibe 0 llamadas a Stripe/MP!
+    const sleepEventId = generateUuidV7();
+    const frozenMidSleepTicket = generateUuidV7();
+    const cleanTicket = generateUuidV7();
+    const nowFixedMs = Date.parse("2026-12-20T06:00:00.000Z");
+
+    const liveState = new Map<string, { balanceCents: number; revoked: boolean }>([
+      [frozenMidSleepTicket, { balanceCents: 45_000, revoked: false }],
+      [cleanTicket, { balanceCents: 15_000, revoked: false }],
+    ]);
+    const sleepGatewayCalls: string[] = [];
+
+    const liveRealtime: CashlessRealtimeCloseoutClient = {
+      async freezeEventForCloseout() {
+        return { frozen: true, frozenAtMs: nowFixedMs };
+      },
+      async exportCloseoutSnapshot() {
+        return {
+          eventFrozen: true,
+          invariantM4Ok: true,
+          wallets: Array.from(liveState.entries()).map(([ticketId, st]) => ({
+            ticketId,
+            balanceCents: st.balanceCents,
+            revoked: st.revoked,
+            eligibleForAutoRefund: st.balanceCents > 0 && !st.revoked,
+          })),
+        };
+      },
+      async settleCloseoutRefund(_evId, ticketId, refundCents) {
+        const cur = liveState.get(ticketId);
+        if (!cur || cur.revoked || cur.balanceCents !== refundCents) {
+          return { ok: false, newBalanceCents: cur?.balanceCents ?? 0 };
+        }
+        liveState.set(ticketId, { balanceCents: 0, revoked: false });
+        return { ok: true, newBalanceCents: 0 };
+      },
+    };
+
+    const baseHarness = createReplayableCloseoutStepHarness();
+    const midSleepStepRunner: CashlessCloseoutStepRunner = {
+      do: baseHarness.runner.do,
+      async sleep(name, duration) {
+        await baseHarness.runner.sleep(name, duration);
+        // Simula contracargo / fraude durante el sleep de 48 horas
+        liveState.set(frozenMidSleepTicket, { balanceCents: 45_000, revoked: true });
+      },
+    };
+
+    const sleepResult = await executeCashlessCloseout(
+      {
+        eventId: sleepEventId,
+        initiatedBy,
+        eventEndedAtIso: "2026-12-20T06:00:00.000Z",
+        wallets: [
+          {
+            ticketId: frozenMidSleepTicket,
+            balanceCents: 45_000,
+            provider: "stripe_connect",
+            externalPaymentId: "pi_3FrozenDuringSleep01",
+          },
+          {
+            ticketId: cleanTicket,
+            balanceCents: 15_000,
+            provider: "stripe_connect",
+            externalPaymentId: "pi_3CleanAfterSleep02",
+          },
+        ],
+      },
+      { ENVIRONMENT: "production" },
+      midSleepStepRunner,
+      {
+        stateStore: createInMemoryCashlessCloseoutStore(),
+        realtimeClient: liveRealtime,
+        gatewayRefundAdapter: async (req) => {
+          sleepGatewayCalls.push(req.ticketId);
+          return { gatewayRefundId: `re_${req.ticketId.slice(0, 8)}`, gatewayStatus: "succeeded" };
+        },
+        now: () => nowFixedMs,
+      },
+    );
+
+    expect(sleepResult.status).toBe("completed");
+    expect(sleepResult.refundedWalletsCount).toBe(1);
+    expect(sleepResult.skippedRevokedFraudCount).toBe(1);
+    expect(sleepResult.totalRefundedCents).toBe(15_000);
+    // La cartera congelada durante el sleep recibió EXACTAMENTE 0 llamadas a la pasarela y conservó su saldo
+    expect(sleepGatewayCalls).toEqual([cleanTicket]);
+    expect(liveState.get(frozenMidSleepTicket)?.balanceCents).toBe(45_000);
+    expect(liveState.get(cleanTicket)?.balanceCents).toBe(0);
+
+    // 3. AUD3-06: 25 carteras particionadas en 2 bloques durable (<=20 c/u: batch-0 y batch-1)
+    //    + fallo 503 retryable en pasarela lanza Error retryable y al reintentar converge a completed sin dobles refunds
+    const batchEventId = generateUuidV7();
+    const batchTickets = Array.from({ length: 25 }, () => generateUuidV7()).sort();
+    const flakyTicketId = batchTickets[11]!;
+    const batchDoState = new Map<string, { balanceCents: number; revoked: boolean }>(
+      batchTickets.map((id) => [id, { balanceCents: 1_000, revoked: false }]),
+    );
+    const batchRealtime: CashlessRealtimeCloseoutClient = {
+      async freezeEventForCloseout() {
+        return { frozen: true, frozenAtMs: nowFixedMs };
+      },
+      async exportCloseoutSnapshot() {
+        return {
+          eventFrozen: true,
+          invariantM4Ok: true,
+          wallets: Array.from(batchDoState.entries()).map(([ticketId, st]) => ({
+            ticketId,
+            balanceCents: st.balanceCents,
+            revoked: st.revoked,
+            eligibleForAutoRefund: st.balanceCents > 0 && !st.revoked,
+          })),
+        };
+      },
+      async settleCloseoutRefund(_evId, ticketId, refundCents) {
+        const cur = batchDoState.get(ticketId);
+        if (!cur || cur.revoked || cur.balanceCents !== refundCents) {
+          return { ok: false, newBalanceCents: cur?.balanceCents ?? 0 };
+        }
+        batchDoState.set(ticketId, { balanceCents: 0, revoked: false });
+        return { ok: true, newBalanceCents: 0 };
+      },
+    };
+
+    let stripe503Once = true;
+    const stripeCallsByTicket = new Map<string, number>();
+    const flakyStripeFetch: CashlessCloseoutFetchLike = async (_input, init) => {
+      const headers = new Headers(init?.headers);
+      const idempKey = headers.get("Idempotency-Key") ?? "";
+      const ticketId = idempKey.split(":")[2] ?? "";
+      stripeCallsByTicket.set(ticketId, (stripeCallsByTicket.get(ticketId) ?? 0) + 1);
+      if (ticketId === flakyTicketId && stripe503Once) {
+        stripe503Once = false;
+        return new Response("Stripe Temporary 503", { status: 503 });
+      }
+      return Response.json({ id: `re_batch_${ticketId.slice(0, 8)}`, status: "succeeded" }, { status: 200 });
+    };
+
+    const batchParams: CashlessCloseoutParams = {
+      eventId: batchEventId,
+      initiatedBy,
+      eventEndedAtIso: ended50hAgoIso,
+      wallets: batchTickets.map((ticketId, idx) => ({
+        ticketId,
+        balanceCents: 1_000,
+        provider: "stripe_connect",
+        externalPaymentId: `pi_3BatchWallet${String(idx).padStart(4, "0")}`,
+      })),
+    };
+
+    const batchHarness = createReplayableCloseoutStepHarness();
+    const batchStore = createInMemoryCashlessCloseoutStore();
+    const batchEnv: CashlessCloseoutEnv = {
+      ENVIRONMENT: "production",
+      STRIPE_SECRET_KEY: "stripe-test-secret-batch-retry",
+    };
+
+    // Intento 1: batch-0 falla con Error retryable por Stripe 503 en flakyTicketId
+    let batchErr: unknown = null;
+    try {
+      await executeCashlessCloseout(batchParams, batchEnv, batchHarness.runner, {
+        stateStore: batchStore,
+        realtimeClient: batchRealtime,
+        fetchImpl: flakyStripeFetch,
+      });
+    } catch (err) {
+      batchErr = err;
+    }
+    expect(batchErr).toBeInstanceOf(Error);
+    expect(batchErr).not.toBeInstanceOf(NonRetryableError);
+    expect((batchErr as Error).message).toContain("STRIPE_HTTP_503_RETRYABLE");
+
+    // Intento 2 (Workflow retry de batch-0 y luego batch-1):
+    // Las 19 carteras ya liquidadas a $0 en DO NO se vuelven a cobrar en Stripe; solo flakyTicketId se reintenta!
+    const converged = await executeCashlessCloseout(batchParams, batchEnv, batchHarness.runner, {
+      stateStore: batchStore,
+      realtimeClient: batchRealtime,
+      fetchImpl: flakyStripeFetch,
+    });
+    expect(converged.status).toBe("completed");
+    expect(converged.refundedWalletsCount).toBe(25);
+    expect(converged.failedWalletsCount).toBe(0);
+    expect(converged.totalRefundedCents).toBe(25_000);
+    expect(batchHarness.executedSteps).toContain("process-auto-refunds-batch-0");
+    expect(batchHarness.executedSteps).toContain("process-auto-refunds-batch-1");
+
+    for (const tId of batchTickets) {
+      expect(batchDoState.get(tId)?.balanceCents).toBe(0);
+      expect(stripeCallsByTicket.get(tId)).toBe(tId === flakyTicketId ? 2 : 1);
+    }
   });
 
   it("@rf13-cashless validates anti-poisoning params strictly and runs CashlessCloseoutWorkflow class in workerd", async () => {
@@ -860,6 +1131,7 @@ describe("@rf13-cashless - CashlessCloseoutWorkflow (48h Dispute Window, Exact C
     expect(typeof assertRealWorkflowStepCompatible).toBe("function");
 
     const harness = createReplayableCloseoutStepHarness();
+    let workerdBalance = 7_500;
     const out = await executeCashlessCloseout(
       {
         eventId: validEventId,
@@ -869,7 +1141,35 @@ describe("@rf13-cashless - CashlessCloseoutWorkflow (48h Dispute Window, Exact C
       },
       workerEnv,
       harness.runner,
-      { stateStore: createInMemoryCashlessCloseoutStore() },
+      {
+        stateStore: createInMemoryCashlessCloseoutStore(),
+        realtimeClient: {
+          async freezeEventForCloseout() {
+            return { frozen: true, frozenAtMs: Date.now() };
+          },
+          async exportCloseoutSnapshot() {
+            return {
+              eventFrozen: true,
+              invariantM4Ok: true,
+              wallets: [
+                {
+                  ticketId: dupTicket,
+                  balanceCents: workerdBalance,
+                  revoked: false,
+                  eligibleForAutoRefund: workerdBalance > 0,
+                },
+              ],
+            };
+          },
+          async settleCloseoutRefund(_evId, tId, refundCents) {
+            if (tId === dupTicket && workerdBalance === refundCents) {
+              workerdBalance = 0;
+              return { ok: true, newBalanceCents: 0 };
+            }
+            return { ok: false, newBalanceCents: workerdBalance };
+          },
+        },
+      },
     );
     expect(out.status).toBe("completed");
     expect(out.totalRefundedCents).toBe(7_500);
