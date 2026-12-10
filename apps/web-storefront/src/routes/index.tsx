@@ -2,11 +2,9 @@ import { createFileRoute } from "@tanstack/react-router";
 import { cents, formatMxnCents } from "@eventos/ticketing-domain/money";
 import {
   Chip,
-  FilterPanel,
   PosterCard,
   ScrollRail,
   SearchBar,
-  Tabs,
   type SearchOption,
 } from "@eventos/ui";
 import { Calendar, ChevronRight, Ticket, TrendingUp } from "lucide-react";
@@ -16,15 +14,15 @@ import {
   FILTER_PANEL_GROUPS,
   QUICK_FILTER_PILLS,
   STOREFRONT_EVENTS,
-  buildSeoDirectoryTabs,
   type StorefrontEvent,
 } from "../data/catalog";
 import { getMxCitySynonyms, getMxEventKeywords } from "../features/search/client";
 import { useInstantSearch } from "../features/search/useInstantSearch";
-import { buildHomeJsonLd } from "./taxonomy/-jsonld";
 
 const EventQuickPreview = lazy(() => import("../components/EventQuickPreview"));
 const CatalogEmptyState = lazy(() => import("../components/CatalogEmptyState"));
+const HomeSeoDirectory = lazy(() => import("../components/HomeSeoDirectory"));
+const HomeFilterPanel = lazy(() => import("../components/HomeFilterPanel"));
 
 const SITE_ORIGIN = "https://eventos.now";
 
@@ -56,7 +54,6 @@ function StorefrontHomePage() {
   const [query, setQuery] = useState("");
   const [activeFilter, setActiveFilter] = useState("all");
   const [showPast, setShowPast] = useState(false);
-  const [directoryTab, setDirectoryTab] = useState("ciudades");
   const [selectedEvent, setSelectedEvent] = useState<StorefrontEvent | null>(null);
   const [originEl, setOriginEl] = useState<HTMLElement | null>(null);
 
@@ -150,15 +147,6 @@ function StorefrontHomePage() {
     return `${filteredEvents.length} ${filteredEvents.length === 1 ? "show encontrado" : "shows encontrados"} en ${activeFilterLabel}.`;
   }, [activeFilterLabel, filteredEvents.length, isFiltered]);
 
-  const directoryTabs = useMemo(() => buildSeoDirectoryTabs(), []);
-  const currentDirectory =
-    directoryTabs.find((tab) => tab.id === directoryTab) ?? directoryTabs[0];
-
-  const homeJsonLd = useMemo(
-    () => buildHomeJsonLd(SITE_ORIGIN, upcomingEvents),
-    [upcomingEvents],
-  );
-
   const resetFilters = () => {
     setActiveFilter("all");
     setQuery("");
@@ -166,11 +154,6 @@ function StorefrontHomePage() {
 
   return (
     <div className="space-y-8 pb-4">
-      <script
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(homeJsonLd) }}
-      />
-
       <h1 className="ev-sr-only">Cartelera de eventos y boletos en México — eventos.now</h1>
 
       {/* Barra utilitaria de descubrimiento (SearchBar '/' + FilterPanel + Chips rápidos) */}
@@ -193,14 +176,14 @@ function StorefrontHomePage() {
               }
             }}
             trailingAction={
-              <FilterPanel
-                groups={filterGroups}
-                selectedId={activeFilter}
-                onSelect={setActiveFilter}
-                onReset={resetFilters}
-                triggerLabel="Abrir filtros de cartelera"
-                title="Filtrar cartelera"
-              />
+              <Suspense fallback={null}>
+                <HomeFilterPanel
+                  groups={filterGroups}
+                  selectedId={activeFilter}
+                  onSelect={setActiveFilter}
+                  onReset={resetFilters}
+                />
+              </Suspense>
             }
           />
           <p role="status" aria-live="polite" aria-atomic="true" className="ev-sr-only">
@@ -500,42 +483,9 @@ function StorefrontHomePage() {
       )}
 
       {/* Directorio SEO multi-tab con enlaces crawlables canónicos (paridad shows.link + RF-01) */}
-      {currentDirectory ? (
-        <section
-          aria-label="Directorio por ciudad, fecha, categoría y organizador"
-          className="space-y-4 border-t border-[var(--ev-outline-variant)] pt-7"
-        >
-          <div className="overflow-x-auto pb-1">
-            <Tabs
-              label="Explorar directorio de cartelera"
-              size="sm"
-              value={currentDirectory.id}
-              onChange={setDirectoryTab}
-              items={directoryTabs.map((t) => ({ value: t.id, label: t.label }))}
-            />
-          </div>
-
-          <ul className="m-0 grid list-none grid-cols-2 gap-x-4 gap-y-2.5 p-0 sm:grid-cols-3 lg:grid-cols-6">
-            {currentDirectory.entries.map((entry) => (
-              <li key={entry.id} className="min-w-0">
-                <a
-                  href={entry.href ?? "/"}
-                  className="block w-full rounded-[var(--ev-radius-xs)] p-1.5 text-left no-underline transition-colors hover:bg-[var(--ev-subtle-bg)]"
-                >
-                  <span className="block truncate text-sm font-medium text-[var(--ev-on-bg)]">
-                    {entry.label}
-                  </span>
-                  {entry.meta ? (
-                    <span className="ev-tabular block truncate text-xs text-[var(--ev-muted)]">
-                      {entry.meta}
-                    </span>
-                  ) : null}
-                </a>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
+      <Suspense fallback={null}>
+        <HomeSeoDirectory />
+      </Suspense>
 
       {/* Quick Preview táctil con físicas devand-ui (carga diferida bajo demanda al tocar un póster) */}
       {selectedEvent ? (

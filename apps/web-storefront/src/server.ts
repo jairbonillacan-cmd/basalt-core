@@ -10,6 +10,7 @@
 
 import handler from "@tanstack/react-start/server-entry";
 import { resolveStorefrontEventDetail } from "./features/event-detail/event-pricing";
+import { buildRpRedirectResponse, resolvePublicOrganizer } from "./features/org-profile/org-data";
 import { resolveTaxonomyPath } from "./routes/taxonomy/-resolver";
 import { buildSitemapResponse } from "./routes/taxonomy/-sitemaps";
 import { EdgeTagCache, parsePurgeTagsPayload } from "./server/edge-cache";
@@ -126,6 +127,31 @@ export default {
           renderInner: async (innerReq) => handler.fetch(innerReq),
         });
         return response;
+      }
+    }
+
+    // 5d. Perfil público de organizador `/o/{slug}` — Outer/Inner Cache zero-cookie con Cache-Tag `org:{slug}`
+    if (pathname.startsWith("/o/")) {
+      const slug = pathname.slice(3);
+      if (slug.length > 0 && !slug.includes("/") && resolvePublicOrganizer(slug)) {
+        const { response } = await edgeCache.matchOrFill({
+          request,
+          cacheControl: PUBLIC_FEED_CACHE,
+          cacheTags: [`org:${slug}`],
+          renderInner: async (innerReq) => handler.fetch(innerReq),
+        });
+        return response;
+      }
+    }
+
+    // 5e. Enlaces cortos RP `/r/{code}` — 302 + cookie 30d `ev_rp` sin caché pública
+    if (pathname.startsWith("/r/")) {
+      const code = pathname.slice(3);
+      if (code.length > 0 && !code.includes("/")) {
+        const rpRedirect = buildRpRedirectResponse(request, code);
+        if (rpRedirect) {
+          return rpRedirect;
+        }
       }
     }
 

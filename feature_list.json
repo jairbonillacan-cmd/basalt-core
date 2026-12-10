@@ -190,7 +190,7 @@
       "depends_on": ["F1-004", "F1-005"],
       "verification_command": "pnpm test:e2e -- --grep @rf11-org-rp",
       "artifacts_required": ["buyer profile /jairbonilla -> 404 proof", "/r/{code} 302 cookie attribution E2E pass", "TrustTierBadge visible on /o/{slug}"],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F1-010",

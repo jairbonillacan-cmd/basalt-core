@@ -14,6 +14,8 @@ import { Route as SplatRouteImport } from './routes/$'
 import { Route as FeesRouteImport } from './routes/fees'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as ESlugRouteImport } from './routes/e/$slug'
+import { Route as OSlugRouteImport } from './routes/o/$slug'
+import { Route as RCodeRouteImport } from './routes/r/$code'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -40,6 +42,16 @@ const ESlugRoute = ESlugRouteImport.update({
   path: '/e/$slug',
   getParentRoute: () => rootRouteImport,
 } as any)
+const OSlugRoute = OSlugRouteImport.update({
+  id: '/o/$slug',
+  path: '/o/$slug',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RCodeRoute = RCodeRouteImport.update({
+  id: '/r/$code',
+  path: '/r/$code',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -47,6 +59,8 @@ export interface FileRoutesByFullPath {
   '/fees': typeof FeesRoute
   '/login': typeof LoginRoute
   '/e/$slug': typeof ESlugRoute
+  '/o/$slug': typeof OSlugRoute
+  '/r/$code': typeof RCodeRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -54,6 +68,8 @@ export interface FileRoutesByTo {
   '/fees': typeof FeesRoute
   '/login': typeof LoginRoute
   '/e/$slug': typeof ESlugRoute
+  '/o/$slug': typeof OSlugRoute
+  '/r/$code': typeof RCodeRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -62,13 +78,24 @@ export interface FileRoutesById {
   '/fees': typeof FeesRoute
   '/login': typeof LoginRoute
   '/e/$slug': typeof ESlugRoute
+  '/o/$slug': typeof OSlugRoute
+  '/r/$code': typeof RCodeRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/$' | '/fees' | '/login' | '/e/$slug'
+  fullPaths:
+    '/' | '/$' | '/fees' | '/login' | '/e/$slug' | '/o/$slug' | '/r/$code'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/$' | '/fees' | '/login' | '/e/$slug'
-  id: '__root__' | '/' | '/$' | '/fees' | '/login' | '/e/$slug'
+  to: '/' | '/$' | '/fees' | '/login' | '/e/$slug' | '/o/$slug' | '/r/$code'
+  id:
+    | '__root__'
+    | '/'
+    | '/$'
+    | '/fees'
+    | '/login'
+    | '/e/$slug'
+    | '/o/$slug'
+    | '/r/$code'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -77,6 +104,8 @@ export interface RootRouteChildren {
   FeesRoute: typeof FeesRoute
   LoginRoute: typeof LoginRoute
   ESlugRoute: typeof ESlugRoute
+  OSlugRoute: typeof OSlugRoute
+  RCodeRoute: typeof RCodeRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -116,6 +145,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ESlugRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/o/$slug': {
+      id: '/o/$slug'
+      path: '/o/$slug'
+      fullPath: '/o/$slug'
+      preLoaderRoute: typeof OSlugRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/r/$code': {
+      id: '/r/$code'
+      path: '/r/$code'
+      fullPath: '/r/$code'
+      preLoaderRoute: typeof RCodeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -125,6 +168,8 @@ const rootRouteChildren: RootRouteChildren = {
   FeesRoute: FeesRoute,
   LoginRoute: LoginRoute,
   ESlugRoute: ESlugRoute,
+  OSlugRoute: OSlugRoute,
+  RCodeRoute: RCodeRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
