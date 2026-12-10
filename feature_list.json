@@ -226,7 +226,7 @@
       "depends_on": ["F1-007", "F1-010"],
       "verification_command": "pnpm --filter @eventos/mobile-staff test && pnpm --filter @eventos/api-core test -- staff-sync",
       "artifacts_required": ["airplane-mode Ed25519 scan <50ms test", "multi-door duplicate scan conflict resolution test", "20k ticket manifest load <2s benchmark"],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F2-001",

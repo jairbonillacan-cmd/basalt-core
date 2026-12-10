@@ -43,6 +43,7 @@ import { createCheckoutRoutes, createCheckoutStore } from "./routes/v1/checkout"
 import { createStudioEventsRoutes } from "./routes/v1/studio-events";
 import { createStudioFinanceRoutes } from "./routes/v1/studio-finance";
 import { createOgRoutes } from "./routes/v1/og";
+import { createStaffRoutes } from "./routes/v1/staff";
 import { createWebhookRoutes } from "./routes/webhooks";
 
 type AppEnv = {
@@ -195,7 +196,7 @@ app.use("*", async (c, next) => {
       res.headers.set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
       res.headers.set(
         "Access-Control-Allow-Headers",
-        "Content-Type, Idempotency-Key, X-Turnstile-Token, X-Queue-Pass, X-Request-Id, X-Staff-Device-Id, X-Hold-Token, X-Session-Id, X-Order-Token",
+        "Authorization, Content-Type, Idempotency-Key, X-Turnstile-Token, X-Queue-Pass, X-Request-Id, X-Staff-Device-Id, X-Hold-Token, X-Session-Id, X-Order-Token",
       );
       res.headers.set("Access-Control-Allow-Credentials", "true");
       res.headers.set("Vary", "Origin");
@@ -233,6 +234,7 @@ app.route("/api/v1", createHoldsRoutes());
 app.route("/api/v1", createCheckoutRoutes({ store: checkoutStore, onboardingStore }));
 app.route("/api/v1/studio", createStudioEventsRoutes({ authService, onboardingStore }));
 app.route("/api/v1/studio", createStudioFinanceRoutes({ authService }));
+app.route("/api/v1/staff", createStaffRoutes());
 app.route("/api/webhooks", createWebhookRoutes({ store: checkoutStore }));
 
 app.route("/api/v1/catalog", createCatalogRoutes());

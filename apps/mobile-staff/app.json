@@ -1,0 +1,48 @@
+{
+  "expo": {
+    "name": "eventos.now Staff",
+    "slug": "eventos-now-staff",
+    "version": "1.0.0",
+    "scheme": "eventosstaff",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#09090B",
+    "newArchEnabled": true,
+    "ios": {
+      "bundleIdentifier": "now.eventos.staff",
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSCameraUsageDescription": "eventos.now Staff utiliza la cámara exclusivamente para escanear códigos QR de boletos en puerta a 60fps.",
+        "CADisableMinimumFrameDurationOnPhone": true
+      }
+    },
+    "android": {
+      "package": "now.eventos.staff",
+      "adaptiveIcon": {
+        "backgroundColor": "#09090B"
+      },
+      "permissions": [
+        "android.permission.CAMERA"
+      ],
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO"
+      ]
+    },
+    "plugins": [
+      "expo-sqlite",
+      [
+        "react-native-vision-camera",
+        {
+          "cameraPermissionText": "eventos.now Staff necesita acceso a la cámara para validar boletos QR en puerta.",
+          "enableCodeScanner": true,
+          "enableMicrophonePermission": false
+        }
+      ]
+    ],
+    "extra": {
+      "apiBaseUrl": "https://api.eventos.now",
+      "offlineFirst": true,
+      "scannerTargetFps": 60
+    }
+  }
+}

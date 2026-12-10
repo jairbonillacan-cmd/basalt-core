@@ -1,0 +1,15 @@
+{
+  "name": "@eventos/mobile-staff",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:invariants": "vitest run"
+  },
+  "dependencies": {
+    "@eventos/ticketing-domain": "workspace:*"
+  }
+}

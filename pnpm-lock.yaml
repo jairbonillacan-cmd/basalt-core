@@ -222,6 +222,12 @@ importers:
         specifier: ^4.172.1
         version: 4.172.1(@types/node@22.20.7)(vitest@3.2.7(@types/node@22.20.7)(jiti@2.7.0)(jsdom@26.1.0(supports-color@7.2.0))(lightningcss@1.33.0)(supports-color@7.2.0)(tsx@4.23.15)(yaml@2.9.1))
 
+  apps/mobile-staff:
+    dependencies:
+      '@eventos/ticketing-domain':
+        specifier: workspace:*
+        version: link:../../packages/ticketing-domain
+
   apps/realtime-engine:
     dependencies:
       '@eventos/ticketing-domain':
