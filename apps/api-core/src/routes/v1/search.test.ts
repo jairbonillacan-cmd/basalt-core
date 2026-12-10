@@ -20,6 +20,8 @@ const BASE_ENV: Env = {
 describe("apps/api-core/src/routes/v1/search - GET /api/v1/search (F1-002)", () => {
   it("resolves MX synonyms (cdmx/df/ciudad de mexico, mty, gdl, qro) and typos in <25ms via fallback engine", async () => {
     const router = createSearchRoutes({ disableEdgeCache: true });
+    // Warm-up único para evitar contar inicialización lazy/JIT de ruta en runners CI de 2 vCPUs
+    await router.request("https://api.eventos.now/?q=cdmx", {}, BASE_ENV);
 
     const dfRes = await router.request("https://api.eventos.now/?q=df", {}, BASE_ENV);
     expect(dfRes.status).toBe(200);

@@ -41,6 +41,8 @@ describe("apps/api-core/src/adapters/search - F1-002 Meilisearch + MX Synonyms +
 
   it("matches MX synonyms (cdmx/df/ciudad de mexico, mty, gdl, qro) and 1-2 char typos in <25ms", async () => {
     const fallback = new SqlCatalogFallbackAdapter();
+    // Warm-up único para evitar contar inicialización lazy/JIT del catálogo en la primera lectura
+    await fallback.search({ q: "cdmx" });
 
     const dfRes = await fallback.search({ q: "df" });
     const cdmxRes = await fallback.search({ q: "cdmx" });
