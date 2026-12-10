@@ -286,7 +286,7 @@
       "depends_on": ["F1-007", "F2-003"],
       "verification_command": "pnpm test:invariants -- --grep @rf07-transfer-resale",
       "artifacts_required": ["old QR revoked after transfer/resale proof", "CHECK asking_price <= max_allowed_cents test", "FIFO waitlist batch notify test"],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F2-006",

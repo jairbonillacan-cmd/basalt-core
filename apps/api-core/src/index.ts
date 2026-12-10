@@ -92,6 +92,11 @@ import {
   type FinanceTicketRecord,
   type StudioFinanceStore,
 } from "./routes/v1/studio-finance";
+import {
+  createWaitlistResaleRoutes,
+  createWaitlistResaleStore,
+  type WaitlistResaleStore,
+} from "./routes/v1/waitlist-resale";
 import { createWalletsRoutes, createWalletsStore, type WalletsStore } from "./routes/v1/wallets";
 import { createWebhookRoutes } from "./routes/webhooks";
 
@@ -443,6 +448,7 @@ export interface ApiCoreAppBundle {
   readonly studioEventsStore: StudioEventsStore;
   readonly studioFinanceStore: StudioFinanceStore;
   readonly staffStore: StaffStore;
+  readonly waitlistResaleStore: WaitlistResaleStore;
   readonly walletsStore: WalletsStore;
   readonly turnstileReplayStore: InMemoryTurnstileReplayStore;
 }
@@ -458,6 +464,7 @@ export function createApiCoreApp(): ApiCoreAppBundle {
   const studioEventsStore = createStudioEventsStore({ seedDemoData: true });
   const studioFinanceStore = createStudioFinanceStore({ seedDemoData: true });
   const staffStore = createStaffStore();
+  const waitlistResaleStore = createWaitlistResaleStore();
   const walletsStore = createWalletsStore();
 
   let holdsController: HoldsRuntimeController | null = null;
@@ -1036,6 +1043,30 @@ export function createApiCoreApp(): ApiCoreAppBundle {
   );
   apiApp.route(
     "/api/v1",
+    createWaitlistResaleRoutes({
+      authService,
+      store: waitlistResaleStore,
+      turnstile: { replayStore: turnstileReplayStore },
+      onTicketNonceRevoked: (ev) => {
+        staffStore.revokeTicketNonce(ev.eventId, ev.oldQrNonceB64Url, ev.reason, ev.revokedAtMs);
+        staffStore.upsertTicket(
+          ev.eventId,
+          {
+            ticketId: ev.newTicketId,
+            qrNonce: ev.newQrNonceB64Url,
+            ticketTypeKind: ev.ticketTypeKind,
+            holderName: ev.newHolderName,
+            seatLabel: ev.seatLabel,
+            status: "valid",
+          },
+          ev.revokedAtMs,
+        );
+        walletsStore.revokeTicket(ev.oldTicketId, ev.walletRevokeReason, ev.revokedAtMs);
+      },
+    }),
+  );
+  apiApp.route(
+    "/api/v1",
     createSeatLocksRoutes({
       authService,
       store: seatLocksStore,
@@ -1102,6 +1133,7 @@ export function createApiCoreApp(): ApiCoreAppBundle {
     studioEventsStore,
     studioFinanceStore,
     staffStore,
+    waitlistResaleStore,
     walletsStore,
     turnstileReplayStore,
   };

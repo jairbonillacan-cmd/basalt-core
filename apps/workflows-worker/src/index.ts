@@ -12,6 +12,7 @@ import {
 import { isValidUuid } from "@eventos/ticketing-domain";
 import { handleCapiAttributionBatch } from "./capi/capi-consumer";
 import { handleSearchIndexBatch } from "./consumers/search";
+import { handleWaitlistQueueBatch } from "./consumers/waitlist";
 import {
   handleWebhooksQueueBatch,
   isWorkflowAlreadyExistsError,
@@ -131,6 +132,8 @@ export default class WorkflowsWorkerEntrypoint extends WorkerEntrypoint<Env> {
       await handleWebhooksQueueBatch(batch, this.env);
     } else if (batch.queue === "capi-attribution-queue" || batch.queue === "eventos-capi-attribution") {
       await handleCapiAttributionBatch(batch, this.env);
+    } else if (batch.queue === "waitlist-queue" || batch.queue === "eventos-waitlist") {
+      await handleWaitlistQueueBatch(batch, this.env);
     } else {
       console.warn(
         JSON.stringify({
