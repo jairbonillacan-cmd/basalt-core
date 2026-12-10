@@ -195,6 +195,8 @@ export class EdgeTagCache {
     if (store) {
       const hit = await store.match(cacheKeyReq);
       if (hit) {
+        // Rehidrata tagIndex tras reinicios de isolate para que purgeTags siempre encuentre entradas persistidas
+        this.track(cacheKeyUrl, opts.cacheTags);
         const hitHeaders = new Headers(hit.headers);
         hitHeaders.delete("set-cookie");
         hitHeaders.set("X-Cache", "HIT");

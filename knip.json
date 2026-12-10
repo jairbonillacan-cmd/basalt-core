@@ -5,7 +5,7 @@
   "ignoreDependencies": ["tailwindcss"],
   "workspaces": {
     ".": {
-      "entry": ["scripts/*.mjs", "tests/e2e/**/*.spec.ts"]
+      "entry": ["scripts/*.mjs", "infra/terraform/*.mjs", "tests/e2e/**/*.spec.ts"]
     },
     "apps/web-storefront": {
       "entry": ["src/routes/**/*.tsx", "cloudflare.config.ts"]

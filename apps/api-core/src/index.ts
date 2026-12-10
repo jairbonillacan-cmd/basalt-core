@@ -1174,12 +1174,32 @@ export function createApiCoreApp(): ApiCoreAppBundle {
   };
 }
 
-const defaultBundle = createApiCoreApp();
-export const app = defaultBundle.app;
+let cachedDefaultBundle: ApiCoreAppBundle | null = null;
+
+/**
+ * Inicialización diferida dentro del request handler (regla estricta de Cloudflare Workers:
+ * prohibido invocar `crypto.getRandomValues` / `generateUuidV7` en global module scope).
+ */
+function getDefaultBundle(): ApiCoreAppBundle {
+  if (!cachedDefaultBundle) {
+    cachedDefaultBundle = createApiCoreApp();
+  }
+  return cachedDefaultBundle;
+}
+
+export const app = {
+  fetch(
+    request: Request,
+    env?: Env,
+    executionCtx?: ExecutionContext,
+  ): Response | Promise<Response> {
+    return getDefaultBundle().app.fetch(request, env, executionCtx);
+  },
+};
 
 export default class ApiCoreEntrypoint extends WorkerEntrypoint<Env> {
   override fetch(request: Request): Response | Promise<Response> {
-    return app.fetch(request, this.env, this.ctx);
+    return getDefaultBundle().app.fetch(request, this.env, this.ctx);
   }
 
   async simulateFees(rawInput: unknown): Promise<FeeBreakdownDto> {

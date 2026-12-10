@@ -358,7 +358,7 @@
       "depends_on": ["F2-001", "F3-001"],
       "verification_command": "pnpm dev:smoke && pnpm --filter @eventos/db test:rls",
       "artifacts_required": ["PITR restore drill RPO <=5m", "SQL RTT <10ms from PoP QRO/CDMX proof", "zero-downtime cutover runbook verified"],
-      "passes": false
+      "passes": true
     }
   ]
 }

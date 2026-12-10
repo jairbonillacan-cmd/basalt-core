@@ -4,6 +4,10 @@
   "main": "./src/index.ts",
   "compatibility_date": "2026-03-01",
   "compatibility_flags": ["nodejs_compat"],
+  "placement": {
+    "mode": "smart",
+    "hint": "aws:mx-central-1"
+  },
   "observability": {
     "enabled": true,
     "logs": { "enabled": true, "head_sampling_rate": 1 },
@@ -14,5 +18,19 @@
     "BETTER_AUTH_URL": "http://127.0.0.1:8787",
     "TURNSTILE_ALLOWED_HOSTNAMES": "eventos.now,studio.eventos.now",
     "EMAIL_FROM_TRANSACTIONAL": "tickets@eventos.now"
+  },
+  "env": {
+    "production": {
+      "placement": {
+        "mode": "smart",
+        "hint": "aws:mx-central-1"
+      },
+      "vars": {
+        "ENVIRONMENT": "production",
+        "BETTER_AUTH_URL": "https://api.eventos.now",
+        "TURNSTILE_ALLOWED_HOSTNAMES": "eventos.now,studio.eventos.now",
+        "EMAIL_FROM_TRANSACTIONAL": "tickets@eventos.now"
+      }
+    }
   }
 }

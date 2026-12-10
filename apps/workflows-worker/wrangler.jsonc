@@ -4,6 +4,10 @@
   "main": "./src/index.ts",
   "compatibility_date": "2026-03-01",
   "compatibility_flags": ["nodejs_compat"],
+  "placement": {
+    "mode": "smart",
+    "hint": "aws:mx-central-1"
+  },
   "observability": {
     "enabled": true,
     "logs": { "enabled": true, "head_sampling_rate": 1 },
@@ -45,5 +49,44 @@
   },
   "vars": {
     "ENVIRONMENT": "development"
+  },
+  "env": {
+    "production": {
+      "placement": {
+        "mode": "smart",
+        "hint": "aws:mx-central-1"
+      },
+      "workflows": [
+        {
+          "name": "order-fulfillment-workflow",
+          "binding": "ORDER_FULFILLMENT_WF",
+          "class_name": "OrderFulfillmentWorkflow"
+        },
+        {
+          "name": "refund-revoke-workflow",
+          "binding": "REFUND_REVOKE_WF",
+          "class_name": "RefundAndRevokeWorkflow"
+        },
+        {
+          "name": "cashless-closeout-workflow",
+          "binding": "CASHLESS_CLOSEOUT_WF",
+          "class_name": "CashlessCloseoutWorkflow"
+        }
+      ],
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "EXPORT_CONTAINER",
+            "class_name": "ExportContainerDO"
+          }
+        ]
+      },
+      "triggers": {
+        "crons": ["*/5 * * * *", "0 10 * * *"]
+      },
+      "vars": {
+        "ENVIRONMENT": "production"
+      }
+    }
   }
 }

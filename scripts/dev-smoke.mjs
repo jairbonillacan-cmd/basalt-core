@@ -5,9 +5,32 @@
  */
 
 import { spawn } from "node:child_process";
+import net from "node:net";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import zlib from "node:zlib";
+
+function allocatePort(preferredPort) {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.once("error", () => {
+      const fallback = net.createServer();
+      fallback.unref();
+      fallback.once("error", reject);
+      fallback.listen(0, "127.0.0.1", () => {
+        const addr = fallback.address();
+        const port = typeof addr === "object" && addr ? addr.port : 0;
+        fallback.close(() => resolve(port));
+      });
+    });
+    server.listen(preferredPort, "127.0.0.1", () => {
+      const addr = server.address();
+      const port = typeof addr === "object" && addr ? addr.port : preferredPort;
+      server.close(() => resolve(port));
+    });
+  });
+}
 
 const isWin = process.platform === "win32";
 const startedAt = performance.now();
@@ -60,32 +83,43 @@ async function waitForUrl(url, timeoutMs = 25_000) {
   throw new Error(`Timeout esperando ${url} (${lastErr})`);
 }
 
+const apiPort = await allocatePort(8787);
+const rtPort = await allocatePort(8788);
+const wfPort = await allocatePort(8789);
+const sfPort = await allocatePort(3000);
+const stPort = await allocatePort(3001);
+const apiInsp = await allocatePort(9233);
+const rtInsp = await allocatePort(9234);
+const wfInsp = await allocatePort(9235);
+
 const services = [
-  spawnService("api-core", "apps/api-core", ["exec", "wrangler", "dev", "--port", "8787", "--inspector-port", "9233", "--ip", "127.0.0.1"]),
-  spawnService("realtime-engine", "apps/realtime-engine", ["exec", "wrangler", "dev", "--port", "8788", "--inspector-port", "9234", "--ip", "127.0.0.1"]),
-  spawnService("web-storefront", "apps/web-storefront", ["exec", "vite", "preview", "--port", "3000", "--host", "127.0.0.1", "--strictPort"]),
-  spawnService("web-studio", "apps/web-studio", ["exec", "vite", "preview", "--port", "3001", "--host", "127.0.0.1", "--strictPort"]),
+  spawnService("api-core", "apps/api-core", ["exec", "wrangler", "dev", "--port", String(apiPort), "--inspector-port", String(apiInsp), "--ip", "127.0.0.1"]),
+  spawnService("realtime-engine", "apps/realtime-engine", ["exec", "wrangler", "dev", "--port", String(rtPort), "--inspector-port", String(rtInsp), "--ip", "127.0.0.1"]),
+  spawnService("workflows-worker", "apps/workflows-worker", ["exec", "wrangler", "dev", "--port", String(wfPort), "--inspector-port", String(wfInsp), "--ip", "127.0.0.1"]),
+  spawnService("web-storefront", "apps/web-storefront", ["exec", "vite", "preview", "--port", String(sfPort), "--host", "127.0.0.1", "--strictPort"]),
+  spawnService("web-studio", "apps/web-studio", ["exec", "vite", "preview", "--port", String(stPort), "--host", "127.0.0.1", "--strictPort"]),
 ];
 
 try {
   await Promise.all([
-    waitForUrl("http://127.0.0.1:8787/health"),
-    waitForUrl("http://127.0.0.1:8788/health"),
-    waitForUrl("http://127.0.0.1:3000/fees"),
-    waitForUrl("http://127.0.0.1:3001/"),
+    waitForUrl(`http://127.0.0.1:${apiPort}/health`),
+    waitForUrl(`http://127.0.0.1:${rtPort}/health`),
+    waitForUrl(`http://127.0.0.1:${wfPort}/health`),
+    waitForUrl(`http://127.0.0.1:${sfPort}/fees`),
+    waitForUrl(`http://127.0.0.1:${stPort}/`),
   ]);
 
   const checks = [];
 
   // 1. api-core /health + POST /api/v1/fees/simulate
-  const apiHealth = await fetch("http://127.0.0.1:8787/health");
+  const apiHealth = await fetch(`http://127.0.0.1:${apiPort}/health`);
   const apiHealthJson = await apiHealth.json();
-  if (apiHealth.status !== 200 || apiHealthJson.ok !== true) {
+  if (apiHealth.status !== 200 || apiHealthJson.ok !== true || apiHealthJson.service !== "eventos-api-core") {
     throw new Error(`api-core /health falló: ${JSON.stringify(apiHealthJson)}`);
   }
-  checks.push({ service: "api-core", check: "GET /health", status: apiHealth.status });
+  checks.push({ service: "api-core", check: "GET /health", status: apiHealth.status, port: apiPort });
 
-  const simRes = await fetch("http://127.0.0.1:8787/api/v1/fees/simulate", {
+  const simRes = await fetch(`http://127.0.0.1:${apiPort}/api/v1/fees/simulate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -107,16 +141,24 @@ try {
   });
 
   // 2. realtime-engine /health
-  const rtHealth = await fetch("http://127.0.0.1:8788/health");
+  const rtHealth = await fetch(`http://127.0.0.1:${rtPort}/health`);
   const rtJson = await rtHealth.json();
-  if (rtHealth.status !== 200 || rtJson.ok !== true) {
+  if (rtHealth.status !== 200 || rtJson.ok !== true || rtJson.service !== "eventos-realtime-engine") {
     throw new Error(`realtime-engine /health falló: ${JSON.stringify(rtJson)}`);
   }
-  checks.push({ service: "realtime-engine", check: "GET /health", status: rtHealth.status });
+  checks.push({ service: "realtime-engine", check: "GET /health", status: rtHealth.status, port: rtPort });
+
+  // 2b. workflows-worker /health
+  const wfHealth = await fetch(`http://127.0.0.1:${wfPort}/health`);
+  const wfJson = await wfHealth.json();
+  if (wfHealth.status !== 200 || wfJson.ok !== true || wfJson.service !== "eventos-workflows-worker") {
+    throw new Error(`workflows-worker /health falló: ${JSON.stringify(wfJson)}`);
+  }
+  checks.push({ service: "workflows-worker", check: "GET /health", status: wfHealth.status, port: wfPort });
 
   // 3. web-storefront / y /fees (HTML <= 45 KB gzip + zero Set-Cookie)
   for (const route of ["/", "/fees"]) {
-    const sfRes = await fetch(`http://127.0.0.1:3000${route}`);
+    const sfRes = await fetch(`http://127.0.0.1:${sfPort}${route}`);
     const html = await sfRes.text();
     const htmlGzBytes = zlib.gzipSync(Buffer.from(html, "utf8"), { level: 9 }).length;
     const setCookie = sfRes.headers.get("set-cookie");
@@ -142,7 +184,7 @@ try {
   }
 
   // 4. web-studio / (data-motion="studio")
-  const stRes = await fetch("http://127.0.0.1:3001/");
+  const stRes = await fetch(`http://127.0.0.1:${stPort}/`);
   const stHtml = await stRes.text();
   if (stRes.status !== 200 || !stHtml.includes('data-motion="studio"')) {
     throw new Error(`web-studio / no contiene data-motion="studio" (HTTP ${stRes.status})`);
