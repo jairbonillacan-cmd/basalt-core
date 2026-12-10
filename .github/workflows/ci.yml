@@ -40,7 +40,7 @@ jobs:
         run: pnpm check:fast
 
       - name: Domain, DB RLS & Workers invariants
-        run: pnpm test:invariants
+        run: pnpm exec turbo run test:invariants --concurrency=2
 
       - name: Build web apps
         run: |

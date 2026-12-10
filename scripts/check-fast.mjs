@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { runWranglerAudit } from "./check-wrangler-configs.mjs";
@@ -8,6 +9,8 @@ import { runSecretScan } from "./check-secrets.mjs";
 
 const started = performance.now();
 const isWin = process.platform === "win32";
+const isCi = Boolean(process.env.CI);
+const cpuCount = typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length;
 const binDir = path.resolve("node_modules/.bin");
 
 function runBin(label, binName, args) {
@@ -48,12 +51,27 @@ console.log(
 );
 
 // 2. Sensores paralelos: dependency-cruiser + ESLint AST + Turbo (typecheck + test)
+// En runners CI de pocos vCPUs (ej. ubuntu-latest 2-vCPU), ejecutar análisis estático antes de Turbo
+// con concurrencia acotada evita inanición del scheduler en benchmarks criptográficos (<3ms / <20ms).
 const depTargets = ["packages", ...(fs.existsSync("apps") ? ["apps"] : [])];
-const results = await Promise.all([
-  runBin("depcruise", "depcruise", ["--config", ".dependency-cruiser.cjs", ...depTargets]),
-  runBin("eslint", "eslint", ["."]),
-  runBin("turbo(typecheck+test)", "turbo", ["run", "typecheck", "test"]),
-]);
+const turboConcurrency = isCi ? Math.max(1, Math.min(2, cpuCount)) : Math.max(2, Math.min(6, Math.floor(cpuCount / 2)));
+const turboArgs = ["run", "typecheck", "test", `--concurrency=${turboConcurrency}`];
+
+let results;
+if (isCi || cpuCount <= 4) {
+  const staticResults = await Promise.all([
+    runBin("depcruise", "depcruise", ["--config", ".dependency-cruiser.cjs", ...depTargets]),
+    runBin("eslint", "eslint", ["."]),
+  ]);
+  const turboResult = await runBin("turbo(typecheck+test)", "turbo", turboArgs);
+  results = [...staticResults, turboResult];
+} else {
+  results = await Promise.all([
+    runBin("depcruise", "depcruise", ["--config", ".dependency-cruiser.cjs", ...depTargets]),
+    runBin("eslint", "eslint", ["."]),
+    runBin("turbo(typecheck+test)", "turbo", turboArgs),
+  ]);
+}
 
 let failed = false;
 for (const r of results) {

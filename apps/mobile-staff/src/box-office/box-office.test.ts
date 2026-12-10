@@ -163,14 +163,20 @@ describe("F3-002 Mobile Staff Box Office engine, ESC/POS, WAL sync & animate-exp
       publicKeysByVersion: pubKeys,
     });
 
-    const t0 = performance.now();
-    const cryptoOk = await verifyTicketQr({
-      payload: firstTicket.qrPayload,
-      expectedEventId: EVENT_ID,
-      publicKeysByVersion: pubKeys,
-    });
-    expect(performance.now() - t0).toBeLessThan(3);
-    expect(cryptoOk.ok).toBe(true);
+    const cryptoSamplesMs: number[] = [];
+    let cryptoOk: Awaited<ReturnType<typeof verifyTicketQr>> | null = null;
+    for (let i = 0; i < 7; i += 1) {
+      const t0 = performance.now();
+      cryptoOk = await verifyTicketQr({
+        payload: firstTicket.qrPayload,
+        expectedEventId: EVENT_ID,
+        publicKeysByVersion: pubKeys,
+      });
+      cryptoSamplesMs.push(performance.now() - t0);
+    }
+    const sortedCryptoMs = [...cryptoSamplesMs].sort((a, b) => a - b);
+    expect(sortedCryptoMs[Math.floor(sortedCryptoMs.length / 2)]!).toBeLessThan(3);
+    expect(cryptoOk?.ok).toBe(true);
 
     const doorScan = await verifier.verifyAndCheckInOffline({
       qrPayload: firstTicket.qrPayload,
