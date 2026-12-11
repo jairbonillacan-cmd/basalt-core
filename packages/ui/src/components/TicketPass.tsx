@@ -165,6 +165,24 @@ export function TicketPass({
                 {code}
               </dd>
             </div>
+            {meta.stamp && !meta.dimQr ? (
+              <div className="pt-0.5">
+                <dt className="sr-only">Sello del pase</dt>
+                <dd className="m-0">
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-[0.5rem] border border-dashed px-2 py-0.5 text-[0.625rem] font-bold tracking-wider uppercase",
+                      meta.stampClass,
+                    )}
+                  >
+                    <span className="ev-display">{meta.stamp}</span>
+                    <span className="ev-tabular font-medium opacity-85">
+                      · {stampSublabel ?? meta.defaultSub}
+                    </span>
+                  </span>
+                </dd>
+              </div>
+            ) : null}
           </dl>
 
           <div
@@ -175,7 +193,7 @@ export function TicketPass({
           >
             {qrSlot ?? <QrCode className="size-16" aria-label={`Código QR ${code}`} />}
 
-            {meta.stamp ? (
+            {meta.stamp && meta.dimQr ? (
               <span
                 className={cn(
                   "pointer-events-none absolute -rotate-10 rounded-[0.625rem] border-2 border-dashed px-2 py-1 text-center shadow-[var(--ev-shadow-xs)]",

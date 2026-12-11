@@ -43,6 +43,8 @@ export interface TopNavbarProps {
   onLoginClick?: (() => void) | undefined;
   sections: readonly NavMenuSection[];
   promoCta?: { prefix: string; label: string; href?: string; onClick?: () => void } | undefined;
+  /** Acción auxiliar opcional junto al botón de sesión (ej. selector de polaridad oscuro/claro) */
+  trailingSlot?: ReactNode;
   /** "auto" abre popover en escritorio (>=1024px) y cortina frosted 100dvh en móvil; forzable para vista previa */
   menuPresentation?: "auto" | "popover" | "fullscreen";
   className?: string;
@@ -62,6 +64,7 @@ export function TopNavbar({
   onLoginClick,
   sections,
   promoCta,
+  trailingSlot,
   menuPresentation = "auto",
   className,
 }: TopNavbarProps) {
@@ -286,6 +289,7 @@ export function TopNavbar({
       </a>
 
       <nav aria-label="Navegación principal" className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+        {trailingSlot}
         {user ? (
           <Button
             size="sm"
@@ -301,7 +305,7 @@ export function TopNavbar({
           <a
             href={loginHref}
             onClick={onLoginClick}
-            className="ev-btn inline-flex min-h-9 items-center gap-1.5 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)]"
+            className="ev-btn inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)] sm:px-3.5"
           >
             <LogIn className="size-3.5 shrink-0" aria-hidden="true" />
             <span>{loginLabel}</span>

@@ -96,9 +96,10 @@ export const Route = createRootRoute({
 
 function StorefrontRootLayout() {
   const [locale, setLocale] = useState("es-MX");
+  const [theme, setTheme] = useState<"dark" | "light">("dark");
 
   return (
-    <html lang={locale} data-theme="dark">
+    <html lang={locale} data-theme={theme}>
       <head>
         <HeadContent />
       </head>
@@ -114,6 +115,36 @@ function StorefrontRootLayout() {
             loginHref="/login"
             brand={<BrandCoreLogo variant="horizontal" size="sm" decorative />}
             sections={NAV_SECTIONS}
+            trailingSlot={
+              <button
+                type="button"
+                aria-pressed={theme === "light"}
+                aria-label={theme === "dark" ? "Cambiar a modo claro Alabastro" : "Cambiar a modo oscuro OLED"}
+                onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
+                className="ev-btn inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] p-0 text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface-high)]"
+              >
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  {theme === "dark" ? (
+                    <>
+                      <circle cx="12" cy="12" r="4" />
+                      <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+                    </>
+                  ) : (
+                    <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+                  )}
+                </svg>
+              </button>
+            }
             promoCta={{
               prefix: "Sin cargos ocultos ·",
               label: "Simular tarifas",

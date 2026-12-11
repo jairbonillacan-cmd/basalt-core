@@ -795,7 +795,7 @@ export function BoxOfficeWorkspace() {
           </p>
           <p
             data-testid="bo-kpi-tickets"
-            className="ev-tabular m-0 text-xl font-bold tracking-tight text-[var(--ev-on-bg)]"
+            className="ev-tabular m-0 whitespace-nowrap text-base font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-lg"
           >
             {liveShiftSnapshot.ticketsActiveCount} activos · {liveShiftSnapshot.ticketsRevokedCount}{" "}
             revocados

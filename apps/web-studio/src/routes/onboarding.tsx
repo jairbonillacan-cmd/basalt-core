@@ -1,7 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import {
   Banner,
-  BrandLogo,
   Button,
   Chip,
   ChoiceGroup,
@@ -499,7 +498,6 @@ function StudioOnboardingPage() {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 flex-1 space-y-2">
           <div className="flex flex-wrap items-center gap-2">
-            <BrandLogo variant="studio" size="sm" decorative />
             <Chip tone="neutral">Onboarding Self-Serve B2B</Chip>
             <Chip tone="live" liveDot>
               Studio 0ms

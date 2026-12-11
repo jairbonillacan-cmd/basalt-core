@@ -142,7 +142,7 @@ function StudioDashboardPage() {
       header: "Orden",
       render: (row) => (
         <div className="min-w-0 space-y-0.5">
-          <span className="ev-tabular block font-mono text-xs font-semibold text-[var(--ev-on-bg)]">
+          <span className="ev-tabular block whitespace-nowrap font-mono text-xs font-semibold text-[var(--ev-on-bg)]">
             {row.orderCode}
           </span>
           <span className="block text-xs text-[var(--ev-muted)] [overflow-wrap:anywhere]">

@@ -71,19 +71,21 @@ export function StepIndicator({
                   )}
                 </span>
 
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "ev-tabular absolute -top-1 -right-1 inline-flex size-5 items-center justify-center rounded-full text-[0.6875rem] font-bold ring-2 ring-[var(--ev-bg)]",
-                    status === "current"
-                      ? "bg-[var(--ev-accent)] text-[var(--ev-on-accent)]"
-                      : status === "done"
-                        ? "bg-[var(--ev-success)] text-[#041a0d]"
-                        : "bg-[var(--ev-surface-highest)] text-[var(--ev-on-bg)]",
-                  )}
-                >
-                  {index + 1}
-                </span>
+                {step.icon ? (
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "ev-tabular absolute -top-1 -right-1 inline-flex size-5 items-center justify-center rounded-full text-[0.6875rem] font-bold ring-2 ring-[var(--ev-bg)]",
+                      status === "current"
+                        ? "bg-[var(--ev-accent)] text-[var(--ev-on-accent)]"
+                        : status === "done"
+                          ? "bg-[var(--ev-success)] text-[#041a0d]"
+                          : "bg-[var(--ev-surface-highest)] text-[var(--ev-on-bg)]",
+                    )}
+                  >
+                    {index + 1}
+                  </span>
+                ) : null}
               </span>
 
               <div className="min-w-0 flex-1 space-y-0.5 pt-0.5 sm:pt-0">

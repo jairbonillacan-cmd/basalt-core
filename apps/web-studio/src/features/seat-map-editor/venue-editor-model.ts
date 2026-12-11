@@ -160,9 +160,10 @@ function generateSectionSeats(
 ): readonly VenueEditorSeat[] {
   const seats: VenueEditorSeat[] = [];
   const padX = 28;
-  const padY = 28;
+  const padTop = 58;
+  const padBottom = 24;
   const innerW = Math.max(40, section.bounds.width - padX * 2);
-  const innerH = Math.max(40, section.bounds.height - padY * 2);
+  const innerH = Math.max(40, section.bounds.height - padTop - padBottom);
   const stepX = section.seatsPerRow > 1 ? innerW / (section.seatsPerRow - 1) : 0;
   const stepY = section.rowsCount > 1 ? innerH / (section.rowsCount - 1) : 0;
 
@@ -171,8 +172,8 @@ function generateSectionSeats(
     const rowCode = computeRowCode(section.rowPrefix, r, section.kind);
     const y = Math.round(
       section.rowsCount === 1
-        ? section.bounds.y + section.bounds.height / 2
-        : section.bounds.y + padY + r * stepY,
+        ? section.bounds.y + padTop + innerH / 2
+        : section.bounds.y + padTop + r * stepY,
     );
     for (let s = 1; s <= section.seatsPerRow; s += 1) {
       const x = Math.round(
