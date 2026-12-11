@@ -14,8 +14,8 @@ import {
   Surface,
   TicketTierRow,
 } from "@eventos/ui";
-import { MapPin, Sparkles, Tag } from "lucide-react";
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
+import { MapPin, Share2 } from "lucide-react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
   computeEventCartPricing,
   parseDateBadgeParts,
@@ -64,6 +64,7 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
   const [queuePassToken, setQueuePassToken] = useState<string | null>(null);
   const [lockedSeats, setLockedSeats] = useState<LockedSeatsSync | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState("");
+  const [shareCopied, setShareCopied] = useState(false);
 
   useEffect(() => {
     setQuantities({});
@@ -143,12 +144,44 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
     `${event.venue.name}, ${event.venue.addressLine}, ${event.venue.cityLabel}`,
   )}`;
 
-  const hasAny2x1 = detail.ticketTypes.some((tt) =>
-    tt.phases.some((p) => p.status === "active" && p.promo2x1),
-  );
-  const hasAnyAutoAdvanced = detail.ticketTypes.some((tt) =>
-    tt.phases.some((p) => p.autoAdvanced),
-  );
+  const handleShareEvent = useCallback(async () => {
+    const shareUrl =
+      typeof window !== "undefined"
+        ? `${window.location.origin}/e/${event.slug}`
+        : `https://eventos.now/e/${event.slug}`;
+    try {
+      if (
+        typeof navigator !== "undefined" &&
+        typeof navigator.share === "function" &&
+        window.matchMedia?.("(pointer: coarse)").matches
+      ) {
+        await navigator.share({
+          title: event.title,
+          text: `${event.title} · ${event.dateLabel} en ${event.venue.name}`,
+          url: shareUrl,
+        });
+        setLiveAnnouncement("Evento compartido.");
+        return;
+      }
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+      }
+      setShareCopied(true);
+      setLiveAnnouncement("Enlace del evento copiado al portapapeles.");
+      window.setTimeout(() => setShareCopied(false), 2200);
+      void import("../../components/StorefrontToaster").then(({ notifyStorefront }) => {
+        notifyStorefront({
+          title: "Enlace copiado",
+          description: event.title,
+          tone: "success",
+          durationMs: 2800,
+        });
+      });
+    } catch {
+      // Cancelado por el usuario o portapapeles bloqueado
+    }
+  }, [event.dateLabel, event.slug, event.title, event.venue.name]);
+
   const soldOutPhases = useMemo(
     () =>
       detail.ticketTypes.flatMap((tt) =>
@@ -159,22 +192,51 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
     [detail.ticketTypes],
   );
 
+  const formatTierPrice = (priceCents: number): string => {
+    if (priceCents <= 0) return "Entrada libre";
+    return formatMxnCents(cents(priceCents)).replace(".00", "");
+  };
+
   return (
-    <div className="space-y-8 pb-32 lg:pb-10">
+    <div
+      className="relative space-y-6 pb-36 lg:space-y-8 lg:pb-10"
+      style={
+        event.accentColor
+          ? ({ "--ev-event-tint": event.accentColor } as CSSProperties)
+          : undefined
+      }
+    >
+      <div className="ev-event-backdrop" aria-hidden="true" />
+
       <p role="status" aria-live="polite" aria-atomic="true" className="ev-sr-only">
         {liveAnnouncement}
       </p>
 
-      <Breadcrumb
-        items={[
-          { label: "Cartelera", href: "/" },
-          { label: event.city, href: `/${event.citySlug}` },
-          { label: event.title },
-        ]}
-      />
+      <div className="relative z-1 flex flex-wrap items-center justify-between gap-2">
+        <Breadcrumb
+          items={[
+            { label: "Cartelera", href: "/" },
+            { label: event.city, href: `/${event.citySlug}` },
+            { label: event.title },
+          ]}
+        />
+        <a
+          href={`/o/${event.organizer.slug}`}
+          className="ev-btn inline-flex min-h-11 items-center gap-2 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] px-3 py-1 text-xs text-[var(--ev-secondary)] no-underline hover:border-[var(--ev-outline)] hover:text-[var(--ev-on-bg)] sm:min-h-9"
+        >
+          <span>Por</span>
+          <strong className="font-semibold text-[var(--ev-on-bg)]">
+            {event.organizer.name}
+          </strong>
+          <span
+            aria-hidden="true"
+            className="inline-block size-2 rounded-[22%] bg-[var(--ev-brand-signal)]"
+          />
+        </a>
+      </div>
 
-      <div className="grid min-w-0 items-start gap-7 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]">
-        {/* Columna izquierda: Hero LCP, metadatos, fases auto-advance y selector de zonas */}
+      <div className="relative z-1 grid min-w-0 items-start gap-7 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]">
+        {/* Columna izquierda: Hero LCP, metadatos esenciales, compartir y boletos */}
         <div className="min-w-0 space-y-6">
           <HeroFlyer
             src={event.imageSrc}
@@ -187,8 +249,8 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
             expandLabel={`Ampliar flyer de ${event.title}`}
           />
 
-          <header className="min-w-0 space-y-3">
-            <div className="flex flex-wrap items-center gap-2">
+          <header className="ev-stage-enter min-w-0 space-y-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
               {isPast ? (
                 <Chip tone="neutral">Evento finalizado</Chip>
               ) : (
@@ -196,90 +258,80 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
                   {event.statusLabel ?? "En venta"}
                 </Chip>
               )}
-              {hasAnyAutoAdvanced ? (
-                <Chip tone="accent" icon={<Sparkles className="size-3" aria-hidden="true" />}>
-                  Auto-advance activo
-                </Chip>
-              ) : null}
-              {hasAny2x1 ? (
-                <Chip tone="success" icon={<Tag className="size-3" aria-hidden="true" />}>
-                  2x1 en pares
-                </Chip>
-              ) : null}
-              {detail.allowMixedCart && !isPast ? (
-                <Chip tone="neutral">Carrito mixto Mesa + General</Chip>
-              ) : null}
+              <span className="text-xs text-[var(--ev-muted)]">
+                {event.city} · {detail.ageRestriction.split(" ")[0]}
+              </span>
             </div>
 
             <h1
-              className="m-0 text-2xl font-bold tracking-tight text-[var(--ev-on-bg)] [overflow-wrap:break-word] sm:text-4xl"
-              style={{ fontFamily: "var(--ev-font-display)", textWrap: "balance" }}
+              className="m-0 text-2xl leading-[1.12] font-semibold tracking-[-0.03em] text-[var(--ev-on-bg)] [overflow-wrap:break-word] sm:text-[2.125rem]"
+              style={{ textWrap: "balance" }}
             >
               {event.title}
             </h1>
 
             <p
-              className="m-0 text-base leading-relaxed text-[var(--ev-secondary)]"
+              className="m-0 text-[0.9375rem] leading-relaxed text-[var(--ev-secondary)]"
               style={{ textWrap: "pretty" }}
             >
               {detail.subtitle}
             </p>
-
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <a
-                href="#organizador"
-                className="inline-flex min-h-9 items-center gap-2 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] px-3 py-1 text-xs text-[var(--ev-secondary)] no-underline transition-colors hover:text-[var(--ev-on-bg)]"
-              >
-                <span>Organizado por</span>
-                <strong className="font-semibold text-[var(--ev-on-bg)]">
-                  {event.organizer.name}
-                </strong>
-                <span className="ev-tabular text-[var(--ev-muted)]">
-                  · Tier {event.organizer.trustTier}
-                </span>
-              </a>
-            </div>
           </header>
 
-          <Surface elevation="low" className="min-w-0 space-y-1 p-3 sm:p-4">
+          <div className="space-y-2.5">
+            <Surface elevation="low" className="min-w-0 space-y-1 p-3 sm:p-4">
+              <EventMetaRow
+                leading={
+                  <DateBadge
+                    month={dateParts.month}
+                    day={dateParts.day}
+                    label={event.dateLabel}
+                    tone="surface"
+                  />
+                }
+                title={event.dateLabel}
+                subtitle={`${detail.ageRestriction} · ${formatHumanTimezone(event.timezone)}`}
+                trailing="none"
+              />
+              <EventMetaRow
+                leading={
+                  <span className="inline-flex size-12 items-center justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] text-[var(--ev-secondary)]">
+                    <MapPin className="size-5" aria-hidden="true" />
+                  </span>
+                }
+                title={event.venue.name}
+                subtitle={`${event.venue.addressLine}, ${event.venue.cityLabel} ${event.venue.postalCode}`}
+                href={mapsUrl}
+                external
+                trailing="external"
+              />
+            </Surface>
+
             <EventMetaRow
+              surface="card"
+              onClick={() => void handleShareEvent()}
               leading={
-                <DateBadge
-                  month={dateParts.month}
-                  day={dateParts.day}
-                  label={event.dateLabel}
-                  tone="surface"
-                />
-              }
-              title={event.dateLabel}
-              subtitle={`${detail.ageRestriction} · ${formatHumanTimezone(event.timezone)}`}
-              trailing="none"
-            />
-            <EventMetaRow
-              leading={
-                <span className="inline-flex size-12 items-center justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] text-[var(--ev-secondary)]">
-                  <MapPin className="size-5" aria-hidden="true" />
+                <span className="inline-flex size-10 items-center justify-center rounded-[var(--ev-radius-sm)] bg-[var(--ev-surface)] text-[var(--ev-on-bg)]">
+                  <Share2 className="size-4" aria-hidden="true" />
                 </span>
               }
-              title={event.venue.name}
-              subtitle={`${event.venue.addressLine}, ${event.venue.cityLabel} ${event.venue.postalCode}`}
-              href={mapsUrl}
-              external
-              trailing="external"
+              title={shareCopied ? "Enlace copiado al portapapeles" : "Compartir evento"}
+              subtitle={shareCopied ? "Listo para enviar por WhatsApp o redes" : "Copia el enlace oficial del show"}
+              trailing="chevron"
             />
-          </Surface>
+          </div>
 
-          <section aria-labelledby="tickets-heading" className="min-w-0 space-y-5">
+          <section id="tickets-section" aria-labelledby="tickets-heading" className="min-w-0 space-y-4">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h2
                 id="tickets-heading"
-                className="m-0 text-xl font-semibold tracking-tight text-[var(--ev-on-bg)]"
+                className="m-0 text-xl font-semibold tracking-[-0.02em] text-[var(--ev-on-bg)]"
                 style={{ textWrap: "balance" }}
               >
-                Boletos, fases y mesas VIP
+                Boletos
               </h2>
               <span className="ev-tabular text-xs text-[var(--ev-muted)]">
-                Máx. {detail.maxTicketsPerOrder} unidades por reserva · Apartado 10 min
+                Máx. {detail.maxTicketsPerOrder} por reserva · Apartado 10 min
               </span>
             </div>
 
@@ -306,50 +358,45 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
             ) : null}
 
             {!isPast ? (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] px-3.5 py-2.5">
-                <p className="m-0 min-w-0 flex-1 text-xs text-[var(--ev-secondary)]">
-                  ¿Prefieres elegir tu ubicación exacta o mesa en el recinto?
-                </p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    data-testid="open-seat-map-btn"
-                    aria-expanded={seatMapOpen}
-                    onClick={() => {
-                      setSeatMapOpen((prev) => {
-                        const next = !prev;
-                        setLiveAnnouncement(
-                          next
-                            ? "Abriendo mapa interactivo de asientos."
-                            : "Mapa de asientos cerrado.",
-                        );
-                        return next;
-                      });
-                    }}
-                    className="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-2 rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-3.5 py-2 text-xs font-semibold text-[var(--ev-on-bg)] transition-colors hover:bg-[var(--ev-surface-high)]"
-                  >
-                    <MapPin className="size-3.5 shrink-0" aria-hidden="true" />
-                    <span>{seatMapOpen ? "Ocultar mapa de asientos" : "Explorar mapa de asientos"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="open-waitlist-resale-btn"
-                    aria-expanded={waitlistResaleOpen}
-                    onClick={() => {
-                      setWaitlistInitialTab(soldOutPhases.length > 0 ? "waitlist" : "resale");
-                      setWaitlistResaleOpen((prev) => !prev);
-                    }}
-                    className="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-2 rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline-variant)] bg-transparent px-3.5 py-2 text-xs font-medium text-[var(--ev-on-bg)] transition-colors hover:bg-[var(--ev-surface)]"
-                  >
-                    <span>
-                      {waitlistResaleOpen
-                        ? "Ocultar espera y reventa"
-                        : soldOutPhases.length > 0
-                          ? "Lista de espera y reventa"
-                          : "Reventa oficial"}
-                    </span>
-                  </button>
-                </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="open-seat-map-btn"
+                  aria-expanded={seatMapOpen}
+                  onClick={() => {
+                    setSeatMapOpen((prev) => {
+                      const next = !prev;
+                      setLiveAnnouncement(
+                        next
+                          ? "Abriendo mapa interactivo de asientos."
+                          : "Mapa de asientos cerrado.",
+                      );
+                      return next;
+                    });
+                  }}
+                  className="ev-btn inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-2 rounded-full border border-[var(--ev-outline)] bg-[var(--ev-surface-low)] px-3.5 py-2 text-xs font-medium text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface)] sm:min-h-9"
+                >
+                  <MapPin className="size-3.5 shrink-0 text-[var(--ev-muted)]" aria-hidden="true" />
+                  <span>{seatMapOpen ? "Ocultar mapa de asientos" : "Explorar mapa de asientos"}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="open-waitlist-resale-btn"
+                  aria-expanded={waitlistResaleOpen}
+                  onClick={() => {
+                    setWaitlistInitialTab(soldOutPhases.length > 0 ? "waitlist" : "resale");
+                    setWaitlistResaleOpen((prev) => !prev);
+                  }}
+                  className="ev-btn inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-2 rounded-full border border-[var(--ev-outline-variant)] bg-transparent px-3.5 py-2 text-xs font-medium text-[var(--ev-secondary)] hover:bg-[var(--ev-surface-low)] hover:text-[var(--ev-on-bg)] sm:min-h-9"
+                >
+                  <span>
+                    {waitlistResaleOpen
+                      ? "Ocultar espera y reventa"
+                      : soldOutPhases.length > 0
+                        ? "Lista de espera y reventa"
+                        : "Reventa oficial"}
+                  </span>
+                </button>
               </div>
             ) : null}
 
@@ -436,31 +483,33 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
                         <div
                           role="group"
                           aria-label={`Fases de ${ticketType.name}`}
-                          className="flex flex-wrap items-center gap-2 rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] px-3 py-2 text-xs"
+                          className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-1 text-xs text-[var(--ev-muted)]"
                         >
-                          <span className="font-semibold text-[var(--ev-on-bg)]">
-                            {ticketType.name}:
-                          </span>
                           {ticketType.phases.map((phase) => (
                             <span
                               key={phase.id}
                               data-phase-status={phase.status}
+                              data-auto-advance={phase.autoAdvanced ? "true" : undefined}
                               className={
                                 phase.status === "active"
-                                  ? "ev-tabular inline-flex items-center gap-1 rounded-full border border-[var(--ev-success-bd)] bg-[var(--ev-success-bg)] px-2 py-0.5 font-semibold text-[var(--ev-success)]"
+                                  ? "ev-tabular inline-flex items-center gap-1.5 font-medium text-[var(--ev-success)]"
                                   : phase.status === "sold_out" || phase.status === "ended"
-                                    ? "ev-tabular inline-flex items-center gap-1 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-2 py-0.5 text-[var(--ev-secondary)] line-through"
-                                    : "ev-tabular inline-flex items-center gap-1 rounded-full border border-[var(--ev-outline-variant)] bg-transparent px-2 py-0.5 text-[var(--ev-secondary)]"
+                                    ? "ev-tabular inline-flex items-center gap-1 text-[var(--ev-muted)] line-through"
+                                    : "ev-tabular inline-flex items-center gap-1 text-[var(--ev-secondary)]"
                               }
                             >
+                              {phase.status === "active" ? (
+                                <span
+                                  aria-hidden="true"
+                                  className="inline-block size-1.5 rounded-[22%] bg-current"
+                                />
+                              ) : null}
                               {phase.name.replace(`${ticketType.name} · `, "")}
                               {phase.status === "sold_out"
-                                ? " (Agotada)"
+                                ? " · Agotada"
                                 : phase.status === "active"
-                                  ? phase.autoAdvanced
-                                    ? " (Activa · Auto-advance)"
-                                    : " (Activa)"
-                                  : " (Próxima)"}
+                                  ? " · Activa"
+                                  : " · Próxima"}
                             </span>
                           ))}
                         </div>
@@ -472,11 +521,13 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
                             name={activePhase.name}
                             subtitle={`${activePhase.available} disponibles · ${activePhase.note}`}
                             description={ticketType.description}
-                            priceLabel={formatMxnCents(cents(activePhase.priceCents))}
+                            priceLabel={formatTierPrice(activePhase.priceCents)}
                             feeHint={
-                              ticketType.kind === "table"
-                                ? "+ 3% + $5 servicio"
-                                : "+ 5% + $5 servicio"
+                              activePhase.priceCents <= 0
+                                ? "Sin cargos de servicio"
+                                : ticketType.kind === "table"
+                                  ? "+ 3% + $5 servicio"
+                                  : "+ 5% + $5 servicio"
                             }
                             badge={
                               activePhase.promo2x1
@@ -503,8 +554,8 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
                         <TicketTierRow
                           name={ticketType.name}
                           subtitle="Sin boletos disponibles por el momento"
-                          priceLabel={formatMxnCents(
-                            cents(ticketType.phases[0]?.priceCents ?? event.minPriceCents),
+                          priceLabel={formatTierPrice(
+                            ticketType.phases[0]?.priceCents ?? event.minPriceCents,
                           )}
                           soldOut
                         />
@@ -555,6 +606,7 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
               cartRevision={cartRevision}
               lockedSeats={lockedSeats}
               queuePassToken={queuePassToken}
+              onOpenSeatMap={() => setSeatMapOpen(true)}
               onAnnounce={setLiveAnnouncement}
             />
           </Suspense>

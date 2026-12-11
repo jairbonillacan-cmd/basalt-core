@@ -16,6 +16,7 @@ const EventQuickPreview = lazy(() => import("../../components/EventQuickPreview"
 const CatalogEmptyState = lazy(() => import("../../components/CatalogEmptyState"));
 
 function formatStartingPrice(minPriceCents: number): string {
+  if (minPriceCents <= 0) return "Entrada libre";
   return `Desde ${formatMxnCents(cents(minPriceCents)).replace(".00", "")}`;
 }
 
@@ -79,21 +80,18 @@ export function TaxonomyPage({
         dangerouslySetInnerHTML={{ __html: serializeJsonLdSafe(jsonLd) }}
       />
 
-      <header className="space-y-4 border-b border-[var(--ev-outline-variant)] pt-1 pb-5">
+      <header className="space-y-4 border-b border-[var(--ev-outline-variant)] pb-5">
         <Breadcrumb items={resolved.breadcrumbs} />
 
-        <div className="flex flex-wrap items-baseline justify-between gap-3">
-          <div className="space-y-1">
-            <h1
-              className="m-0 text-2xl font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-3xl"
-              style={{ fontFamily: "var(--ev-font-display)", textWrap: "balance" }}
-            >
-              {resolved.h1}
-            </h1>
-            <p className="m-0 text-sm text-[var(--ev-secondary)]">{resolved.description}</p>
-          </div>
-          <span className="ev-tabular rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-3 py-1 text-xs text-[var(--ev-muted)]">
-            {resolved.events.length} {resolved.events.length === 1 ? "show activo" : "shows activos"}
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h1
+            className="m-0 text-2xl font-semibold tracking-[-0.025em] text-[var(--ev-on-bg)] sm:text-3xl"
+            style={{ textWrap: "balance" }}
+          >
+            {resolved.h1}
+          </h1>
+          <span className="ev-tabular text-xs text-[var(--ev-muted)]">
+            {resolved.events.length} {resolved.events.length === 1 ? "show" : "shows"}
           </span>
         </div>
 
@@ -104,7 +102,7 @@ export function TaxonomyPage({
         >
           <Link
             to="/"
-            className="ev-btn min-h-9 shrink-0 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-3.5 py-1.5 text-[0.8125rem] font-medium whitespace-nowrap text-[var(--ev-secondary)] no-underline hover:text-[var(--ev-on-bg)]"
+            className="ev-btn min-h-11 shrink-0 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)] px-3.5 py-1.5 text-[0.8125rem] font-medium whitespace-nowrap text-[var(--ev-secondary)] no-underline hover:text-[var(--ev-on-bg)] sm:min-h-9"
           >
             Todo México
           </Link>
@@ -113,10 +111,10 @@ export function TaxonomyPage({
               key={`${item.to}-${item.label}`}
               href={item.to}
               aria-current={item.active ? "page" : undefined}
-              className={`ev-btn min-h-9 shrink-0 rounded-full border px-3.5 py-1.5 text-[0.8125rem] font-medium whitespace-nowrap no-underline ${
+              className={`ev-btn min-h-11 shrink-0 rounded-full border px-3.5 py-1.5 text-[0.8125rem] font-medium whitespace-nowrap no-underline sm:min-h-9 ${
                 item.active
-                  ? "border-transparent bg-[var(--ev-primary)] font-semibold text-[var(--ev-on-primary)]"
-                  : "border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] text-[var(--ev-secondary)] hover:text-[var(--ev-on-bg)]"
+                  ? "ev-pill-active border-transparent bg-[var(--ev-primary)] font-semibold text-[var(--ev-on-primary)]"
+                  : "border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)] text-[var(--ev-secondary)] hover:text-[var(--ev-on-bg)]"
               }`}
             >
               {item.label}
@@ -135,36 +133,34 @@ export function TaxonomyPage({
         </Suspense>
       ) : (
         <section aria-label="Cartelera filtrada" className="min-w-0">
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 sm:gap-5 lg:grid-cols-5">
+          <div className="ev-stagger-grid grid grid-cols-2 gap-3.5 sm:grid-cols-3 sm:gap-5 lg:grid-cols-5">
             {resolved.events.map((ev, index) => (
-              <div key={ev.id} className="min-w-0 space-y-1">
-                <PosterCard
-                  title={ev.title}
-                  dateLabel={ev.dateLabel}
-                  venue={ev.venue.name}
-                  city={ev.city}
-                  imageSrc={ev.imageSrc}
-                  imageAlt={ev.imageAlt}
-                  aspect="portrait"
-                  captionPlacement="below"
-                  priority={index < 2}
-                  accentColor={ev.accentColor}
-                  topRightBadge={
-                    ev.statusLabel ? (
-                      <Chip
-                        liveDot={ev.statusTag === "live"}
-                        tone={ev.statusTag === "live" ? "live" : "neutral"}
-                      >
-                        {ev.statusLabel}
-                      </Chip>
-                    ) : undefined
-                  }
-                  onClick={(e) => openPreview(ev, e)}
-                />
-                <p className="ev-tabular m-0 px-0.5 text-xs text-[var(--ev-muted)]">
-                  {formatStartingPrice(ev.minPriceCents)}
-                </p>
-              </div>
+              <PosterCard
+                key={ev.id}
+                title={ev.title}
+                dateLabel={ev.dateLabel}
+                venue={ev.venue.name}
+                city={ev.city}
+                priceLabel={formatStartingPrice(ev.minPriceCents)}
+                isFree={ev.minPriceCents <= 0}
+                imageSrc={ev.imageSrc}
+                imageAlt={ev.imageAlt}
+                aspect="portrait"
+                captionPlacement="below"
+                priority={index < 2}
+                accentColor={ev.accentColor}
+                topRightBadge={
+                  ev.statusLabel ? (
+                    <Chip
+                      liveDot={ev.statusTag === "live"}
+                      tone={ev.statusTag === "live" ? "live" : "neutral"}
+                    >
+                      {ev.statusLabel}
+                    </Chip>
+                  ) : undefined
+                }
+                onClick={(e) => openPreview(ev, e)}
+              />
             ))}
           </div>
         </section>

@@ -255,8 +255,9 @@ function StorefrontRootLayout() {
           Saltar al contenido principal
         </a>
 
-        <div className="mx-auto flex min-h-[100svh] max-w-[82rem] flex-col gap-6 px-4 pt-3 pb-10 sm:px-6 lg:px-8">
+        <div className="flex min-h-[100svh] flex-col">
           <TopNavbar
+            variant="bar"
             stickyFold
             brandHref="/"
             loginHref="/login"
@@ -308,20 +309,22 @@ function StorefrontRootLayout() {
             }}
           />
 
-          <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 outline-none">
-            <Outlet />
-          </main>
+          <div className="mx-auto flex w-full max-w-[82rem] flex-1 flex-col gap-10 px-4 pt-5 pb-10 sm:px-6 sm:pt-6 lg:px-8">
+            <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 outline-none">
+              <Outlet />
+            </main>
 
-          <SiteFooter
-            showPoweredBy
-            columns={FOOTER_COLUMNS}
-            promoterCta={{
-              prefix: "¿Organizas shows en México?",
-              label: "Abre Promoter Studio",
-              href: STUDIO_URL,
-            }}
-            copyright="© 2026 eventos.now · Cobro directo no custodio · México"
-          />
+            <SiteFooter
+              showPoweredBy
+              columns={FOOTER_COLUMNS}
+              promoterCta={{
+                prefix: "¿Organizas shows en México?",
+                label: "Abre Promoter Studio",
+                href: STUDIO_URL,
+              }}
+              copyright="© 2026 eventos.now · Cobro directo no custodio · México"
+            />
+          </div>
         </div>
 
         {mounted ? (

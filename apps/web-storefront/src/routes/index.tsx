@@ -47,6 +47,7 @@ export const Route = createFileRoute("/")({
 });
 
 function formatStartingPrice(minPriceCents: number): string {
+  if (minPriceCents <= 0) return "Entrada libre";
   return `Desde ${formatMxnCents(cents(minPriceCents)).replace(".00", "")}`;
 }
 
@@ -157,16 +158,16 @@ function StorefrontHomePage() {
       <h1 className="ev-sr-only">Cartelera de eventos y boletos en México — eventos.now</h1>
 
       {/* Barra utilitaria de descubrimiento (SearchBar '/' + FilterPanel + Chips rápidos) */}
-      <section aria-label="Buscar y filtrar cartelera" className="space-y-3.5 border-b border-[var(--ev-outline-variant)] pt-1 pb-6">
+      <section aria-label="Buscar y filtrar cartelera" className="space-y-3 border-b border-[var(--ev-outline-variant)] pb-5">
         <div className="mx-auto w-full max-w-2xl">
           <SearchBar
             value={query}
             onChange={setQuery}
             options={searchOptions}
             globalShortcut
-            placeholder="Buscar show, lugar, ciudad o artista…"
+            placeholder="Buscar show, recinto, ciudad o artista"
             label="Buscar eventos en México"
-            emptyMessage="No encontramos shows con esa búsqueda."
+            emptyMessage="No encontramos shows con esa búsqueda"
             onSelect={(opt) => {
               if (opt.event) {
                 openPreview(opt.event);
@@ -209,10 +210,10 @@ function StorefrontHomePage() {
                   setActiveFilter(pill.id);
                   setQuery("");
                 }}
-                className={`ev-btn min-h-11 shrink-0 rounded-full border px-3.5 py-1.5 text-[0.8125rem] font-medium whitespace-nowrap sm:min-h-9 ${
+                className={`ev-filter-pill inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center rounded-full border px-3.5 py-1.5 text-[0.8125rem] font-medium whitespace-nowrap sm:min-h-9 ${
                   active
-                    ? "border-transparent bg-[var(--ev-primary)] font-semibold text-[var(--ev-on-primary)]"
-                    : "border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] text-[var(--ev-secondary)] hover:border-[var(--ev-outline)] hover:text-[var(--ev-on-bg)]"
+                    ? "ev-pill-active border-transparent bg-[var(--ev-primary)] font-semibold text-[var(--ev-on-primary)]"
+                    : "border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)] text-[var(--ev-secondary)] hover:border-[var(--ev-outline)] hover:text-[var(--ev-on-bg)]"
                 }`}
               >
                 <span>{pill.label}</span>
@@ -236,7 +237,7 @@ function StorefrontHomePage() {
         <section
           aria-labelledby="filtered-heading"
           data-search-engine={searchEngine}
-          className="min-w-0 space-y-5"
+          className="ev-stage-enter min-w-0 space-y-5"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex min-w-0 max-w-full items-baseline gap-2.5">
@@ -265,60 +266,60 @@ function StorefrontHomePage() {
               <CatalogEmptyState onReset={resetFilters} />
             </Suspense>
           ) : (
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 sm:gap-5 lg:grid-cols-5">
+            <div className="ev-stagger-grid grid grid-cols-2 gap-3.5 sm:grid-cols-3 sm:gap-5 lg:grid-cols-5">
               {filteredEvents.map((ev) => (
-                <div key={ev.id} className="min-w-0 space-y-1">
-                  <PosterCard
-                    title={ev.title}
-                    dateLabel={ev.dateLabel}
-                    venue={ev.venue.name}
-                    city={ev.city}
-                    imageSrc={ev.imageSrc}
-                    imageAlt={ev.imageAlt}
-                    aspect="portrait"
-                    captionPlacement="below"
-                    accentColor={ev.accentColor}
-                    topRightBadge={
-                      ev.statusLabel ? (
-                        <Chip
-                          liveDot={ev.statusTag === "live"}
-                          tone={ev.statusTag === "live" ? "live" : "neutral"}
-                        >
-                          {ev.statusLabel}
-                        </Chip>
-                      ) : undefined
-                    }
-                    onClick={(e) => openPreview(ev, e)}
-                  />
-                  <p className="ev-tabular m-0 px-0.5 text-xs text-[var(--ev-muted)]">
-                    {formatStartingPrice(ev.minPriceCents)}
-                  </p>
-                </div>
+                <PosterCard
+                  key={ev.id}
+                  title={ev.title}
+                  dateLabel={ev.dateLabel}
+                  venue={ev.venue.name}
+                  city={ev.city}
+                  priceLabel={formatStartingPrice(ev.minPriceCents)}
+                  isFree={ev.minPriceCents <= 0}
+                  imageSrc={ev.imageSrc}
+                  imageAlt={ev.imageAlt}
+                  aspect="portrait"
+                  captionPlacement="below"
+                  accentColor={ev.accentColor}
+                  topRightBadge={
+                    ev.statusLabel ? (
+                      <Chip
+                        liveDot={ev.statusTag === "live"}
+                        tone={ev.statusTag === "live" ? "live" : "neutral"}
+                      >
+                        {ev.statusLabel}
+                      </Chip>
+                    ) : undefined
+                  }
+                  onClick={(e) => openPreview(ev, e)}
+                />
               ))}
             </div>
           )}
         </section>
       ) : (
         <>
-          {/* Sección 1: Trending en México — Carrusel horizontal 16:9 con hover-tilt-glare */}
+          {/* Sección 1: Trending en México — Carrusel 16:9 con peek móvil y hover-tilt-glare en desktop */}
           <ScrollRail
             title="Trending en México"
             headingAs="h2"
             icon={<TrendingUp className="size-4" aria-hidden="true" />}
             ariaLabel="Trending en México"
-            gapClassName="gap-4"
-            snap="proximity"
+            gapClassName="gap-3.5 sm:gap-4"
+            snap="mandatory"
           >
             {trendingEvents.map((ev, index) => (
               <div
                 key={ev.id}
-                className="w-[84vw] max-w-[26.5rem] flex-none snap-start sm:w-[25rem] lg:w-[26.5rem]"
+                className="w-[78vw] max-w-[26.5rem] flex-none snap-start sm:w-[25rem] lg:w-[26.5rem]"
               >
                 <PosterCard
                   title={ev.title}
                   dateLabel={ev.dateLabel}
-                  venue={`${ev.venue.name} · ${formatStartingPrice(ev.minPriceCents)}`}
+                  venue={ev.venue.name}
                   city={ev.city}
+                  priceLabel={formatStartingPrice(ev.minPriceCents)}
+                  isFree={ev.minPriceCents <= 0}
                   imageSrc={ev.imageSrc}
                   imageAlt={ev.imageAlt}
                   aspect="video"
@@ -342,9 +343,7 @@ function StorefrontHomePage() {
             ))}
           </ScrollRail>
 
-          <hr className="m-0 border-0 border-t border-[var(--ev-outline-variant)]" />
-
-          {/* Sección 2: Esta semana en México — Grilla editorial 4:5 (5 cols desktop / 2 cols móvil) */}
+          {/* Sección 2: Esta semana en México — Grilla editorial 4:5 (2 cols móvil / 5 cols desktop) */}
           <section aria-labelledby="this-week-heading" className="min-w-0 space-y-4">
             <div className="flex items-center justify-between gap-3">
               <div className="flex min-w-0 items-center gap-2">
@@ -361,48 +360,44 @@ function StorefrontHomePage() {
               </div>
               <a
                 href="/esta-semana"
-                className="text-xs font-medium text-[var(--ev-secondary)] no-underline transition-colors hover:text-[var(--ev-on-bg)]"
+                className="inline-flex min-h-11 items-center text-xs font-medium text-[var(--ev-secondary)] no-underline transition-colors hover:text-[var(--ev-on-bg)] sm:min-h-9"
               >
                 Ver todos →
               </a>
             </div>
 
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 sm:gap-5 lg:grid-cols-5">
+            <div className="ev-stagger-grid grid grid-cols-2 gap-3.5 sm:grid-cols-3 sm:gap-5 lg:grid-cols-5">
               {thisWeekEvents.map((ev) => (
-                <div key={ev.id} className="min-w-0 space-y-1">
-                  <PosterCard
-                    title={ev.title}
-                    dateLabel={ev.dateLabel}
-                    venue={ev.venue.name}
-                    city={ev.city}
-                    imageSrc={ev.imageSrc}
-                    imageAlt={ev.imageAlt}
-                    aspect="portrait"
-                    captionPlacement="below"
-                    accentColor={ev.accentColor}
-                    topRightBadge={
-                      ev.statusLabel ? (
-                        <Chip
-                          liveDot={ev.statusTag === "live"}
-                          tone={ev.statusTag === "live" ? "live" : "neutral"}
-                        >
-                          {ev.statusLabel}
-                        </Chip>
-                      ) : undefined
-                    }
-                    onClick={(e) => openPreview(ev, e)}
-                  />
-                  <p className="ev-tabular m-0 px-0.5 text-xs text-[var(--ev-muted)]">
-                    {formatStartingPrice(ev.minPriceCents)}
-                  </p>
-                </div>
+                <PosterCard
+                  key={ev.id}
+                  title={ev.title}
+                  dateLabel={ev.dateLabel}
+                  venue={ev.venue.name}
+                  city={ev.city}
+                  priceLabel={formatStartingPrice(ev.minPriceCents)}
+                  isFree={ev.minPriceCents <= 0}
+                  imageSrc={ev.imageSrc}
+                  imageAlt={ev.imageAlt}
+                  aspect="portrait"
+                  captionPlacement="below"
+                  accentColor={ev.accentColor}
+                  topRightBadge={
+                    ev.statusLabel ? (
+                      <Chip
+                        liveDot={ev.statusTag === "live"}
+                        tone={ev.statusTag === "live" ? "live" : "neutral"}
+                      >
+                        {ev.statusLabel}
+                      </Chip>
+                    ) : undefined
+                  }
+                  onClick={(e) => openPreview(ev, e)}
+                />
               ))}
             </div>
           </section>
 
-          <hr className="m-0 border-0 border-t border-[var(--ev-outline-variant)]" />
-
-          {/* Sección 3: Próximos en México + toggle Shows pasados */}
+          {/* Sección 3: Próximos shows + archivo histórico */}
           <section aria-labelledby="upcoming-heading" className="min-w-0 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex min-w-0 items-center gap-2">
@@ -422,7 +417,7 @@ function StorefrontHomePage() {
                 type="button"
                 aria-expanded={showPast}
                 onClick={() => setShowPast((prev) => !prev)}
-                className="ev-btn inline-flex min-h-11 items-center gap-1 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-3.5 text-xs font-medium text-[var(--ev-on-bg)] sm:min-h-9"
+                className="ev-btn inline-flex min-h-11 items-center gap-1 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)] px-3.5 text-xs font-medium text-[var(--ev-on-bg)] sm:min-h-9"
               >
                 <span>{showPast ? "Ocultar shows pasados" : "Shows pasados"}</span>
                 <ChevronRight
@@ -432,34 +427,32 @@ function StorefrontHomePage() {
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 sm:gap-5 lg:grid-cols-5">
+            <div className="ev-stagger-grid grid grid-cols-2 gap-3.5 sm:grid-cols-3 sm:gap-5 lg:grid-cols-5">
               {moreUpcomingEvents.map((ev) => (
-                <div key={ev.id} className="min-w-0 space-y-1">
-                  <PosterCard
-                    title={ev.title}
-                    dateLabel={ev.dateLabel}
-                    venue={ev.venue.name}
-                    city={ev.city}
-                    imageSrc={ev.imageSrc}
-                    imageAlt={ev.imageAlt}
-                    aspect="portrait"
-                    captionPlacement="below"
-                    accentColor={ev.accentColor}
-                    onClick={(e) => openPreview(ev, e)}
-                  />
-                  <p className="ev-tabular m-0 px-0.5 text-xs text-[var(--ev-muted)]">
-                    {formatStartingPrice(ev.minPriceCents)}
-                  </p>
-                </div>
+                <PosterCard
+                  key={ev.id}
+                  title={ev.title}
+                  dateLabel={ev.dateLabel}
+                  venue={ev.venue.name}
+                  city={ev.city}
+                  priceLabel={formatStartingPrice(ev.minPriceCents)}
+                  isFree={ev.minPriceCents <= 0}
+                  imageSrc={ev.imageSrc}
+                  imageAlt={ev.imageAlt}
+                  aspect="portrait"
+                  captionPlacement="below"
+                  accentColor={ev.accentColor}
+                  onClick={(e) => openPreview(ev, e)}
+                />
               ))}
             </div>
 
             {showPast ? (
-              <div className="space-y-3 pt-4">
+              <div className="ev-stage-enter space-y-3 pt-4">
                 <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">
                   Archivo reciente · Eventos finalizados
                 </p>
-                <div className="grid grid-cols-2 gap-4 opacity-75 sm:grid-cols-3 sm:gap-5 lg:grid-cols-5">
+                <div className="grid grid-cols-2 gap-3.5 opacity-75 sm:grid-cols-3 sm:gap-5 lg:grid-cols-5">
                   {pastEvents.map((ev) => (
                     <PosterCard
                       key={ev.id}

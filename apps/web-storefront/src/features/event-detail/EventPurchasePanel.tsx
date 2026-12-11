@@ -7,6 +7,7 @@
 import { generateUuidV7 } from "@eventos/ticketing-domain/ids";
 import {
   addCents,
+  cents,
   formatMxnCents,
   toSafeNumber,
 } from "@eventos/ticketing-domain/money";
@@ -21,10 +22,11 @@ import {
   SlotText,
   StickyActionBar,
   Surface,
+  toast,
   type ButtonAsyncState,
   type FeeLineItem,
 } from "@eventos/ui";
-import { ShieldCheck, Ticket } from "lucide-react";
+import { ArrowDown, MapPin, ShieldCheck } from "lucide-react";
 import {
   Suspense,
   lazy,
@@ -121,6 +123,7 @@ interface EventPurchasePanelProps {
   readonly cartRevision: number;
   readonly lockedSeats?: LockedSeatsSync | null | undefined;
   readonly queuePassToken?: string | null | undefined;
+  readonly onOpenSeatMap?: (() => void) | undefined;
   readonly onAnnounce: (msg: string) => void;
 }
 
@@ -135,6 +138,7 @@ export default function EventPurchasePanel({
   cartRevision,
   lockedSeats,
   queuePassToken,
+  onOpenSeatMap,
   onAnnounce,
 }: EventPurchasePanelProps) {
   const { event } = detail;
@@ -243,6 +247,12 @@ export default function EventPurchasePanel({
 
     setPromoSubmitError(undefined);
     onAppliedPromoChange(rule.code);
+    toast({
+      title: `Código ${rule.code} aplicado`,
+      description: rule.label,
+      tone: "success",
+      durationMs: 2800,
+    });
     onAnnounce(`Código ${rule.code} aplicado: ${rule.label}.`);
   };
 
@@ -345,7 +355,13 @@ export default function EventPurchasePanel({
         tone: "success",
         title: `Reserva ${parsed.orderCode} activa por 10 minutos`,
         description:
-          "Tu inventario está bloqueado de forma atómica. Completa el pago antes de que llegue a 00:00.",
+          "Tus lugares están protegidos por 10 minutos. Completa el pago antes de que llegue a 00:00.",
+      });
+      toast({
+        title: `Reserva ${parsed.orderCode} activa`,
+        description: "Tienes 10 minutos para completar tu pago.",
+        tone: "success",
+        durationMs: 3600,
       });
       onAnnounce(`Reserva ${parsed.orderCode} creada. Tienes 10 minutos para completar tu compra.`);
     } catch {
@@ -457,9 +473,14 @@ export default function EventPurchasePanel({
 
   const effectivePromoError = promoSubmitError ?? pricing?.promoValidationError ?? undefined;
 
+  const showSurfaceOnMobile = Boolean(pricing || activeHold || holdFeedback);
+
   return (
     <>
-      <Surface elevation="low" className="min-w-0 space-y-5 p-4 sm:p-6">
+      <Surface
+        elevation="low"
+        className={`min-w-0 space-y-5 p-4 sm:p-6 ${showSurfaceOnMobile ? "" : "hidden lg:block"}`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 id="summary-heading" className="m-0 text-lg font-semibold text-[var(--ev-on-bg)]">
             Resumen de reserva
@@ -542,15 +563,66 @@ export default function EventPurchasePanel({
         ) : null}
 
         {!pricing ? (
-          <div className="rounded-[var(--ev-radius-md)] border border-dashed border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] p-5 text-center">
-            <Ticket className="mx-auto mb-2 size-6 text-[var(--ev-muted)]" aria-hidden="true" />
-            <p className="m-0 text-sm font-medium text-[var(--ev-on-bg)]">
-              Selecciona tus boletos o mesa VIP
-            </p>
-            <p className="mt-1 mb-0 text-xs leading-relaxed text-[var(--ev-muted)]">
-              Puedes combinar mesas VIP y boletos generales en un mismo carrito, activar 2x1 en
-              pares y comparar el ahorro SPEI al centavo.
-            </p>
+          <div className="space-y-4">
+            <div className="space-y-1 border-b border-[var(--ev-outline-variant)] pb-4">
+              <span className="text-xs text-[var(--ev-muted)]">
+                {isPast ? "Evento finalizado" : event.minPriceCents <= 0 ? "Acceso" : "Desde"}
+              </span>
+              <p className="ev-tabular m-0 text-2xl font-semibold tracking-tight text-[var(--ev-on-bg)]">
+                {event.minPriceCents <= 0
+                  ? "Entrada libre"
+                  : formatMxnCents(cents(event.minPriceCents)).replace(".00", "")}
+              </p>
+              {!isPast ? (
+                <p className="m-0 text-xs text-[var(--ev-secondary)]">
+                  {event.minPriceCents <= 0
+                    ? "Registro sin costo · Acceso QR al instante"
+                    : "Precios MXN con IVA 16% desglosado · SPEI tarifa fija $7"}
+                </p>
+              ) : null}
+            </div>
+
+            {!isPast ? (
+              <div className="space-y-2.5">
+                <a
+                  href="#tickets-section"
+                  className="ev-btn inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-[var(--ev-primary)] px-5 py-3 text-sm font-semibold text-[var(--ev-on-primary)] no-underline hover:bg-[var(--ev-primary-hover)]"
+                >
+                  <span>Elegir boletos</span>
+                  <ArrowDown className="size-4" aria-hidden="true" />
+                </a>
+                {onOpenSeatMap ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenSeatMap();
+                      document
+                        .getElementById("tickets-section")
+                        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                    }}
+                    className="ev-btn inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-4 py-2 text-xs font-medium text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface-high)]"
+                  >
+                    <MapPin className="size-3.5 text-[var(--ev-muted)]" aria-hidden="true" />
+                    <span>Ver mapa de asientos</span>
+                  </button>
+                ) : null}
+              </div>
+            ) : (
+              <p className="m-0 text-xs leading-relaxed text-[var(--ev-secondary)]">
+                Las ventas para esta fecha cerraron. Revisa próximas fechas de {event.organizer.name}.
+              </p>
+            )}
+
+            <ul className="m-0 list-none space-y-1.5 border-t border-[var(--ev-outline-variant)] pt-3.5 p-0 text-xs text-[var(--ev-secondary)]">
+              <li className="flex items-center gap-2">
+                <span aria-hidden="true" className="size-1.5 shrink-0 rounded-[22%] bg-[var(--ev-brand-signal)]" />
+                <span>Cobro directo a {event.organizer.name}</span>
+              </li>
+              <li className="flex items-center gap-2">
+                <span aria-hidden="true" className="size-1.5 shrink-0 rounded-[22%] bg-[var(--ev-muted)]" />
+                <span>Boletos QR verificables sin conexión en puerta</span>
+              </li>
+            </ul>
           </div>
         ) : (
           <div className="space-y-5">
@@ -731,17 +803,33 @@ export default function EventPurchasePanel({
             >
               {isFreeOrder ? "Reservar acceso gratuito (10 min)" : "Reservar lugares (10 min)"}
             </Button>
+            {!activeHold && (holdTurnstile.status === "loading" || holdTurnstile.status === "ready") ? (
+              <p className="m-0 text-center text-xs text-[var(--ev-muted)]">
+                Verificando seguridad anti-bot…
+              </p>
+            ) : null}
           </div>
         )}
       </Surface>
 
-      {/* Barra fija inferior móvil (`StickyActionBar`, targets >= 44px y safe-area) */}
+      {/* Barra fija inferior móvil en zona de pulgar (`StickyActionBar`, >= 44px y safe-area) */}
       <div className="lg:hidden">
         <StickyActionBar
-          open={Boolean(pricing)}
+          open={!isPast}
           ariaLabel="Resumen rápido de reserva móvil"
           summary={
-            pricing ? (
+            activeHold ? (
+              <div className="min-w-0">
+                <p className="m-0 text-xs font-medium text-[var(--ev-success)]">
+                  {orderCompletedCode ? `Orden ${orderCompletedCode}` : `Reserva ${activeHold.orderCode}`}
+                </p>
+                <p className="ev-tabular m-0 text-base font-bold text-[var(--ev-on-bg)]">
+                  {orderCompletedCode
+                    ? "Confirmada"
+                    : `${String(Math.floor(holdSecondsLeft / 60)).padStart(2, "0")}:${String(holdSecondsLeft % 60).padStart(2, "0")}`}
+                </p>
+              </div>
+            ) : pricing ? (
               <div className="min-w-0">
                 <p className="m-0 text-xs text-[var(--ev-secondary)]">
                   {pricing.totalQty} {pricing.totalQty === 1 ? "lugar" : "lugares"}
@@ -749,38 +837,83 @@ export default function EventPurchasePanel({
                 </p>
                 <p className="m-0 text-base font-bold text-[var(--ev-on-bg)]">
                   <SlotText
-                    text={formatMxnCents(pricing.activeBreakdown.buyerTotalCents)}
+                    text={
+                      isFreeOrder
+                        ? "Entrada libre"
+                        : formatMxnCents(pricing.activeBreakdown.buyerTotalCents)
+                    }
                     tabular
                     durationMs={160}
                   />
                 </p>
               </div>
-            ) : null
+            ) : (
+              <div className="min-w-0">
+                <p className="m-0 text-xs text-[var(--ev-secondary)]">
+                  {event.minPriceCents <= 0 ? "Registro sin costo" : "Desde"}
+                </p>
+                <p className="ev-tabular m-0 text-base font-bold text-[var(--ev-on-bg)]">
+                  {event.minPriceCents <= 0
+                    ? "Entrada libre"
+                    : formatMxnCents(cents(event.minPriceCents)).replace(".00", "")}
+                </p>
+              </div>
+            )
           }
           action={
-            <Button
-              type="button"
-              variant="primary"
-              size="md"
-              shape="pill"
-              asyncState={holdSubmitState}
-              loadingText="Apartando…"
-              successText="10 min activos"
-              disabled={
-                !pricing ||
-                Boolean(activeHold) ||
-                holdTurnstile.status === "loading" ||
-                holdTurnstile.status === "ready"
-              }
-              onClick={handleReserveHold}
-            >
-              {isFreeOrder ? "Reservar gratis" : "Reservar (10 min)"}
-            </Button>
+            activeHold ? (
+              <Button
+                type="button"
+                variant="primary"
+                size="md"
+                shape="pill"
+                onClick={() => {
+                  holdPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+                  holdPanelRef.current?.focus();
+                }}
+              >
+                {orderCompletedCode ? "Ver orden" : "Completar pago"}
+              </Button>
+            ) : pricing ? (
+              <Button
+                type="button"
+                variant="primary"
+                size="md"
+                shape="pill"
+                asyncState={holdSubmitState}
+                loadingText="Apartando…"
+                successText="10 min activos"
+                disabled={
+                  Boolean(activeHold) ||
+                  holdTurnstile.status === "loading" ||
+                  holdTurnstile.status === "ready"
+                }
+                onClick={handleReserveHold}
+              >
+                {isFreeOrder ? "Reservar gratis" : "Reservar (10 min)"}
+              </Button>
+            ) : (
+              <a
+                href="#tickets-section"
+                className="ev-btn inline-flex min-h-11 items-center gap-1.5 rounded-full bg-[var(--ev-primary)] px-4.5 py-2.5 text-sm font-semibold text-[var(--ev-on-primary)] no-underline hover:bg-[var(--ev-primary-hover)]"
+              >
+                <span>Elegir boletos</span>
+                <ArrowDown className="size-3.5" aria-hidden="true" />
+              </a>
+            )
           }
           footnote={
-            pricing && pricing.potentialSpeiSavingsCents > 0n && method === "spei"
-              ? `Ahorras ${formatMxnCents(pricing.potentialSpeiSavingsCents)} pagando con SPEI`
-              : "Bloqueo atómico de 10 minutos · Cero cargos ocultos"
+            activeHold
+              ? orderCompletedCode
+                ? "Boletos QR emitidos y listos en Mis boletos"
+                : "Tus lugares están protegidos · Completa tu pago"
+              : pricing && pricing.potentialSpeiSavingsCents > 0n && method === "spei"
+                ? `Ahorras ${formatMxnCents(pricing.potentialSpeiSavingsCents)} pagando con SPEI`
+                : pricing
+                  ? "Reserva garantizada 10 min · Cero cargos ocultos"
+                  : event.minPriceCents <= 0
+                    ? "Acceso QR verificado sin señal · Sin comisiones"
+                    : "Cobro directo al organizador · SPEI $7 fijo"
           }
         />
       </div>

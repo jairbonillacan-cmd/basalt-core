@@ -101,8 +101,8 @@ test.describe("@rf02-event — F1-005 Public Event Page /e/{slug}, Mixed Cart, 2
     expect(ld["@graph"].some((n) => n["@type"] === "Event")).toBe(true);
     expect(ld["@graph"].some((n) => n["@type"] === "BreadcrumbList")).toBe(true);
 
-    // 2. Verificar indicador visible de Auto-advance (Fase 1 agotada -> Fase 2 activa)
-    await expect(page.getByText(/Auto-advance activo/i)).toBeVisible();
+    // 2. Verificar indicador visible de progresión de fases (Fase 1 agotada -> Fase 2 activa auto-advance)
+    await expect(page.locator('[data-auto-advance="true"]')).toBeVisible();
     await expect(page.getByText(/Fase 1.*Agotada/i)).toBeVisible();
 
     // 3. Seleccionar carrito mixto: 2x Acceso General Fase 2 (2x1 = -$950) + 1x Mesa Viñedo ($10,000)

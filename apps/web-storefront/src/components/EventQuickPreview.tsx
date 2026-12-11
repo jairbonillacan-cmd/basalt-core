@@ -6,7 +6,16 @@ import {
   formatMxnCents,
   type PaymentMethod,
 } from "@eventos/ticketing-domain/money";
-import { Button, Chip, ChoiceGroup, Dialog, FeeBreakdown, TrustTierBadge } from "@eventos/ui";
+import {
+  Button,
+  Chip,
+  ChoiceGroup,
+  CopyButton,
+  Dialog,
+  FeeBreakdown,
+  SlotText,
+  toast,
+} from "@eventos/ui";
 import { ArrowRight, Calendar, MapPin } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { StorefrontEvent } from "../data/catalog";
@@ -47,6 +56,13 @@ export default function EventQuickPreview({ event, originEl, onClose }: EventQui
 
   const activeTier = event?.tiers.find((t) => t.id === tierId) ?? event?.tiers[0];
   const isPast = event?.window === "pasado";
+  const isFreeTier = Boolean(activeTier && activeTier.priceCents <= 0);
+  const shareUrl =
+    event && typeof window !== "undefined"
+      ? `${window.location.origin}/e/${event.slug}`
+      : event
+        ? `https://eventos.now/e/${event.slug}`
+        : "";
 
   const promo2x1DiscountCents = useMemo(() => {
     if (!activeTier?.promo2x1 || quantity < 2) return cents(0);
@@ -81,25 +97,33 @@ export default function EventQuickPreview({ event, originEl, onClose }: EventQui
       className="max-w-xl"
       footer={
         event ? (
-          <div className="flex w-full flex-wrap items-center justify-between gap-2">
-            <Link
-              to="/fees"
-              onClick={onClose}
-              className="text-xs font-medium text-[var(--ev-secondary)] no-underline transition-colors hover:text-[var(--ev-on-bg)]"
-            >
-              Ver detalle de tarifas MXN →
-            </Link>
-            <div className="flex items-center gap-2">
-              <Button variant="ghost" shape="pill" size="sm" onClick={onClose}>
+          <div className="flex w-full items-center justify-between gap-2">
+            <CopyButton
+              value={shareUrl}
+              label="Copiar enlace"
+              copiedLabel="Copiado"
+              size="sm"
+              className="shrink-0"
+              onCopySuccess={() =>
+                toast({
+                  title: "Enlace del show copiado",
+                  description: event.title,
+                  tone: "success",
+                  durationMs: 2800,
+                })
+              }
+            />
+            <div className="flex shrink-0 items-center gap-2">
+              <Button variant="ghost" shape="pill" size="sm" onClick={onClose} className="hidden sm:inline-flex">
                 Cerrar
               </Button>
               <Link
                 to="/e/$slug"
                 params={{ slug: event.slug }}
                 onClick={onClose}
-                className="ev-btn inline-flex min-h-11 items-center gap-1.5 rounded-full bg-[var(--ev-primary)] px-4 py-1.5 text-xs font-semibold text-[var(--ev-on-primary)] no-underline hover:bg-[var(--ev-primary-hover)] sm:min-h-9"
+                className="ev-btn inline-flex min-h-11 items-center gap-1.5 rounded-full bg-[var(--ev-primary)] px-4 py-1.5 text-xs font-semibold whitespace-nowrap text-[var(--ev-on-primary)] no-underline hover:bg-[var(--ev-primary-hover)] sm:min-h-9"
               >
-                <span>{isPast ? "Ver detalle del show" : "Apartar boletos"}</span>
+                <span>{isPast ? "Ver detalle" : isFreeTier ? "Reservar gratis" : "Apartar boletos"}</span>
                 <ArrowRight className="size-3.5" aria-hidden="true" />
               </Link>
             </div>
@@ -108,8 +132,8 @@ export default function EventQuickPreview({ event, originEl, onClose }: EventQui
       }
     >
       {event ? (
-        <div className="space-y-3">
-          <div className="relative h-28 w-full overflow-hidden rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] sm:h-32">
+        <div className="space-y-3.5">
+          <div className="relative aspect-[16/9] max-h-44 w-full overflow-hidden rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)]">
             <img
               src={event.imageSrc}
               alt={event.imageAlt}
@@ -118,7 +142,7 @@ export default function EventQuickPreview({ event, originEl, onClose }: EventQui
               className="size-full object-cover"
             />
             <div className="pointer-events-none absolute inset-x-3 top-3 flex items-center justify-between gap-2">
-              <span className="rounded-full border border-[oklch(1_0_0/0.14)] bg-[oklch(0.1_0_0/0.72)] px-2.5 py-1 text-[0.6875rem] font-semibold tracking-wide text-white uppercase backdrop-blur-md">
+              <span className="rounded-full border border-[oklch(1_0_0/0.14)] bg-[oklch(0.09_0_0/0.76)] px-2.5 py-1 text-xs leading-none font-medium text-[#f4f3f7] backdrop-blur-md">
                 {event.city}
               </span>
               {event.statusLabel && !isPast ? (
@@ -129,7 +153,7 @@ export default function EventQuickPreview({ event, originEl, onClose }: EventQui
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-3.5 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)] px-3.5 py-2.5 text-xs">
             <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-[var(--ev-secondary)]">
               <span className="inline-flex items-center gap-1.5">
                 <Calendar className="size-3.5 text-[var(--ev-muted)]" aria-hidden="true" />
@@ -140,17 +164,15 @@ export default function EventQuickPreview({ event, originEl, onClose }: EventQui
                 {event.venue.name}
               </span>
             </div>
-            <div className="flex items-center gap-2">
-              <Link
-                to="/o/$slug"
-                params={{ slug: event.organizer.slug }}
-                onClick={onClose}
-                className="font-medium text-[var(--ev-on-bg)] underline-offset-2 hover:underline"
-              >
-                {event.organizer.name}
-              </Link>
-              <TrustTierBadge tier={event.organizer.trustTier} variant="pill" />
-            </div>
+            <Link
+              to="/o/$slug"
+              params={{ slug: event.organizer.slug }}
+              onClick={onClose}
+              className="inline-flex items-center gap-1.5 font-medium text-[var(--ev-on-bg)] no-underline hover:underline"
+            >
+              <span>{event.organizer.name}</span>
+              <span className="text-[var(--ev-muted)]">· Tier {event.organizer.trustTier}</span>
+            </Link>
           </div>
 
           {!isPast && activeTier && breakdown ? (
@@ -170,13 +192,13 @@ export default function EventQuickPreview({ event, originEl, onClose }: EventQui
                         onClick={() => {
                           setTierId(tier.id);
                         }}
-                        className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-[var(--ev-radius-md)] border px-3.5 py-2.5 text-left transition-colors ${
+                        className={`ev-btn flex w-full cursor-pointer items-center justify-between gap-3 rounded-[var(--ev-radius-md)] border px-3.5 py-2.5 text-left ${
                           selected
                             ? "border-[var(--ev-primary)] bg-[var(--ev-surface-high)]"
-                            : "border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] hover:bg-[var(--ev-surface-high)]"
+                            : "border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)] hover:bg-[var(--ev-surface)]"
                         }`}
                       >
-                        <span className="min-w-0">
+                        <span className="min-w-0 flex-1">
                           <span className="block truncate text-sm font-medium text-[var(--ev-on-bg)]">
                             {tier.name}
                           </span>
@@ -184,8 +206,14 @@ export default function EventQuickPreview({ event, originEl, onClose }: EventQui
                             {tier.note}
                           </span>
                         </span>
-                        <span className="ev-tabular shrink-0 text-sm font-semibold text-[var(--ev-on-bg)]">
-                          {formatMxnCents(cents(tier.priceCents))}
+                        <span
+                          className={`ev-tabular shrink-0 text-sm font-semibold ${
+                            tier.priceCents <= 0 ? "text-[var(--ev-success)]" : "text-[var(--ev-on-bg)]"
+                          }`}
+                        >
+                          {tier.priceCents <= 0
+                            ? "Entrada libre"
+                            : formatMxnCents(cents(tier.priceCents)).replace(".00", "")}
                         </span>
                       </button>
                     );
@@ -194,17 +222,23 @@ export default function EventQuickPreview({ event, originEl, onClose }: EventQui
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <ChoiceGroup<PreviewMethod>
-                  label="Método de pago"
-                  value={method}
-                  onChange={(next) => {
-                    setMethod(next);
-                  }}
-                  options={[
-                    { value: "spei", label: "SPEI", badge: "$7 fijo" },
-                    { value: "card", label: "Tarjeta / Apple Pay" },
-                  ]}
-                />
+                {!isFreeTier ? (
+                  <ChoiceGroup<PreviewMethod>
+                    label="Método de pago"
+                    value={method}
+                    onChange={(next) => {
+                      setMethod(next);
+                    }}
+                    options={[
+                      { value: "spei", label: "SPEI", badge: "$7 fijo" },
+                      { value: "card", label: "Tarjeta / Apple Pay" },
+                    ]}
+                  />
+                ) : (
+                  <span className="text-xs font-medium text-[var(--ev-success)]">
+                    Acceso gratuito · Sin cargos de servicio
+                  </span>
+                )}
 
                 <div role="group" aria-label="Cantidad de boletos" className="inline-flex items-center gap-2">
                   <button
@@ -212,74 +246,76 @@ export default function EventQuickPreview({ event, originEl, onClose }: EventQui
                     aria-label="Disminuir cantidad"
                     disabled={quantity <= 1}
                     onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                    className="inline-flex size-11 cursor-pointer items-center justify-center rounded-full border border-[var(--ev-outline)] bg-[var(--ev-surface)] text-base font-semibold text-[var(--ev-on-bg)] disabled:cursor-not-allowed disabled:opacity-40 sm:size-10"
+                    className="ev-btn inline-flex size-11 cursor-pointer items-center justify-center rounded-full border border-[var(--ev-outline)] bg-[var(--ev-surface)] text-base font-semibold text-[var(--ev-on-bg)] disabled:cursor-not-allowed disabled:opacity-40 sm:size-10"
                   >
                     −
                   </button>
                   <output className="ev-tabular min-w-7 text-center text-sm font-semibold text-[var(--ev-on-bg)]">
-                    {quantity}
+                    <SlotText text={String(quantity)} durationMs={160} staggerMs={10} />
                   </output>
                   <button
                     type="button"
                     aria-label="Aumentar cantidad"
                     disabled={quantity >= 6}
                     onClick={() => setQuantity((q) => Math.min(6, q + 1))}
-                    className="inline-flex size-11 cursor-pointer items-center justify-center rounded-full border border-[var(--ev-outline)] bg-[var(--ev-surface)] text-base font-semibold text-[var(--ev-on-bg)] disabled:cursor-not-allowed disabled:opacity-40 sm:size-10"
+                    className="ev-btn inline-flex size-11 cursor-pointer items-center justify-center rounded-full border border-[var(--ev-outline)] bg-[var(--ev-surface)] text-base font-semibold text-[var(--ev-on-bg)] disabled:cursor-not-allowed disabled:opacity-40 sm:size-10"
                   >
                     +
                   </button>
                 </div>
               </div>
 
-              <div className="space-y-2">
-                {breakdown.speiSavingsCents > 0n ? (
-                  <div className="flex justify-end">
-                    <Chip tone="success">
-                      Ahorras {formatMxnCents(breakdown.speiSavingsCents)} con SPEI
-                    </Chip>
-                  </div>
-                ) : null}
+              {!isFreeTier ? (
+                <div className="space-y-2">
+                  {breakdown.speiSavingsCents > 0n ? (
+                    <div className="flex justify-end">
+                      <Chip tone="success">
+                        Ahorras {formatMxnCents(breakdown.speiSavingsCents)} con SPEI
+                      </Chip>
+                    </div>
+                  ) : null}
 
-                <FeeBreakdown
-                  items={[
-                    {
-                      id: "base",
-                      label: `${quantity}× ${activeTier.name}`,
-                      amount: formatMxnCents(breakdown.ticketSubtotalCents),
-                    },
-                    ...(promo2x1DiscountCents > 0n
-                      ? [
-                          {
-                            id: "promo2x1",
-                            label: "Promoción 2×1 automático",
-                            amount: `-${formatMxnCents(promo2x1DiscountCents)}`,
-                            tone: "discount" as const,
-                          },
-                        ]
-                      : []),
-                    {
-                      id: "service",
-                      label: "Servicio + procesamiento",
-                      amount: formatMxnCents(
-                        addCents(breakdown.platformFeeCents, breakdown.gatewayFeeCents),
-                      ),
-                    },
-                    {
-                      id: "vat",
-                      label: "IVA 16% (sobre comisiones)",
-                      amount: formatMxnCents(totalVat),
-                      tone: "muted",
-                    },
-                  ]}
-                  totalLabel="Total transparente"
-                  totalAmount={formatMxnCents(breakdown.buyerTotalCents)}
-                  footnote="Cobro directo al organizador · QR Ed25519 verificado sin internet."
-                />
-              </div>
+                  <FeeBreakdown
+                    items={[
+                      {
+                        id: "base",
+                        label: `${quantity}× ${activeTier.name}`,
+                        amount: formatMxnCents(breakdown.ticketSubtotalCents),
+                      },
+                      ...(promo2x1DiscountCents > 0n
+                        ? [
+                            {
+                              id: "promo2x1",
+                              label: "Promoción 2×1 automático",
+                              amount: `-${formatMxnCents(promo2x1DiscountCents)}`,
+                              tone: "discount" as const,
+                            },
+                          ]
+                        : []),
+                      {
+                        id: "service",
+                        label: "Servicio + procesamiento",
+                        amount: formatMxnCents(
+                          addCents(breakdown.platformFeeCents, breakdown.gatewayFeeCents),
+                        ),
+                      },
+                      {
+                        id: "vat",
+                        label: "IVA 16% (sobre comisiones)",
+                        amount: formatMxnCents(totalVat),
+                        tone: "muted",
+                      },
+                    ]}
+                    totalLabel="Total transparente"
+                    totalAmount={formatMxnCents(breakdown.buyerTotalCents)}
+                    footnote="Cobro directo al organizador · Acceso QR verificado sin señal"
+                  />
+                </div>
+              ) : null}
             </>
           ) : (
             <p className="m-0 rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] p-4 text-sm text-[var(--ev-secondary)]">
-              Este evento ya concluyó. Revisa próximas fechas de {event.organizer.name} en la cartelera.
+              Este evento ya concluyó. Explora próximas fechas de {event.organizer.name} en la cartelera.
             </p>
           )}
         </div>

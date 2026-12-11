@@ -1,4 +1,4 @@
-import { Chip, Details, OrganizerPill, TrustTierBadge } from "@eventos/ui";
+import { Chip, Details, TrustTierBadge } from "@eventos/ui";
 import type { StorefrontEventDetail } from "./event-pricing";
 
 interface EventOrganizerSectionProps {
@@ -9,36 +9,43 @@ export default function EventOrganizerSection({ detail }: EventOrganizerSectionP
   const { event } = detail;
 
   return (
-    <section id="organizador" aria-labelledby="event-about-heading" className="min-w-0 space-y-4">
-      <h2
-        id="event-about-heading"
-        className="m-0 text-xl font-semibold tracking-tight text-[var(--ev-on-bg)]"
-      >
-        Acerca del evento y garantía directa
-      </h2>
-
-      <div className="flex flex-wrap items-center gap-2.5">
-        <OrganizerPill
-          organizers={[{ id: event.organizer.id, name: event.organizer.name }]}
-          prefix="Organizado por"
+    <section
+      id="organizador"
+      aria-labelledby="event-about-heading"
+      className="min-w-0 space-y-5 border-t border-[var(--ev-outline-variant)] pt-6"
+    >
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2
+          id="event-about-heading"
+          className="m-0 text-xl font-semibold tracking-[-0.02em] text-[var(--ev-on-bg)]"
+        >
+          Acerca del show
+        </h2>
+        <a
           href={`/o/${event.organizer.slug}`}
-        />
+          className="inline-flex min-h-11 items-center text-xs font-medium text-[var(--ev-secondary)] no-underline hover:text-[var(--ev-on-bg)] sm:min-h-9"
+        >
+          Ver perfil de {event.organizer.name} →
+        </a>
       </div>
 
       <p
-        className="m-0 text-sm leading-relaxed text-[var(--ev-secondary)]"
+        className="m-0 text-[0.9375rem] leading-relaxed text-[var(--ev-secondary)]"
         style={{ textWrap: "pretty" }}
       >
         {detail.description}
       </p>
 
       {detail.lineup.length > 0 ? (
-        <div role="group" className="flex flex-wrap gap-2" aria-label="Lineup confirmado">
-          {detail.lineup.map((artist) => (
-            <Chip key={artist} tone="neutral">
-              {artist}
-            </Chip>
-          ))}
+        <div className="space-y-2">
+          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Lineup confirmado</p>
+          <div role="group" className="flex flex-wrap gap-2" aria-label="Lineup confirmado">
+            {detail.lineup.map((artist) => (
+              <Chip key={artist} tone="neutral">
+                {artist}
+              </Chip>
+            ))}
+          </div>
         </div>
       ) : null}
 
