@@ -13,6 +13,8 @@ export interface StepIndicatorProps {
   steps: readonly StepItem[];
   /** Índice basado en 0 del paso activo (los anteriores se marcan completados) */
   currentIndex: number;
+  /** Permite hacer clic en cualquier paso para navegar directamente sin duplicar barras */
+  onSelectStep?: ((index: number) => void) | undefined;
   label?: string;
   className?: string;
 }
@@ -24,6 +26,7 @@ export interface StepIndicatorProps {
 export function StepIndicator({
   steps,
   currentIndex,
+  onSelectStep,
   label = "Progreso de pasos",
   className,
 }: StepIndicatorProps) {
@@ -34,25 +37,8 @@ export function StepIndicator({
           const status =
             index < currentIndex ? "done" : index === currentIndex ? "current" : "upcoming";
 
-          return (
-            <li
-              key={step.id}
-              aria-current={status === "current" ? "step" : undefined}
-              className="relative flex items-start gap-3 sm:flex-col sm:items-center sm:text-center"
-            >
-              {/* Conector horizontal desktop */}
-              {index < steps.length - 1 ? (
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "pointer-events-none absolute top-6 left-[calc(50%+1.75rem)] hidden h-px w-[calc(100%-3.5rem)] sm:block",
-                    index < currentIndex
-                      ? "bg-[var(--ev-accent)]"
-                      : "bg-[var(--ev-outline-variant)]",
-                  )}
-                />
-              ) : null}
-
+          const stepBody = (
+            <>
               <span className="relative inline-flex shrink-0">
                 <span
                   className={cn(
@@ -98,6 +84,40 @@ export function StepIndicator({
                   </p>
                 ) : null}
               </div>
+            </>
+          );
+
+          return (
+            <li
+              key={step.id}
+              aria-current={status === "current" ? "step" : undefined}
+              className="relative flex items-start gap-3 sm:flex-col sm:items-center sm:text-center"
+            >
+              {/* Conector horizontal desktop */}
+              {index < steps.length - 1 ? (
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "pointer-events-none absolute top-6 left-[calc(50%+1.75rem)] hidden h-px w-[calc(100%-3.5rem)] sm:block",
+                    index < currentIndex
+                      ? "bg-[var(--ev-accent)]"
+                      : "bg-[var(--ev-outline-variant)]",
+                  )}
+                />
+              ) : null}
+
+              {onSelectStep ? (
+                <button
+                  type="button"
+                  onClick={() => onSelectStep(index)}
+                  aria-pressed={status === "current"}
+                  className="flex min-h-11 w-full cursor-pointer items-start gap-3 rounded-[var(--ev-radius-md)] border-0 bg-transparent p-1 text-left transition-colors hover:bg-[var(--ev-subtle-bg)] sm:flex-col sm:items-center sm:text-center"
+                >
+                  {stepBody}
+                </button>
+              ) : (
+                stepBody
+              )}
             </li>
           );
         })}

@@ -153,7 +153,7 @@ export function SiteFooter({
                     tabIndex={selected ? 0 : -1}
                     onClick={() => setActiveTab(tab.id)}
                     className={cn(
-                      "inline-flex min-h-9 cursor-pointer items-center rounded-full border-0 px-3.5 text-xs font-medium whitespace-nowrap transition-colors",
+                      "inline-flex min-h-11 cursor-pointer items-center rounded-full border-0 px-3.5 text-xs font-medium whitespace-nowrap transition-colors sm:min-h-9",
                       selected
                         ? "bg-[var(--ev-surface-lowest)] text-[var(--ev-on-bg)] shadow-[var(--ev-shadow-xs)]"
                         : "bg-transparent text-[var(--ev-muted)] hover:text-[var(--ev-on-bg)]",

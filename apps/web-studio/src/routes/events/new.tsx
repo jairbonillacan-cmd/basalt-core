@@ -104,12 +104,18 @@ function StudioNewEventPage() {
   const [titleError, setTitleError] = useState<string | undefined>(undefined);
   const [slugError, setSlugError] = useState<string | undefined>(undefined);
   const [venueError, setVenueError] = useState<string | undefined>(undefined);
+  const [tierErrors, setTierErrors] = useState<
+    Record<string, { readonly name?: string; readonly price?: string; readonly capacity?: string }>
+  >({});
   const [formError, setFormError] = useState<string | null>(null);
   const [liveStatus, setLiveStatus] = useState("");
 
   const titleRef = useRef<HTMLInputElement | null>(null);
   const slugRef = useRef<HTMLInputElement | null>(null);
   const venueRef = useRef<HTMLInputElement | null>(null);
+  const tierNameRefs = useRef<Map<string, HTMLInputElement>>(new Map());
+  const tierPriceRefs = useRef<Map<string, HTMLInputElement>>(new Map());
+  const tierCapRefs = useRef<Map<string, HTMLInputElement>>(new Map());
 
   const handleTitleChange = (val: string) => {
     setTitle(val);
@@ -130,6 +136,12 @@ function StudioNewEventPage() {
 
   const updateDraftTier = (key: string, patch: Partial<DraftTierRow>) => {
     setTiers((prev) => prev.map((t) => (t.key === key ? { ...t, ...patch } : t)));
+    setTierErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
   };
 
   const addDraftTier = () => {
@@ -197,21 +209,38 @@ function StudioNewEventPage() {
       readonly twoForOne: boolean;
     }> = [];
 
+    const nextTierErrors: Record<
+      string,
+      { readonly name?: string; readonly price?: string; readonly capacity?: string }
+    > = {};
+
     for (let idx = 0; idx < tiers.length; idx += 1) {
       const row = tiers[idx]!;
+      if (row.name.trim().length < 2) {
+        const msg = `Ingresa un nombre válido para la fase #${idx + 1}.`;
+        nextTierErrors[row.key] = { name: msg };
+        setTierErrors(nextTierErrors);
+        setFormError(msg);
+        tierNameRefs.current.get(row.key)?.focus();
+        return;
+      }
       const priceCents =
         row.kind === "cortesia" ? 0 : parsePesosInputToCents(row.pricePesos);
       if (priceCents === null) {
         const msg = `Precio MXN inválido en la fase #${idx + 1}. Usa enteros o hasta 2 decimales (ej. 450 o 450.50).`;
+        nextTierErrors[row.key] = { price: msg };
+        setTierErrors(nextTierErrors);
         setFormError(msg);
-        setLiveStatus(msg);
+        tierPriceRefs.current.get(row.key)?.focus();
         return;
       }
       const capInt = Number.parseInt(row.capacity.trim(), 10);
       if (!/^[1-9][0-9]*$/.test(row.capacity.trim()) || !Number.isSafeInteger(capInt) || capInt < 1) {
         const msg = `Capacidad inválida en la fase #${idx + 1}. Ingresa un entero positivo.`;
+        nextTierErrors[row.key] = { capacity: msg };
+        setTierErrors(nextTierErrors);
         setFormError(msg);
-        setLiveStatus(msg);
+        tierCapRefs.current.get(row.key)?.focus();
         return;
       }
       parsedTiers.push({
@@ -223,6 +252,7 @@ function StudioNewEventPage() {
         twoForOne: row.twoForOne,
       });
     }
+    setTierErrors({});
 
     const tzOffset =
       timezone === "America/Cancun"
@@ -275,7 +305,7 @@ function StudioNewEventPage() {
         ]}
       />
 
-      <div className="flex flex-wrap items-start justify-between gap-4">
+      <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <Chip tone="neutral">Borrador inicial</Chip>
@@ -298,7 +328,7 @@ function StudioNewEventPage() {
 
         <Link
           to="/events"
-          className="inline-flex min-h-10 shrink-0 items-center justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-4 text-sm font-medium whitespace-nowrap text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)]"
+          className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-4 text-sm font-medium whitespace-nowrap text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)] sm:min-h-10"
         >
           Volver a eventos
         </Link>
@@ -540,12 +570,17 @@ function StudioNewEventPage() {
                   <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                     <div className="min-w-0 sm:col-span-2">
                       <Input
+                        ref={(node) => {
+                          if (node) tierNameRefs.current.set(tier.key, node);
+                          else tierNameRefs.current.delete(tier.key);
+                        }}
                         id={`tier-name-${tier.key}`}
                         name={`tierName-${idx}`}
                         label="Nombre de la fase"
                         placeholder="Ej. Fase 1 · Early Bird…"
                         value={tier.name}
                         onChange={(e) => updateDraftTier(tier.key, { name: e.target.value })}
+                        error={tierErrors[tier.key]?.name}
                         required
                         autoComplete="off"
                       />
@@ -570,6 +605,10 @@ function StudioNewEventPage() {
 
                     <div className="min-w-0">
                       <Input
+                        ref={(node) => {
+                          if (node) tierPriceRefs.current.set(tier.key, node);
+                          else tierPriceRefs.current.delete(tier.key);
+                        }}
                         id={`tier-price-${tier.key}`}
                         name={`tierPrice-${idx}`}
                         label="Precio (MXN)"
@@ -577,6 +616,7 @@ function StudioNewEventPage() {
                         value={tier.kind === "cortesia" ? "0" : tier.pricePesos}
                         disabled={tier.kind === "cortesia"}
                         onChange={(e) => updateDraftTier(tier.key, { pricePesos: e.target.value })}
+                        error={tierErrors[tier.key]?.price}
                         inputMode="decimal"
                         mono
                         required
@@ -586,12 +626,17 @@ function StudioNewEventPage() {
 
                     <div className="min-w-0">
                       <Input
+                        ref={(node) => {
+                          if (node) tierCapRefs.current.set(tier.key, node);
+                          else tierCapRefs.current.delete(tier.key);
+                        }}
                         id={`tier-capacity-${tier.key}`}
                         name={`tierCapacity-${idx}`}
                         label="Capacidad (boletos)"
                         placeholder="200"
                         value={tier.capacity}
                         onChange={(e) => updateDraftTier(tier.key, { capacity: e.target.value })}
+                        error={tierErrors[tier.key]?.capacity}
                         inputMode="numeric"
                         mono
                         required

@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { Breadcrumb } from "@eventos/ui";
 import { FlyerToEventPanel } from "../../features/flyer-to-event/FlyerToEventPanel";
 
@@ -13,6 +13,8 @@ export const Route = createFileRoute("/events/flyer-copilot")({
 });
 
 function StudioFlyerCopilotPage() {
+  const navigate = useNavigate();
+
   return (
     <div className="min-w-0 space-y-6">
       <Breadcrumb
@@ -22,7 +24,11 @@ function StudioFlyerCopilotPage() {
           { label: "Copiloto IA (Flyer-to-Event)" },
         ]}
       />
-      <FlyerToEventPanel />
+      <FlyerToEventPanel
+        onDraftCreated={(eventId) => {
+          void navigate({ to: "/events/$eventId", params: { eventId } });
+        }}
+      />
     </div>
   );
 }

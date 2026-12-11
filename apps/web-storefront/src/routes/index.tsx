@@ -209,7 +209,7 @@ function StorefrontHomePage() {
                   setActiveFilter(pill.id);
                   setQuery("");
                 }}
-                className={`ev-btn min-h-9 shrink-0 rounded-full border px-3.5 py-1.5 text-[0.8125rem] font-medium whitespace-nowrap ${
+                className={`ev-btn min-h-11 shrink-0 rounded-full border px-3.5 py-1.5 text-[0.8125rem] font-medium whitespace-nowrap sm:min-h-9 ${
                   active
                     ? "border-transparent bg-[var(--ev-primary)] font-semibold text-[var(--ev-on-primary)]"
                     : "border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] text-[var(--ev-secondary)] hover:border-[var(--ev-outline)] hover:text-[var(--ev-on-bg)]"
@@ -254,7 +254,7 @@ function StorefrontHomePage() {
             <button
               type="button"
               onClick={resetFilters}
-              className="ev-btn min-h-9 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-3.5 text-xs font-medium text-[var(--ev-on-bg)]"
+              className="ev-btn min-h-11 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-3.5 text-xs font-medium text-[var(--ev-on-bg)] sm:min-h-9"
             >
               Ver toda la cartelera
             </button>
@@ -422,7 +422,7 @@ function StorefrontHomePage() {
                 type="button"
                 aria-expanded={showPast}
                 onClick={() => setShowPast((prev) => !prev)}
-                className="ev-btn inline-flex min-h-9 items-center gap-1 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-3.5 text-xs font-medium text-[var(--ev-on-bg)]"
+                className="ev-btn inline-flex min-h-11 items-center gap-1 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-3.5 text-xs font-medium text-[var(--ev-on-bg)] sm:min-h-9"
               >
                 <span>{showPast ? "Ocultar shows pasados" : "Shows pasados"}</span>
                 <ChevronRight

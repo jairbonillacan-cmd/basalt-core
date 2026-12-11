@@ -128,12 +128,16 @@ test.describe("@rf03-map — F2-001 Lazy SeatMap LOD 20k >=55 FPS, ARIA SeatGrid
     expect(eagerSeatMapChunks).toEqual([]);
     await expect(page.getByTestId("seat-map-panel")).toHaveCount(0);
 
-    // 2. Abrir mapa interactivo bajo demanda
+    // 2. Abrir mapa interactivo bajo demanda en vista estándar -> botón benchmark 20k NO expuesto a compradores
     await page.getByTestId("open-seat-map-btn").click();
     await expect(page.getByTestId("seat-map-panel")).toBeVisible();
     await expect(page.getByTestId("seat-map-canvas")).toBeVisible();
+    await expect(page.getByTestId("seat-map-mode-20k")).toHaveCount(0);
 
-    // 3. Cambiar a modo Arena 20,000 asientos y verificar frame budget >= 55 FPS (< 18.18ms)
+    // 3. Cargar con flag ?bench=1 para perfilar Arena 20,000 asientos >= 55 FPS (< 18.18ms)
+    await page.goto(`${EVENT_PATH}?bench=1`, { waitUntil: "networkidle" });
+    await page.getByTestId("open-seat-map-btn").click();
+    await expect(page.getByTestId("seat-map-panel")).toBeVisible();
     await page.getByTestId("seat-map-mode-20k").click();
     const fpsMeter = page.getByTestId("seat-map-fps-meter");
     await expect(fpsMeter).toHaveAttribute("data-total-seats", "20000");

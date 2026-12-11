@@ -156,11 +156,11 @@ export function CopyButton({
           VARIANT_STYLES[variant],
           isIconOnly
             ? size === "sm"
-              ? "min-w-9 px-0 text-[0.8125rem]"
-              : "min-w-11 px-0 text-sm"
+              ? "min-h-11 min-w-11 px-0 text-[0.8125rem] sm:min-h-9 sm:min-w-9"
+              : "min-h-11 min-w-11 px-0 text-sm"
             : size === "sm"
-              ? "px-3.5 py-1.5 text-[0.8125rem]"
-              : "px-4 py-2 text-sm",
+              ? "min-h-11 px-3.5 py-1.5 text-[0.8125rem] sm:min-h-9"
+              : "min-h-11 px-4 py-2 text-sm",
         )}
       >
         <span className="inline-grid place-items-center" aria-hidden="true">

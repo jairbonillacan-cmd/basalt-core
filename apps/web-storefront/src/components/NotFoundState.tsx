@@ -10,7 +10,7 @@ export default function NotFoundState() {
       action={
         <Link
           to="/"
-          className="ev-btn inline-flex min-h-9 items-center justify-center rounded-full bg-[var(--ev-primary)] px-4 py-2 text-xs font-semibold text-[var(--ev-on-primary)] no-underline hover:bg-[var(--ev-primary-hover)]"
+          className="ev-btn inline-flex min-h-11 items-center justify-center rounded-full bg-[var(--ev-primary)] px-4 py-2 text-xs font-semibold text-[var(--ev-on-primary)] no-underline hover:bg-[var(--ev-primary-hover)] sm:min-h-9"
         >
           Volver a la cartelera
         </Link>

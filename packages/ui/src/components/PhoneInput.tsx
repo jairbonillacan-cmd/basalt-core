@@ -100,28 +100,36 @@ export function PhoneInput({
   const describedBy = [hint ? hintId : null, error ? errorId : null].filter(Boolean).join(" ");
 
   return (
-    <div className={cn("ev-field-wrap", className)}>
+    <div className={cn("ev-field-wrap gap-1", className)}>
+      <label
+        htmlFor={id}
+        className={cn(
+          "px-1 text-xs font-medium tracking-tight",
+          error ? "text-[var(--ev-danger)]" : "text-[var(--ev-secondary)]",
+        )}
+      >
+        {label}
+        {required ? (
+          <span aria-hidden="true" className="ml-0.5 text-[var(--ev-danger)]">
+            *
+          </span>
+        ) : null}
+      </label>
+
       {hint ? (
-        <p id={hintId} className="mt-0 mb-1.5 px-1 text-xs text-[var(--ev-muted)]">
+        <p id={hintId} className="m-0 px-1 text-xs text-[var(--ev-muted)]">
           {hint}
         </p>
       ) : null}
 
-      <div className="ev-field-box" data-error={error ? "true" : undefined}>
-        <label
-          htmlFor={id}
-          className="pointer-events-none absolute top-2 left-4 z-10 text-xs font-medium text-[var(--ev-muted)]"
-        >
-          {label}
-        </label>
-
-        <div className="relative flex shrink-0 items-end border-r border-[var(--ev-outline-variant)]">
+      <div className="ev-field-box min-h-[3.25rem]" data-error={error ? "true" : undefined}>
+        <div className="relative flex shrink-0 items-center border-r border-[var(--ev-outline-variant)]">
           <select
             aria-label={`Código de país para ${label}`}
             value={parsed.country.iso}
             disabled={disabled}
             onChange={handleCountryChange}
-            className="ev-select-inline ev-tabular inline-flex h-full cursor-pointer items-end border-0 bg-transparent pt-6 pr-6 pb-2 pl-3.5 text-base font-semibold text-[var(--ev-on-bg)] sm:text-sm"
+            className="ev-select-inline ev-tabular inline-flex h-full min-h-[3.25rem] cursor-pointer items-center border-0 bg-transparent py-2 pr-6 pl-3.5 text-base font-semibold text-[var(--ev-on-bg)] sm:text-sm"
           >
             {countries.map((c) => (
               <option key={c.iso} value={c.iso} className="bg-[var(--ev-surface-lowest)] text-[var(--ev-on-bg)]">
@@ -130,7 +138,7 @@ export function PhoneInput({
             ))}
           </select>
           <ChevronDown
-            className="pointer-events-none absolute right-1.5 bottom-3 size-3.5 text-[var(--ev-muted)]"
+            className="pointer-events-none absolute top-1/2 right-1.5 size-3.5 -translate-y-1/2 text-[var(--ev-muted)]"
             aria-hidden="true"
           />
         </div>
@@ -148,12 +156,12 @@ export function PhoneInput({
           onChange={handleNumberChange}
           aria-invalid={error ? "true" : "false"}
           aria-describedby={describedBy || undefined}
-          className="ev-tabular min-w-0 flex-1 border-0 bg-transparent px-3.5 pt-6 pb-2 text-base text-[var(--ev-on-bg)] placeholder:text-[var(--ev-muted)] focus:outline-none"
+          className="ev-tabular min-w-0 flex-1 border-0 bg-transparent px-3.5 py-2.5 text-base text-[var(--ev-on-bg)] placeholder:text-[var(--ev-muted)] focus:outline-none"
         />
       </div>
 
       {error ? (
-        <p id={errorId} role="alert" className="mt-1.5 mb-0 px-1 text-xs font-medium text-[var(--ev-danger)]">
+        <p id={errorId} role="alert" className="mt-1 mb-0 px-1 text-xs font-medium text-[var(--ev-danger)]">
           {error}
         </p>
       ) : null}

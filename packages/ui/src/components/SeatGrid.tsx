@@ -2,6 +2,7 @@ import {
   useCallback,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
@@ -183,13 +184,19 @@ export function SeatGrid({
         </div>
       ) : null}
 
-      <div className="overflow-x-auto pb-2">
+      <div
+        tabIndex={0}
+        role="region"
+        aria-label={`Desplazamiento horizontal — ${label}`}
+        style={{ "--ev-fade-size": "1.75rem" } as CSSProperties}
+        className="ev-scroll-rail max-w-full overflow-x-auto pb-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ev-focus-ring)]"
+      >
         <div
           ref={gridRef}
           role="grid"
           aria-label={label}
           onKeyDown={handleKeyDown}
-          className="inline-flex min-w-full flex-col items-center gap-2"
+          className="inline-flex min-w-max flex-col items-start gap-2 px-1 sm:min-w-full sm:items-center"
         >
           {rows.map((row) => (
             <div key={row.rowLabel} role="row" className="flex items-center gap-1.5">

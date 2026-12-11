@@ -194,7 +194,7 @@ export function SearchBar<T extends SearchOption = SearchOption>({
     return () => window.removeEventListener("keydown", handleGlobalKey);
   }, [globalShortcut]);
 
-  // Cierra el listbox al hacer clic fuera
+  // Cierra el listbox al hacer clic fuera o al abrirse otro overlay (FilterPanel / TopNavbar)
   useEffect(() => {
     if (!open) return;
     const handlePointerDown = (event: PointerEvent) => {
@@ -202,8 +202,15 @@ export function SearchBar<T extends SearchOption = SearchOption>({
         setOpen(false);
       }
     };
+    const handleOverlayOpen = () => {
+      setOpen(false);
+    };
     document.addEventListener("pointerdown", handlePointerDown);
-    return () => document.removeEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("ev:overlay-open", handleOverlayOpen);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("ev:overlay-open", handleOverlayOpen);
+    };
   }, [open]);
 
   const commitOption = useCallback(
@@ -303,7 +310,11 @@ export function SearchBar<T extends SearchOption = SearchOption>({
             </Kbd>
           ) : null}
         </div>
-        {trailingAction ? <div className="shrink-0">{trailingAction}</div> : null}
+        {trailingAction ? (
+          <div className="shrink-0" onPointerDown={() => setOpen(false)}>
+            {trailingAction}
+          </div>
+        ) : null}
       </div>
 
       {/* Dropdown instantáneo sin animación de apertura (alta frecuencia) */}

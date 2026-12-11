@@ -500,7 +500,7 @@ function StudioOnboardingPage() {
       </div>
 
       {/* Encabezado operativo Promoter Studio (0ms motion) */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
+      <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
         <div className="min-w-0 flex-1 space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <Chip tone="neutral">Onboarding Self-Serve B2B</Chip>
@@ -538,37 +538,14 @@ function StudioOnboardingPage() {
         </div>
       </div>
 
-      {/* Indicador accesible de 3 pasos */}
+      {/* Indicador accesible y navegable único de 3 pasos */}
       <Surface elevation="low" className="p-4 sm:p-5">
         <StepIndicator
           steps={ONBOARDING_STEPS}
           currentIndex={step}
+          onSelectStep={(idx) => goToStep(idx as OnboardingStepIndex)}
           label="Pasos de activación B2B"
         />
-        <div
-          role="group"
-          aria-label="Navegación directa entre pasos de onboarding"
-          className="mt-4 flex flex-wrap gap-2 border-t border-[var(--ev-outline-variant)] pt-4"
-        >
-          {ONBOARDING_STEPS.map((item, idx) => {
-            const stepIdx = idx as OnboardingStepIndex;
-            const isActive = step === stepIdx;
-            return (
-              <Button
-                key={item.id}
-                type="button"
-                size="sm"
-                variant={isActive ? "primary" : "surface"}
-                ripple={false}
-                motion="none"
-                aria-pressed={isActive}
-                onClick={() => goToStep(stepIdx)}
-              >
-                {`${idx + 1}. ${item.title}`}
-              </Button>
-            );
-          })}
-        </div>
       </Surface>
 
       {banner ? (

@@ -65,7 +65,7 @@ export function Stepper({
         disabled={!canDec}
         aria-label={`Quitar 1 ${unitSingular} de ${label}`}
         onClick={() => commit(value - step)}
-        className="ev-btn size-10 rounded-full bg-[var(--ev-surface)] p-0 text-[var(--ev-on-bg)]"
+        className="ev-btn size-11 rounded-full bg-[var(--ev-surface)] p-0 text-[var(--ev-on-bg)] sm:size-10"
       >
         <Minus className="size-4" aria-hidden="true" />
       </button>
@@ -88,7 +88,7 @@ export function Stepper({
         aria-label={`Agregar 1 ${unitSingular} a ${label}`}
         onClick={() => commit(value + step)}
         className={cn(
-          "ev-btn size-10 rounded-full p-0",
+          "ev-btn size-11 rounded-full p-0 sm:size-10",
           canInc
             ? "bg-[var(--ev-primary)] text-[var(--ev-on-primary)]"
             : "bg-[var(--ev-surface)] text-[var(--ev-muted)]",

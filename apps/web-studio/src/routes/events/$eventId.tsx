@@ -331,7 +331,6 @@ function StudioEventWorkspacePage() {
     if (parsedCents === null) {
       const msg = "Ingresa un precio MXN válido (ej. 950 o 1200.50).";
       setFeedback({ tone: "danger", title: "Precio inválido", description: msg });
-      setLiveStatus(msg);
       return;
     }
 
@@ -339,7 +338,6 @@ function StudioEventWorkspacePage() {
     if (!/^[1-9][0-9]*$/.test(editCapacity.trim()) || !Number.isSafeInteger(capNum)) {
       const msg = "La capacidad debe ser un número entero positivo.";
       setFeedback({ tone: "danger", title: "Capacidad inválida", description: msg });
-      setLiveStatus(msg);
       return;
     }
 
@@ -354,7 +352,6 @@ function StudioEventWorkspacePage() {
 
     if (!res.ok) {
       setFeedback({ tone: "danger", title: "No se pudo actualizar la fase", description: res.error });
-      setLiveStatus(res.error);
       return;
     }
 
@@ -363,7 +360,6 @@ function StudioEventWorkspacePage() {
       title: `Fase actualizada (${res.auditLog.action})`,
       description: res.auditLog.summary,
     });
-    setLiveStatus(`Fase actualizada y registrada en audit_logs: ${res.auditLog.summary}`);
   };
 
   const handleSingleCourtesySubmit = (e: FormEvent<HTMLFormElement>) => {
@@ -374,7 +370,6 @@ function StudioEventWorkspacePage() {
     if (!/^[1-9][0-9]*$/.test(singleQty.trim()) || !Number.isSafeInteger(qtyInt)) {
       const msg = "La cantidad debe ser un entero entre 1 y 20.";
       setFeedback({ tone: "danger", title: "Cantidad inválida", description: msg });
-      setLiveStatus(msg);
       return;
     }
 
@@ -389,7 +384,6 @@ function StudioEventWorkspacePage() {
 
     if (!res.ok) {
       setFeedback({ tone: "danger", title: "Emisión rechazada", description: res.error });
-      setLiveStatus(res.error);
       return;
     }
 
@@ -402,7 +396,6 @@ function StudioEventWorkspacePage() {
       title: `Cortesía emitida (${res.auditLog.action})`,
       description: `${res.courtesy.quantity} boleto(s) QR Ed25519 generados (${res.courtesy.serialCodes.join(", ")}). Registrado en audit_logs sin correo crudo.`,
     });
-    setLiveStatus(`Cortesía emitida y registrada en audit_logs.`);
   };
 
   const handleCsvFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -413,7 +406,6 @@ function StudioEventWorkspacePage() {
     if (file.size > MAX_CSV_UPLOAD_BYTES) {
       const msg = "El archivo CSV supera el límite máximo permitido de 2 MB.";
       setFeedback({ tone: "danger", title: "Archivo demasiado grande", description: msg });
-      setLiveStatus(msg);
       return;
     }
     const text = await file.text();
@@ -437,7 +429,6 @@ function StudioEventWorkspacePage() {
         title: "Importación CSV rechazada",
         description: res.error,
       });
-      setLiveStatus(res.error);
       return;
     }
 
@@ -447,7 +438,6 @@ function StudioEventWorkspacePage() {
       title: `Lote CSV emitido (${res.auditLog.action})`,
       description: `${res.issuedCount} cortesía(s) para ${res.recipientsCount} destinatario(s). Registrado en audit_logs con PII redactada.`,
     });
-    setLiveStatus(`Lote CSV procesado: ${res.issuedCount} cortesías emitidas.`);
   };
 
   const handleCreateRpSubmit = (e: FormEvent<HTMLFormElement>) => {
@@ -458,14 +448,12 @@ function StudioEventWorkspacePage() {
     if (bps === null) {
       const msg = "Ingresa una comisión válida entre 0.00% y 30.00% (ej. 8.5).";
       setFeedback({ tone: "danger", title: "Comisión RP inválida", description: msg });
-      setLiveStatus(msg);
       return;
     }
     const quota = Number.parseInt(rpQuotaInput.trim(), 10);
     if (!/^[0-9]+$/.test(rpQuotaInput.trim()) || !Number.isSafeInteger(quota)) {
       const msg = "El cupo de cortesías debe ser un entero entre 0 y 500.";
       setFeedback({ tone: "danger", title: "Cupo inválido", description: msg });
-      setLiveStatus(msg);
       return;
     }
 
@@ -479,7 +467,6 @@ function StudioEventWorkspacePage() {
 
     if (!res.ok) {
       setFeedback({ tone: "danger", title: "No se pudo crear el enlace RP", description: res.error });
-      setLiveStatus(res.error);
       return;
     }
 
@@ -490,7 +477,6 @@ function StudioEventWorkspacePage() {
       title: `Enlace /r/${res.rpLink.code} activo`,
       description: `Comisión configurada en ${formatBpsPercent(res.rpLink.commissionBps)} (${res.rpLink.commissionBps} bps) con atribución de 30 días.`,
     });
-    setLiveStatus(`Enlace RP /r/${res.rpLink.code} creado.`);
   };
 
   const handleRefundAndRevokeOrder = (order: StudioOrderItem) => {
@@ -503,7 +489,6 @@ function StudioEventWorkspacePage() {
     });
     if (!res.ok) {
       setFeedback({ tone: "danger", title: "No se pudo reembolsar", description: res.error });
-      setLiveStatus(res.error);
       return;
     }
 
@@ -512,9 +497,6 @@ function StudioEventWorkspacePage() {
       title: `Reembolso confirmado · QR revocado (${order.orderCode})`,
       description: `Se revocaron de inmediato ${formatIntegerCount(order.ticketsCount)} nonce(s) QR Ed25519 y se registró order.refunded_and_revoked en Auditoría.`,
     });
-    setLiveStatus(
-      `Orden ${order.orderCode} reembolsada y ${order.ticketsCount} QR revocado(s) inmediatamente.`,
-    );
   };
 
   const handleMassiveCsvExport = async () => {
@@ -598,9 +580,6 @@ function StudioEventWorkspacePage() {
         title: `CSV masivo listo (${formatIntegerCount(totalRows)} filas)`,
         description: `Generado con neutralización anti CSV-Injection y checksum SHA-256 verificable (${sha256Hex.slice(0, 16)}…).`,
       });
-      setLiveStatus(
-        `Exportación CSV de ${formatIntegerCount(totalRows)} filas lista con SHA-256 verificado.`,
-      );
     } finally {
       setExportingCsv(false);
     }
@@ -898,7 +877,7 @@ function StudioEventWorkspacePage() {
       />
 
       {/* Encabezado de evento */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
+      <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
         <div className="min-w-0 flex-1 space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
             <Chip
@@ -933,12 +912,21 @@ function StudioEventWorkspacePage() {
           </p>
         </div>
 
-        <Link
-          to="/events"
-          className="inline-flex min-h-10 shrink-0 items-center justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-4 text-sm font-medium whitespace-nowrap text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)]"
-        >
-          Todos los eventos
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/events/venue-map"
+            data-testid="event-detail-venue-map-link"
+            className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-4 text-sm font-medium whitespace-nowrap text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)] sm:min-h-10"
+          >
+            Mapa de asientos
+          </Link>
+          <Link
+            to="/events"
+            className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-4 text-sm font-medium whitespace-nowrap text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)] sm:min-h-10"
+          >
+            Todos los eventos
+          </Link>
+        </div>
       </div>
 
       {feedback ? (
@@ -1240,12 +1228,14 @@ function StudioEventWorkspacePage() {
                 {csvPreview ? (
                   csvPreview.ok ? (
                     <Banner
+                      live={false}
                       tone="info"
                       title={`CSV validado: ${csvPreview.rows.length} destinatario(s), ${csvPreview.totalTickets} cortesía(s)`}
                       description="Sin prefijos de inyección de fórmulas. Listo para emitir atómicamente."
                     />
                   ) : (
                     <Banner
+                      live={false}
                       tone="danger"
                       title={
                         csvPreview.code === "CSV_INJECTION"

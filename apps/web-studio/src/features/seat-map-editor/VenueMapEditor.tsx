@@ -260,7 +260,6 @@ export function VenueMapEditor() {
         title: "No se pudo agregar la sección",
         description: res.error,
       });
-      setLiveStatus(res.error);
       return;
     }
 
@@ -277,9 +276,6 @@ export function VenueMapEditor() {
       title: `Sección "${res.section.name}" generada`,
       description: `Se generaron ${res.section.rowsCount * res.section.seatsPerRow} localidades a ${formatMxnCents(res.section.priceCents)}.`,
     });
-    setLiveStatus(
-      `Sección ${res.section.name} agregada con ${res.section.rowsCount * res.section.seatsPerRow} localidades.`,
-    );
   };
 
   const handleApplySectionPrice = (sectionId: string, sectionName: string) => {
@@ -304,7 +300,6 @@ export function VenueMapEditor() {
       title: `Precio actualizado en ${sectionName}`,
       description: `Nuevo precio entero: ${formatMxnCents(parsedCents)} (${parsedCents} Cents).`,
     });
-    setLiveStatus(`Precio de ${sectionName} actualizado a ${formatMxnCents(parsedCents)}.`);
   };
 
   const handleRemoveSection = (sectionId: string, sectionName: string) => {
@@ -323,14 +318,12 @@ export function VenueMapEditor() {
         title: "Plano de venue válido y listo para publicar",
         description: `${validation.totalSections} secciones, ${formatIntegerCount(validation.totalSeats)} localidades únicas, aforo potencial ${formatMxnCents(validation.potentialGrossCents)}.`,
       });
-      setLiveStatus("Plano de venue validado sin errores.");
     } else {
       setBanner({
         tone: "danger",
         title: `Se detectaron ${validation.errors.length} errores en el plano`,
         description: validation.errors[0] ?? "Revisa las secciones y coordenadas.",
       });
-      setLiveStatus(`Validación fallida: ${validation.errors[0] ?? "errores en el plano"}.`);
     }
   };
 
@@ -363,7 +356,7 @@ export function VenueMapEditor() {
       </p>
 
       {/* Encabezado y KPIs del plano */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
+      <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <Chip tone={validation.valid ? "success" : "danger"} mono>
@@ -497,7 +490,7 @@ export function VenueMapEditor() {
                   />
                 </div>
 
-                <div className="min-w-0">
+                <div className="min-w-0 sm:col-span-2">
                   <Select
                     id="venue-new-section-kind"
                     name="sectionKind"
@@ -535,7 +528,7 @@ export function VenueMapEditor() {
                   />
                 </div>
 
-                <div className="min-w-0">
+                <div className="min-w-0 sm:col-span-2">
                   <Select
                     id="venue-new-section-color"
                     name="sectionColor"

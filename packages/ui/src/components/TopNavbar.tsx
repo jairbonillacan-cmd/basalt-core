@@ -77,8 +77,29 @@ export function TopNavbar({
   const [mobileOpen, setMobileOpen] = useState(false);
   const [desktopOpen, setDesktopOpen] = useState(false);
   const [folded, setFolded] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState(menuPresentation === "fullscreen");
 
   const resolvedBrand = brand ?? <BrandCoreLogo variant="horizontal" size="sm" decorative />;
+
+  useEffect(() => {
+    if (menuPresentation === "fullscreen") {
+      setIsMobileViewport(true);
+      return;
+    }
+    if (menuPresentation === "popover") {
+      setIsMobileViewport(false);
+      return;
+    }
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      setIsMobileViewport(false);
+      return;
+    }
+    const mq = window.matchMedia("(max-width: 1023px)");
+    const sync = () => setIsMobileViewport(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, [menuPresentation]);
 
   useEffect(() => {
     if (!stickyFold || typeof window === "undefined") {
@@ -95,9 +116,9 @@ export function TopNavbar({
   const useFullscreen = useCallback(() => {
     if (menuPresentation === "fullscreen") return true;
     if (menuPresentation === "popover") return false;
-    if (typeof window === "undefined") return false;
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return isMobileViewport;
     return window.matchMedia("(max-width: 1023px)").matches;
-  }, [menuPresentation]);
+  }, [isMobileViewport, menuPresentation]);
 
   const positionFallback = useCallback(() => {
     const trigger = triggerRef.current;
@@ -135,7 +156,10 @@ export function TopNavbar({
         try {
           const isOpen = Boolean(pop.matches(":popover-open"));
           setDesktopOpen(isOpen);
-          if (isOpen) positionFallback();
+          if (isOpen) {
+            positionFallback();
+            window.dispatchEvent(new CustomEvent("ev:overlay-open", { detail: { id: popId } }));
+          }
         } catch {
           // noop
         }
@@ -143,7 +167,7 @@ export function TopNavbar({
       { signal },
     );
     return () => controller.abort();
-  }, [positionFallback]);
+  }, [popId, positionFallback]);
 
   const closeAll = () => {
     setMobileOpen(false);
@@ -154,13 +178,19 @@ export function TopNavbar({
     }
   };
 
-  const toggleMenu = () => {
+  const toggleMenu = (usedDeclarativePopoverTarget: boolean) => {
     triggerHaptic(10);
     if (useFullscreen()) {
+      window.dispatchEvent(new CustomEvent("ev:overlay-open", { detail: { id: popId } }));
       setMobileOpen((prev) => !prev);
       return;
     }
     const pop = popRef.current;
+    // Si el botón ya lleva popoverTarget={popId}, el navegador gestiona abrir/cerrar sin conflicto con light-dismiss
+    if (usedDeclarativePopoverTarget && pop && typeof pop.togglePopover === "function") {
+      positionFallback();
+      return;
+    }
     try {
       if (pop && typeof pop.togglePopover === "function") {
         pop.togglePopover();
@@ -245,7 +275,7 @@ export function TopNavbar({
                 promoCta.onClick?.();
                 closeAll();
               }}
-              className="mt-1 inline-flex min-h-10 items-center gap-1.5 rounded-[var(--ev-radius-sm)] px-2 text-sm font-semibold text-[var(--ev-accent)] no-underline hover:bg-[var(--ev-subtle-bg)]"
+              className="mt-1 inline-flex min-h-11 items-center gap-1.5 rounded-[var(--ev-radius-sm)] px-2 text-sm font-semibold text-[var(--ev-accent)] no-underline hover:bg-[var(--ev-subtle-bg)] sm:min-h-10"
             >
               <span>{promoCta.label}</span>
               <ArrowRight className="size-4" aria-hidden="true" />
@@ -257,7 +287,7 @@ export function TopNavbar({
                 promoCta.onClick?.();
                 closeAll();
               }}
-              className="mt-1 inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-[var(--ev-radius-sm)] border-0 bg-transparent px-2 text-sm font-semibold text-[var(--ev-accent)] hover:bg-[var(--ev-subtle-bg)]"
+              className="mt-1 inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-[var(--ev-radius-sm)] border-0 bg-transparent px-2 text-sm font-semibold text-[var(--ev-accent)] hover:bg-[var(--ev-subtle-bg)] sm:min-h-10"
             >
               <span>{promoCta.label}</span>
               <ArrowRight className="size-4" aria-hidden="true" />
@@ -295,8 +325,10 @@ export function TopNavbar({
             size="sm"
             variant="surface"
             shape="pill"
-            onClick={toggleMenu}
-            className="min-w-0 max-w-[10rem] sm:max-w-[13rem]"
+            popoverTarget={!isMobileViewport ? popId : undefined}
+            popoverTargetAction={!isMobileViewport ? "toggle" : undefined}
+            onClick={() => toggleMenu(!isMobileViewport)}
+            className="min-h-11 min-w-0 max-w-[10rem] sm:min-h-9 sm:max-w-[13rem]"
             leftIcon={<Avatar name={user.name} src={user.avatarSrc} size="xs" />}
           >
             <span className="min-w-0 truncate">{user.name}</span>
@@ -305,7 +337,7 @@ export function TopNavbar({
           <a
             href={loginHref}
             onClick={onLoginClick}
-            className="ev-btn inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)] sm:px-3.5"
+            className="ev-btn inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-3 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)] sm:min-h-9 sm:px-3.5"
           >
             <LogIn className="size-3.5 shrink-0" aria-hidden="true" />
             <span>{loginLabel}</span>
@@ -316,6 +348,7 @@ export function TopNavbar({
             variant="surface"
             shape="pill"
             onClick={onLoginClick}
+            className="min-h-11 sm:min-h-9"
             leftIcon={<LogIn className="size-3.5" aria-hidden="true" />}
           >
             {loginLabel}
@@ -325,11 +358,13 @@ export function TopNavbar({
         <button
           ref={triggerRef}
           type="button"
-          onClick={toggleMenu}
+          popoverTarget={!isMobileViewport ? popId : undefined}
+          popoverTargetAction={!isMobileViewport ? "toggle" : undefined}
+          onClick={() => toggleMenu(!isMobileViewport)}
           aria-expanded={desktopOpen || mobileOpen}
           aria-label={desktopOpen || mobileOpen ? "Cerrar menú" : "Abrir menú"}
           style={{ anchorName } as CSSProperties}
-          className="ev-btn size-10 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] p-0 text-[var(--ev-on-bg)]"
+          className="ev-btn size-11 shrink-0 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] p-0 text-[var(--ev-on-bg)] sm:size-10"
         >
           {desktopOpen || mobileOpen ? (
             <X className="size-4" aria-hidden="true" />

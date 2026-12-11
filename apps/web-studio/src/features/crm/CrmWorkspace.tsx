@@ -14,6 +14,7 @@ import {
   Button,
   Chip,
   DataTable,
+  Dialog,
   Input,
   Select,
   Surface,
@@ -96,6 +97,7 @@ export function CrmWorkspace() {
 
   const [feedback, setFeedback] = useState<FeedbackBannerState | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState<string>("");
+  const [pendingOptOutContact, setPendingOptOutContact] = useState<StudioCrmContact | null>(null);
 
   const subjectInputRef = useRef<HTMLInputElement | null>(null);
   const minOrdersInputRef = useRef<HTMLInputElement | null>(null);
@@ -151,12 +153,13 @@ export function CrmWorkspace() {
         : draftErrors.minOrdersError
       : undefined;
 
-  const handleImmediateOptOut = (contact: StudioCrmContact) => {
+  const handleConfirmOptOut = (contact: StudioCrmContact) => {
+    setPendingOptOutContact(null);
     const result = applyStudioOptOutInState(crmState, contact.contactId);
     if (!result.ok) {
       setFeedback({
         tone: "danger",
-        title: "No se pudo aplicar la revocación ARCO",
+        title: "No se pudo registrar el opt-out ARCO",
         description: result.message,
       });
       return;
@@ -169,7 +172,6 @@ export function CrmWorkspace() {
       title: "Opt-out ARCO registrado (LFPDPPP)",
       description: `${msg} Queda excluido automáticamente de toda campaña futura.`,
     });
-    setLiveAnnouncement(msg);
   };
 
   const handleDispatchCampaign = (event: FormEvent<HTMLFormElement>) => {
@@ -212,7 +214,6 @@ export function CrmWorkspace() {
             : "Revisa los datos de la campaña",
         description: result.message,
       });
-      setLiveAnnouncement(result.message);
       return;
     }
 
@@ -237,7 +238,6 @@ export function CrmWorkspace() {
           : "Campaña registrada sin envíos (100% suprimida)",
       description: summaryLine,
     });
-    setLiveAnnouncement(summaryLine);
   };
 
   const audienceColumns: readonly DataTableColumn<StudioCrmContact>[] = [
@@ -354,11 +354,11 @@ export function CrmWorkspace() {
             ripple={false}
             motion="none"
             data-testid={`crm-optout-${row.contactId}`}
-            aria-label={`Revocar opt-out ARCO de ${row.fullName}`}
-            onClick={() => handleImmediateOptOut(row)}
+            aria-label={`Registrar opt-out ARCO de ${row.fullName}`}
+            onClick={() => setPendingOptOutContact(row)}
             className="shrink-0 whitespace-nowrap"
           >
-            Revocar opt-out
+            Registrar opt-out
           </Button>
         );
       },
@@ -753,18 +753,21 @@ export function CrmWorkspace() {
 
           {!campaignPreview.hasEnoughCredits ? (
             <Banner
+              live={false}
               tone="danger"
               title="Créditos insuficientes"
               description={`El segmento requiere ${formatCreditCount(campaignPreview.creditsRequired)} y tu saldo actual es ${formatCreditCount(campaignPreview.creditsAvailable)}.`}
             />
           ) : campaignPreview.eligibleCount === 0 ? (
             <Banner
+              live={false}
               tone="warning"
               title="0 destinatarios elegibles"
               description="Todos los contactos de este segmento están suprimidos por ARCO o no tienen opt-in en el canal elegido."
             />
           ) : (
             <Banner
+              live={false}
               tone="info"
               title="Cumplimiento LFPDPPP activo"
               description={`Se despachará solo a ${formatContactCount(campaignPreview.eligibleCount)} con opt-in verificado; ${formatContactCount(campaignPreview.suppressedCount)} quedan excluidos.`}
@@ -795,6 +798,52 @@ export function CrmWorkspace() {
           ) : null}
         </Surface>
       </section>
+
+      {/* Diálogo de confirmación ARCO (acción irreversible LFPDPPP) */}
+      <Dialog
+        open={Boolean(pendingOptOutContact)}
+        onClose={() => setPendingOptOutContact(null)}
+        variant="danger"
+        animation="instant-kbd"
+        title="Registrar opt-out ARCO irrevocable"
+        description={
+          pendingOptOutContact
+            ? `${pendingOptOutContact.fullName} (${pendingOptOutContact.emailMasked}) quedará excluido de futuras campañas de Email y WhatsApp.`
+            : ""
+        }
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="surface"
+              size="sm"
+              ripple={false}
+              motion="none"
+              onClick={() => setPendingOptOutContact(null)}
+            >
+              Cancelar
+            </Button>
+            {pendingOptOutContact ? (
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                ripple={false}
+                motion="none"
+                data-testid="crm-confirm-optout"
+                onClick={() => handleConfirmOptOut(pendingOptOutContact)}
+              >
+                Confirmar opt-out ARCO
+              </Button>
+            ) : null}
+          </>
+        }
+      >
+        <p className="m-0 text-sm text-[var(--ev-secondary)]">
+          Esta acción cumple con derechos ARCO (LFPDPPP) y suprime inmediatamente el consentimiento
+          comercial de la persona en toda la organización.
+        </p>
+      </Dialog>
 
       {/* Historial de campañas y bitácora ARCO sin PII cruda */}
       <section aria-labelledby="crm-campaigns-heading" data-testid="crm-campaigns-history" className="min-w-0 space-y-4">

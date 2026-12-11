@@ -82,8 +82,10 @@ test.describe("@rf11-crm — F2-006 CRM de Asistentes LFPDPPP en Promoter Studio
     await expect(page.getByTestId("crm-preview-eligible")).toHaveText("2");
     await expect(page.getByTestId("crm-preview-suppressed")).toHaveText("2");
 
-    // 2. Revocación ARCO/LFPDPPP inmediata sobre Camila Mendoza -> excluida del conteo de envío
+    // 2. Opt-out ARCO/LFPDPPP sobre Camila Mendoza -> requiere confirmación en diálogo danger
     await page.getByTestId(`crm-optout-${CAMILA_CONTACT_ID}`).click();
+    await expect(page.getByTestId("crm-confirm-optout")).toBeVisible();
+    await page.getByTestId("crm-confirm-optout").click();
     await expect(page.getByTestId("crm-kpi-email-optin")).toHaveText("1");
     await expect(page.getByTestId("crm-kpi-whatsapp-optin")).toHaveText("1");
     await expect(page.getByTestId("crm-kpi-suppressed")).toHaveText("2");

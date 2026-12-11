@@ -280,14 +280,19 @@
 
 .ev-select {
   width: 100%;
+  min-width: 0;
   min-height: 4rem;
-  padding: 1.5rem 2.75rem 0.625rem 1rem;
+  padding: 1.5rem 2.5rem 0.5rem 1rem;
   font-family: var(--ev-font-sans);
   font-size: max(1rem, 1em);
+  line-height: 1.35;
   color: var(--ev-on-bg);
   background-color: transparent;
   border: 0;
   border-radius: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: pointer;
   appearance: none;
 }
@@ -297,7 +302,7 @@
 @supports (appearance: base-select) {
   :where(.ev-select, .ev-select-inline),
   :where(.ev-select, .ev-select-inline)::picker(select) { appearance: base-select; }
-  .ev-select { align-items: center; }
+  .ev-select { align-items: flex-end; }
   :where(.ev-select, .ev-select-inline)::picker-icon { display: none; }
   :where(.ev-select, .ev-select-inline)::picker(select) {
     margin-block-start: 0.375rem;
@@ -374,8 +379,13 @@ dialog.ev-dialog[data-anim="instant-kbd"] { transition-duration: 0ms; }
 dialog.ev-dialog[data-anim="instant-kbd"]::backdrop { transition-duration: 80ms; }
 
 dialog.ev-dialog[data-placement="sheet"] {
-  margin: auto auto 0 auto;
+  position: fixed;
+  inset: auto 0 0 0;
+  margin: 0 auto;
   max-width: min(100vw, 36rem);
+  max-height: 85dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border-bottom-left-radius: 0;
   border-bottom-right-radius: 0;
   border-bottom: none;
@@ -384,8 +394,8 @@ dialog.ev-dialog[data-placement="sheet"] {
   transition-timing-function: var(--ev-ease-drawer);
   transition-behavior: allow-discrete;
 }
-dialog.ev-dialog[data-placement="sheet"][data-snap="half"] { min-height: 0; max-height: min(56dvh, 30rem); }
-dialog.ev-dialog[data-placement="sheet"][data-snap="full"] { min-height: min(76dvh, 44rem); max-height: 92dvh; }
+dialog.ev-dialog[data-placement="sheet"][data-snap="half"] { min-height: 0; max-height: min(60dvh, 32rem); }
+dialog.ev-dialog[data-placement="sheet"][data-snap="full"] { min-height: min(72dvh, 42rem); max-height: 85dvh; }
 
 dialog.ev-dialog[data-placement="end"] {
   margin: 0 0 0 auto;
@@ -897,17 +907,26 @@ progress.ev-progress:indeterminate { --ev-progress-anim: ev-progress-indet var(-
 .ev-scroll-rail:dir(rtl) { --ev-fade-dir: left; --ev-fade-start-pos: 100%; --ev-fade-end-pos: 0; }
 @supports (animation-timeline: scroll(self inline)) {
   .ev-scroll-rail {
-    animation: ev-rail-fade-start linear both, ev-rail-fade-end linear both;
+    animation-name: ev-rail-fade-start, ev-rail-fade-end;
+    animation-duration: auto, auto;
+    animation-timing-function: linear, linear;
+    animation-fill-mode: both, both;
     animation-timeline: scroll(self inline);
-    animation-range: 0 var(--ev-fade-size), calc(100% - var(--ev-fade-size)) 100%;
+    animation-range: 0px var(--ev-fade-size), calc(100% - var(--ev-fade-size)) 100%;
   }
 }
 @supports not (animation-timeline: scroll(self inline)) {
   .ev-scroll-rail[data-more-start="true"] { --ev-fade-start: var(--ev-fade-size); }
   .ev-scroll-rail[data-more-end="true"] { --ev-fade-end: var(--ev-fade-size); }
 }
-@keyframes ev-rail-fade-start { to { --ev-fade-start: var(--ev-fade-size); } }
-@keyframes ev-rail-fade-end { from { --ev-fade-end: var(--ev-fade-size); } }
+@keyframes ev-rail-fade-start {
+  from { --ev-fade-start: 0px; }
+  to { --ev-fade-start: var(--ev-fade-size); }
+}
+@keyframes ev-rail-fade-end {
+  from { --ev-fade-end: var(--ev-fade-size); }
+  to { --ev-fade-end: 0px; }
+}
 
 .ev-poster-media {
   transition-property: transform;
@@ -952,9 +971,11 @@ progress.ev-progress:indeterminate { --ev-progress-anim: ev-progress-indet var(-
 }
 
 .ev-sticky-fold {
-  transition: transform var(--ev-dur-base) var(--ev-ease-out), box-shadow var(--ev-dur-base) ease, background-color var(--ev-dur-base) ease;
+  transition: transform var(--ev-dur-base) var(--ev-ease-out), box-shadow var(--ev-dur-base) ease, background-color var(--ev-dur-base) ease, border-color var(--ev-dur-base) ease;
 }
 .ev-sticky-fold[data-folded="true"] {
+  background-color: color-mix(in srgb, var(--ev-bg) 94%, transparent);
+  border-color: var(--ev-outline-strong);
   box-shadow: var(--ev-shadow-md);
   transform: scale(0.992);
 }

@@ -97,11 +97,18 @@ const FOOTER_COLUMNS = [
   },
 ] as const;
 
+const THEME_STORAGE_KEY = "ev_theme";
+const THEME_INIT_SCRIPT =
+  "(function(){try{var t=localStorage.getItem('ev_theme');if(t==='light'||t==='dark'){document.documentElement.setAttribute('data-theme',t);}}catch(e){}})();";
+
 export const Route = createRootRoute({
   head: () => ({
     meta: [
       { charSet: "utf-8" },
-      { name: "viewport", content: "width=device-width, initial-scale=1.0" },
+      {
+        name: "viewport",
+        content: "width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content",
+      },
       { name: "color-scheme", content: "dark light" },
       { name: "text-scale", content: "scale" },
       { title: "eventos.now — Boletera no custodia y tarifas transparentes" },
@@ -115,14 +122,42 @@ export const Route = createRootRoute({
       { rel: "stylesheet", href: appCss },
       { rel: "icon", type: "image/svg+xml", href: FAVICON_DATA_URI },
     ],
+    scripts: [{ children: THEME_INIT_SCRIPT }],
   }),
   component: StorefrontRootLayout,
 });
 
 function StorefrontRootLayout() {
-  const [locale, setLocale] = useState("es-MX");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [sessionUser, setSessionUser] = useState<ClientSessionUser | null>(null);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === "light" || saved === "dark") {
+        setTheme(saved);
+      }
+    } catch {
+      // storage no disponible
+    }
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next = prev === "dark" ? "light" : "dark";
+      try {
+        window.localStorage.setItem(THEME_STORAGE_KEY, next);
+      } catch {
+        // noop
+      }
+      const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]:not([media])')
+        ?? document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+      if (meta) {
+        meta.content = next === "light" ? "#FBF9FC" : "#000000";
+      }
+      return next;
+    });
+  }, []);
 
   const refreshSession = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -197,9 +232,11 @@ function StorefrontRootLayout() {
   }, [handleLogout, sessionUser]);
 
   return (
-    <html lang={locale} data-theme={theme}>
+    <html lang="es-MX" data-theme={theme} suppressHydrationWarning>
       <head>
         <HeadContent />
+        <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000" />
+        <meta name="theme-color" media="(prefers-color-scheme: light)" content="#FBF9FC" />
       </head>
       <body>
         <a href="#main-content" className="ev-skip-link">
@@ -227,8 +264,8 @@ function StorefrontRootLayout() {
                 type="button"
                 aria-pressed={theme === "light"}
                 aria-label={theme === "dark" ? "Cambiar a modo claro Alabastro" : "Cambiar a modo oscuro OLED"}
-                onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
-                className="ev-btn inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] p-0 text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface-high)]"
+                onClick={toggleTheme}
+                className="ev-btn inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] p-0 text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface-high)] sm:size-10"
               >
                 <svg
                   width="16"
@@ -266,8 +303,6 @@ function StorefrontRootLayout() {
           <SiteFooter
             showPoweredBy
             columns={FOOTER_COLUMNS}
-            locale={locale}
-            onLocaleChange={setLocale}
             promoterCta={{
               prefix: "¿Organizas shows en México?",
               label: "Abre Promoter Studio",

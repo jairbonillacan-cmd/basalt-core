@@ -10,6 +10,8 @@ export interface BannerProps {
   tone?: BannerTone;
   action?: ReactNode;
   onDismiss?: (() => void) | undefined;
+  /** Cuando es false, evita duplicar anuncios en lectores de pantalla para callouts estáticos */
+  live?: boolean;
   className?: string;
 }
 
@@ -36,11 +38,12 @@ export function Banner({
   tone = "info",
   action,
   onDismiss,
+  live = true,
   className,
 }: BannerProps) {
   return (
     <div
-      role={tone === "danger" || tone === "warning" ? "alert" : "status"}
+      role={live ? (tone === "danger" || tone === "warning" ? "alert" : "status") : undefined}
       className={cn(
         "flex w-full min-w-0 items-start gap-3 rounded-[var(--ev-radius-md)] border px-4 py-3",
         TONE_STYLES[tone],
@@ -64,7 +67,7 @@ export function Banner({
           type="button"
           onClick={onDismiss}
           aria-label="Cerrar aviso"
-          className="ev-btn size-8 shrink-0 rounded-full bg-transparent p-0 text-[var(--ev-muted)]"
+          className="ev-btn size-11 shrink-0 rounded-full bg-transparent p-0 text-[var(--ev-muted)] sm:size-8"
         >
           <X className="size-3.5" aria-hidden="true" />
         </button>

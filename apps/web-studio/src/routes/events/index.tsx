@@ -143,7 +143,7 @@ function StudioEventsListPage() {
         <Link
           to="/events/$eventId"
           params={{ eventId: row.id }}
-          className="inline-flex min-h-9 items-center justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-3 text-xs font-medium whitespace-nowrap text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)]"
+          className="inline-flex min-h-11 items-center justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-3 text-xs font-medium whitespace-nowrap text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)] sm:min-h-9"
         >
           Abrir panel
         </Link>
@@ -160,7 +160,7 @@ function StudioEventsListPage() {
         ]}
       />
 
-      <div className="flex flex-wrap items-start justify-between gap-4">
+      <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
         <div className="min-w-0 flex-1 space-y-1">
           <h1
             className="m-0 text-2xl font-bold tracking-tight text-[var(--ev-on-bg)]"
@@ -174,12 +174,21 @@ function StudioEventsListPage() {
           </p>
         </div>
 
-        <Link
-          to="/events/new"
-          className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-[var(--ev-radius-sm)] bg-[var(--ev-primary)] px-5 text-sm font-semibold whitespace-nowrap text-[var(--ev-on-primary)] no-underline hover:bg-[var(--ev-primary-hover)]"
-        >
-          Nuevo evento
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/events/venue-map"
+            data-testid="studio-events-venue-map-link"
+            className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-4 text-sm font-medium whitespace-nowrap text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)]"
+          >
+            Mapa de asientos
+          </Link>
+          <Link
+            to="/events/new"
+            className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-[var(--ev-radius-sm)] bg-[var(--ev-primary)] px-5 text-sm font-semibold whitespace-nowrap text-[var(--ev-on-primary)] no-underline hover:bg-[var(--ev-primary-hover)]"
+          >
+            Nuevo evento
+          </Link>
+        </div>
       </div>
 
       <Surface elevation="low" className="grid gap-4 p-4 sm:grid-cols-3">

@@ -325,7 +325,7 @@ export function Dialog({
       <div
         ref={surfaceRef}
         className={cn(
-          "relative flex flex-col",
+          "relative flex flex-col bg-[inherit]",
           (placement === "end" || (placement === "sheet" && hasSnaps && snap === "full")) && "min-h-full",
         )}
       >
@@ -335,9 +335,10 @@ export function Dialog({
           onPointerUp={handleDragEnd}
           onPointerCancel={handleDragEnd}
           className={cn(
+            "sticky top-0 z-10 bg-[inherit]",
             placement === "sheet" && "cursor-grab touch-pan-x active:cursor-grabbing",
             placement === "end" &&
-              "sticky top-0 z-10 cursor-grab touch-pan-y border-b border-[var(--ev-outline-variant)] bg-[inherit] active:cursor-grabbing",
+              "cursor-grab touch-pan-y border-b border-[var(--ev-outline-variant)] active:cursor-grabbing",
           )}
         >
           {placement === "sheet" ? (
@@ -390,7 +391,7 @@ export function Dialog({
                 onClick={requestClose}
                 aria-label={closeLabel}
                 className={cn(
-                  "ev-btn size-10 shrink-0 rounded-full p-0",
+                  "ev-btn size-11 shrink-0 rounded-full p-0 sm:size-10",
                   resolvedVariant === "inverted"
                     ? "bg-[oklch(1_0_0/0.12)] text-white"
                     : "bg-[var(--ev-surface)] text-[var(--ev-on-bg)]",
@@ -414,13 +415,12 @@ export function Dialog({
         {footer ? (
           <div
             className={cn(
-              "mt-2 flex flex-wrap items-center justify-end gap-2.5 border-t px-6 py-4",
+              "sticky bottom-0 z-10 mt-auto flex flex-wrap items-center justify-end gap-2.5 border-t bg-[inherit] px-6 py-4",
               resolvedVariant === "inverted"
                 ? "border-[oklch(1_0_0/0.12)]"
                 : "border-[var(--ev-outline-variant)]",
               (placement === "sheet" || placement === "end") &&
                 "pb-[max(1.25rem,env(safe-area-inset-bottom))]",
-              placement === "end" && "sticky bottom-0 mt-auto bg-[inherit]",
             )}
           >
             {footer}

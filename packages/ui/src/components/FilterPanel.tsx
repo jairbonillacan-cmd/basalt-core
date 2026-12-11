@@ -61,13 +61,34 @@ export function FilterPanel({
   const popRef = useRef<HTMLDivElement | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [popOpen, setPopOpen] = useState(false);
+  const [isSheetViewport, setIsSheetViewport] = useState(presentation === "sheet");
+
+  useEffect(() => {
+    if (presentation === "sheet") {
+      setIsSheetViewport(true);
+      return;
+    }
+    if (presentation === "popover") {
+      setIsSheetViewport(false);
+      return;
+    }
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      setIsSheetViewport(false);
+      return;
+    }
+    const mq = window.matchMedia("(max-width: 767px)");
+    const sync = () => setIsSheetViewport(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, [presentation]);
 
   const shouldUseSheet = useCallback(() => {
     if (presentation === "sheet") return true;
     if (presentation === "popover") return false;
-    if (typeof window === "undefined") return false;
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return isSheetViewport;
     return window.matchMedia("(max-width: 767px)").matches;
-  }, [presentation]);
+  }, [isSheetViewport, presentation]);
 
   const positionFallback = useCallback(() => {
     const trigger = triggerRef.current;
@@ -91,23 +112,32 @@ export function FilterPanel({
       try {
         const isOpen = pop.matches(":popover-open");
         setPopOpen(isOpen);
-        if (isOpen) positionFallback();
+        if (isOpen) {
+          positionFallback();
+          window.dispatchEvent(new CustomEvent("ev:overlay-open", { detail: { id: popId } }));
+        }
       } catch {
         // noop
       }
     };
     pop.addEventListener("toggle", onToggle, { signal: controller.signal });
     return () => controller.abort();
-  }, [positionFallback]);
+  }, [popId, positionFallback]);
 
   const handleTrigger = () => {
     triggerHaptic(10);
+    window.dispatchEvent(new CustomEvent("ev:overlay-open", { detail: { id: popId } }));
     if (shouldUseSheet()) {
       setSheetOpen(true);
       return;
     }
     const pop = popRef.current;
     if (!pop) return;
+    // En modo popover desktop el atributo nativo popoverTarget gestiona abrir/cerrar sin conflicto con light-dismiss
+    if (!isSheetViewport && typeof pop.togglePopover === "function") {
+      positionFallback();
+      return;
+    }
     try {
       if (typeof pop.togglePopover === "function") {
         pop.togglePopover();
@@ -182,6 +212,8 @@ export function FilterPanel({
       <button
         ref={triggerRef}
         type="button"
+        popoverTarget={!isSheetViewport ? popId : undefined}
+        popoverTargetAction={!isSheetViewport ? "toggle" : undefined}
         onClick={handleTrigger}
         aria-label={triggerLabel}
         aria-expanded={popOpen || sheetOpen}

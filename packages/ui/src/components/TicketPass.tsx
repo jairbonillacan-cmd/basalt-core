@@ -117,14 +117,14 @@ export function TicketPass({
       ref={ref}
       {...tiltProps}
       className={cn(
-        "ev-ticket-notch relative overflow-hidden rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] p-5 shadow-[var(--ev-shadow-md)]",
+        "ev-ticket-notch relative flex h-full flex-col overflow-hidden rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] p-5 shadow-[var(--ev-shadow-md)]",
         interactive && "ev-tilt-card",
         className,
       )}
     >
       <AmbientBackground intensity={status === "valid" ? 0.2 : 0.08} />
 
-      <div className="relative z-1 space-y-4">
+      <div className="relative z-1 flex flex-1 flex-col gap-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 items-start gap-3">
             <DateBadge month={month} day={day} size="sm" tone={status === "valid" ? "accent" : "surface"} />
@@ -211,9 +211,9 @@ export function TicketPass({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ev-outline-variant)] pt-3">
-          <div className="flex flex-wrap items-center gap-2">{actions}</div>
-          <BrandCoreLogo variant="mark" size="sm" decorative className="h-3.5 opacity-45" />
+        <div className="mt-auto flex flex-nowrap items-center justify-between gap-2 border-t border-[var(--ev-outline-variant)] pt-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">{actions}</div>
+          <BrandCoreLogo variant="mark" size="sm" decorative className="h-3.5 shrink-0 opacity-45" />
         </div>
       </div>
     </article>

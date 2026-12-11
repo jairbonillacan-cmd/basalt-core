@@ -97,7 +97,7 @@ export default function EventQuickPreview({ event, originEl, onClose }: EventQui
                 to="/e/$slug"
                 params={{ slug: event.slug }}
                 onClick={onClose}
-                className="ev-btn inline-flex min-h-9 items-center gap-1.5 rounded-full bg-[var(--ev-primary)] px-4 py-1.5 text-xs font-semibold text-[var(--ev-on-primary)] no-underline hover:bg-[var(--ev-primary-hover)]"
+                className="ev-btn inline-flex min-h-11 items-center gap-1.5 rounded-full bg-[var(--ev-primary)] px-4 py-1.5 text-xs font-semibold text-[var(--ev-on-primary)] no-underline hover:bg-[var(--ev-primary-hover)] sm:min-h-9"
               >
                 <span>{isPast ? "Ver detalle del show" : "Apartar boletos"}</span>
                 <ArrowRight className="size-3.5" aria-hidden="true" />
@@ -108,8 +108,8 @@ export default function EventQuickPreview({ event, originEl, onClose }: EventQui
       }
     >
       {event ? (
-        <div className="space-y-4">
-          <div className="relative h-36 w-full overflow-hidden rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] sm:h-40">
+        <div className="space-y-3">
+          <div className="relative h-28 w-full overflow-hidden rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] sm:h-32">
             <img
               src={event.imageSrc}
               alt={event.imageAlt}
@@ -212,7 +212,7 @@ export default function EventQuickPreview({ event, originEl, onClose }: EventQui
                     aria-label="Disminuir cantidad"
                     disabled={quantity <= 1}
                     onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                    className="inline-flex size-10 cursor-pointer items-center justify-center rounded-full border border-[var(--ev-outline)] bg-[var(--ev-surface)] text-base font-semibold text-[var(--ev-on-bg)] disabled:cursor-not-allowed disabled:opacity-40"
+                    className="inline-flex size-11 cursor-pointer items-center justify-center rounded-full border border-[var(--ev-outline)] bg-[var(--ev-surface)] text-base font-semibold text-[var(--ev-on-bg)] disabled:cursor-not-allowed disabled:opacity-40 sm:size-10"
                   >
                     −
                   </button>
@@ -224,7 +224,7 @@ export default function EventQuickPreview({ event, originEl, onClose }: EventQui
                     aria-label="Aumentar cantidad"
                     disabled={quantity >= 6}
                     onClick={() => setQuantity((q) => Math.min(6, q + 1))}
-                    className="inline-flex size-10 cursor-pointer items-center justify-center rounded-full border border-[var(--ev-outline)] bg-[var(--ev-surface)] text-base font-semibold text-[var(--ev-on-bg)] disabled:cursor-not-allowed disabled:opacity-40"
+                    className="inline-flex size-11 cursor-pointer items-center justify-center rounded-full border border-[var(--ev-outline)] bg-[var(--ev-surface)] text-base font-semibold text-[var(--ev-on-bg)] disabled:cursor-not-allowed disabled:opacity-40 sm:size-10"
                   >
                     +
                   </button>

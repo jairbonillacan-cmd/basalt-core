@@ -109,9 +109,19 @@ test.describe("@rf10-box-office — F3-002 Taquilla Presencial / Box Office en P
     await expect(page.getByTestId("bo-expected-drawer-cash")).toHaveText("$3,900.00 MXN");
     await expect(page.getByTestId("bo-kpi-tickets")).toContainText("2 activos");
 
-    // 4. Ejecutar corte de turno con conteo físico exacto ($3,900.00 MXN) -> Cuadrado $0.00 MXN
+    // 4. Ejecutar corte de turno con conteo físico exacto ($3,900.00 MXN) -> protegido con diálogo + HoldConfirmButton
     await page.locator("#bo-counted-cash").fill("3900");
     await page.getByTestId("bo-run-reconciliation").click();
+    const holdCloseBtn = page
+      .getByTestId("bo-confirm-shift-close")
+      .getByRole("button", { name: /Mantén presionado para cerrar turno/i });
+    await expect(holdCloseBtn).toBeVisible();
+    const closeBox = await holdCloseBtn.boundingBox();
+    if (!closeBox) throw new Error("HoldConfirmButton de cierre de turno sin boundingBox.");
+    await page.mouse.move(closeBox.x + closeBox.width / 2, closeBox.y + closeBox.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(900);
+    await page.mouse.up();
 
     await expect(page.getByTestId("bo-reconciliation-status")).toContainText("Cuadrado $0.00 MXN");
     await expect(page.getByTestId("bo-audit-logs")).toContainText("box_office.order_issued");

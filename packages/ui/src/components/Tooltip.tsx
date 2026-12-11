@@ -188,7 +188,7 @@ export function Tooltip({
               setOpen((prev) => !prev);
             }
           }}
-          className="ev-btn min-h-7 min-w-7 rounded-full bg-[var(--ev-surface)] p-0 text-[var(--ev-muted)]"
+          className="ev-btn size-11 rounded-full bg-[var(--ev-surface)] p-0 text-[var(--ev-muted)] sm:size-7 sm:min-h-7 sm:min-w-7"
         >
           <HelpCircle className="size-3.5" aria-hidden="true" />
         </button>

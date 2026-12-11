@@ -41,6 +41,7 @@ import {
   formatMxnCents,
   formatStudioDateTime,
   slugifyEventTitle,
+  useStudioWorkspace,
   type StudioTierKind,
 } from "../studio/studio-data";
 import {
@@ -111,7 +112,12 @@ function buildCapacityInputsMap(state: FlyerCopilotState): Record<string, string
   return map;
 }
 
-export function FlyerToEventPanel() {
+export interface FlyerToEventPanelProps {
+  readonly onDraftCreated?: ((eventId: string) => void) | undefined;
+}
+
+export function FlyerToEventPanel({ onDraftCreated }: FlyerToEventPanelProps = {}) {
+  const { workspace, createEvent } = useStudioWorkspace();
   const [state, setState] = useState<FlyerCopilotState>(() => createInitialFlyerCopilotState());
   const [activeTab, setActiveTab] = useState<CopilotSectionTab>("flyer");
 
@@ -389,6 +395,50 @@ export function FlyerToEventPanel() {
       .filter((item) => item.length > 0)
       .slice(0, 30);
 
+    const baseSlug = slugifyEventTitle(sanitizedTitle) || "borrador-flyer";
+    let uniqueSlug = baseSlug;
+    let suffix = 2;
+    while (workspace.events.some((ev) => ev.slug === uniqueSlug)) {
+      uniqueSlug = `${baseSlug}-${suffix}`;
+      suffix += 1;
+    }
+
+    const created = createEvent({
+      title: sanitizedTitle,
+      slug: uniqueSlug,
+      city: state.draft.citySlug,
+      category: state.draft.categorySlug,
+      venueName: sanitizedVenue,
+      startsAt: state.draft.startsAtIso,
+      timezone:
+        state.draft.citySlug === "cancun" ||
+        state.draft.citySlug === "tulum" ||
+        state.draft.citySlug === "playa-del-carmen"
+          ? "America/Cancun"
+          : state.draft.citySlug === "tijuana"
+            ? "America/Tijuana"
+            : "America/Mexico_City",
+      description: sanitizedDesc,
+      allowMixedCart: true,
+      tiers: state.draft.tiers.map((t) => ({
+        name: t.name.trim() || "Fase General",
+        kind: t.kind,
+        priceCents: t.kind === "cortesia" ? 0 : t.priceCents,
+        capacity: Math.max(1, t.capacity),
+        autoAdvance: true,
+        twoForOne: false,
+      })),
+    });
+
+    if (!created.ok) {
+      setFeedback({
+        tone: "danger",
+        title: "No se pudo crear el borrador del evento",
+        description: created.error,
+      });
+      return;
+    }
+
     setState((prev) => ({
       ...prev,
       draft: {
@@ -401,13 +451,13 @@ export function FlyerToEventPanel() {
       savedDraftsCount: prev.savedDraftsCount + 1,
     }));
 
-    const summaryMsg = `Borrador "${sanitizedTitle}" validado con ${formatTierCount(state.draft.tiers.length)} (${formatIntegerCount(totalCapacity)} boletos · aforo potencial ${formatMxnCents(potentialGrossCents)}).`;
+    const summaryMsg = `Borrador "${sanitizedTitle}" creado en Studio con ${formatTierCount(state.draft.tiers.length)} (${formatIntegerCount(totalCapacity)} boletos · aforo potencial ${formatMxnCents(potentialGrossCents)}).`;
     setFeedback({
       tone: "success",
-      title: "Borrador listo para crear en Promoter Studio",
+      title: "Borrador creado en Promoter Studio",
       description: summaryMsg,
     });
-    setLiveAnnouncement(summaryMsg);
+    onDraftCreated?.(created.event.id);
   };
 
   const handleAcknowledgeAnomaly = (alert: StudioAnomalyAlertItem) => {

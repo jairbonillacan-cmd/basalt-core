@@ -4,6 +4,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
@@ -36,8 +37,8 @@ interface IndicatorRect {
 }
 
 const SIZE_CLASSES = {
-  sm: "min-h-9 px-3 text-[0.8125rem]",
-  md: "min-h-10 px-4 text-sm",
+  sm: "min-h-11 px-3 text-[0.8125rem] sm:min-h-9",
+  md: "min-h-11 px-4 text-sm sm:min-h-10",
   lg: "min-h-11 px-5 text-[0.9375rem]",
 } as const;
 
@@ -53,6 +54,10 @@ export function Tabs<T extends string>({
   const listRef = useRef<HTMLDivElement | null>(null);
   const buttonRefs = useRef<Map<T, HTMLButtonElement>>(new Map());
   const [instant, setInstant] = useState(false);
+  const [overflowCue, setOverflowCue] = useState<{ start: boolean; end: boolean }>({
+    start: false,
+    end: false,
+  });
   const [indicator, setIndicator] = useState<IndicatorRect>({
     x: 0,
     y: 0,
@@ -61,9 +66,22 @@ export function Tabs<T extends string>({
     ready: false,
   });
 
+  const syncOverflowCue = useCallback(() => {
+    const container = listRef.current;
+    if (!container || orientation !== "horizontal") {
+      setOverflowCue({ start: false, end: false });
+      return;
+    }
+    const maxScroll = container.scrollWidth - container.clientWidth;
+    const start = container.scrollLeft > 4;
+    const end = maxScroll > 4 && container.scrollLeft < maxScroll - 4;
+    setOverflowCue((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
+  }, [orientation]);
+
   const measure = useCallback(() => {
     const container = listRef.current;
     const activeButton = buttonRefs.current.get(value);
+    syncOverflowCue();
     if (!container || !activeButton) return;
     setIndicator({
       x: activeButton.offsetLeft,
@@ -72,7 +90,7 @@ export function Tabs<T extends string>({
       height: activeButton.offsetHeight,
       ready: true,
     });
-  }, [value]);
+  }, [syncOverflowCue, value]);
 
   useLayoutEffect(() => {
     measure();
@@ -83,6 +101,7 @@ export function Tabs<T extends string>({
     if (!container) return;
     const observer = new ResizeObserver(() => measure());
     observer.observe(container);
+    container.addEventListener("scroll", syncOverflowCue, { passive: true });
 
     let active = true;
     if (typeof document !== "undefined" && "fonts" in document) {
@@ -94,8 +113,9 @@ export function Tabs<T extends string>({
     return () => {
       active = false;
       observer.disconnect();
+      container.removeEventListener("scroll", syncOverflowCue);
     };
-  }, [measure]);
+  }, [measure, syncOverflowCue]);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const currentIndex = items.findIndex((item) => item.value === value);
@@ -127,12 +147,19 @@ export function Tabs<T extends string>({
       role="tablist"
       aria-label={label}
       aria-orientation={orientation}
+      data-more-start={overflowCue.start ? "true" : undefined}
+      data-more-end={overflowCue.end ? "true" : undefined}
       onKeyDown={handleKeyDown}
+      style={
+        orientation === "horizontal"
+          ? ({ "--ev-fade-size": "2rem" } as CSSProperties)
+          : undefined
+      }
       className={cn(
         "relative inline-flex max-w-full gap-1 border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)] p-1",
         orientation === "vertical"
           ? "flex-col overflow-x-visible rounded-[var(--ev-radius-lg)]"
-          : "overflow-x-auto rounded-full",
+          : "ev-scroll-rail overflow-x-auto rounded-full",
         className,
       )}
     >

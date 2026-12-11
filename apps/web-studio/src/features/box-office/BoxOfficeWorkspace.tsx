@@ -16,7 +16,9 @@ import {
   Chip,
   ChoiceGroup,
   DataTable,
+  Dialog,
   EmptyState,
+  HoldConfirmButton,
   Input,
   Select,
   Stepper,
@@ -165,12 +167,15 @@ export function BoxOfficeWorkspace() {
   const [countedCashRaw, setCountedCashRaw] = useState<string>("");
   const [countedCashTouched, setCountedCashTouched] = useState<boolean>(false);
   const [cutSubmitted, setCutSubmitted] = useState<boolean>(false);
+  const [pendingCloseCountedCents, setPendingCloseCountedCents] = useState<Cents | null>(null);
+  const [saleFormResetKey, setSaleFormResetKey] = useState<number>(0);
   const [reconciliationPreview, setReconciliationPreview] =
     useState<ShiftReconciliationReport | null>(null);
 
   const [feedback, setFeedback] = useState<FeedbackState | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState<string>("");
 
+  const saleFormRef = useRef<HTMLFormElement | null>(null);
   const cashInputRef = useRef<HTMLInputElement | null>(null);
   const terminalRefInputRef = useRef<HTMLInputElement | null>(null);
   const cardLast4InputRef = useRef<HTMLInputElement | null>(null);
@@ -378,14 +383,12 @@ export function BoxOfficeWorkspace() {
     if (shift.status !== "open") {
       const msg = "El turno está cerrado. Abre un nuevo turno para emitir boletos.";
       setFeedback({ tone: "warning", title: "Turno cerrado", description: msg });
-      setLiveAnnouncement(msg);
       return;
     }
 
     if (cartLines.length === 0) {
       const msg = "Selecciona al menos 1 boleto con los controles Stepper antes de cobrar.";
       setFeedback({ tone: "danger", title: "Carrito vacío", description: msg });
-      setLiveAnnouncement(msg);
       return;
     }
 
@@ -397,7 +400,6 @@ export function BoxOfficeWorkspace() {
             ? "Ingresa un monto válido en pesos MXN para el efectivo recibido."
             : `Efectivo insuficiente: faltan ${formatMxnCents(subCents(cartTotalCents, parsedCashTenderedCents))}.`;
         setFeedback({ tone: "danger", title: "Revisa el efectivo recibido", description: msg });
-        setLiveAnnouncement(msg);
         return;
       }
     } else {
@@ -438,7 +440,6 @@ export function BoxOfficeWorkspace() {
           title: "No se pudo emitir la orden en taquilla",
           description: result.message,
         });
-        setLiveAnnouncement(result.message);
         return;
       }
 
@@ -450,6 +451,8 @@ export function BoxOfficeWorkspace() {
       setCardLast4("");
       setSaleTouched({ cash: false, terminalRef: false, cardLast4: false });
       setSaleSubmitted(false);
+      saleFormRef.current?.reset();
+      setSaleFormResetKey((k) => k + 1);
       rotateDraftIdempotencyKey();
 
       const changeNote =
@@ -462,7 +465,6 @@ export function BoxOfficeWorkspace() {
         title: "Boletos emitidos y verificados con Ed25519",
         description: summaryMsg,
       });
-      setLiveAnnouncement(summaryMsg);
     } finally {
       setIsIssuing(false);
     }
@@ -472,7 +474,6 @@ export function BoxOfficeWorkspace() {
     const result = voidBoxOfficeOrder(shift, order.orderId, "Anulación solicitada en taquilla");
     if (!result.ok) {
       setFeedback({ tone: "danger", title: "No se pudo anular", description: result.message });
-      setLiveAnnouncement(result.message);
       return;
     }
     setShift(result.shift);
@@ -482,7 +483,6 @@ export function BoxOfficeWorkspace() {
       title: "Orden anulada y QR revocado",
       description: msg,
     });
-    setLiveAnnouncement(msg);
   };
 
   const handleDownloadEscPos = (order: BoxOfficeOrder) => {
@@ -511,6 +511,33 @@ export function BoxOfficeWorkspace() {
     );
   };
 
+  const executeShiftClose = (countedCents: Cents) => {
+    setPendingCloseCountedCents(null);
+    const closed = closeBoxOfficeShift(shift, countedCents);
+    if (!closed.ok) {
+      setFeedback({
+        tone: "danger",
+        title: "No se pudo cerrar el corte",
+        description: closed.message,
+      });
+      return;
+    }
+    setShift(closed.shift);
+    setReconciliationPreview(closed.report);
+    const statusText =
+      closed.report.reconciliationStatus === "balanced"
+        ? "Cuadrado $0.00 MXN"
+        : closed.report.reconciliationStatus === "over"
+          ? `Sobrante ${formatSignedMxnCents(closed.report.discrepancyCents)}`
+          : `Faltante ${formatSignedMxnCents(closed.report.discrepancyCents)}`;
+    const msg = `Corte de turno ejecutado: esperado ${formatMxnCents(closed.report.expectedCashInDrawerCents)}, contado ${formatMxnCents(closed.report.countedCashCents)}. Resultado: ${statusText}.`;
+    setFeedback({
+      tone: closed.report.reconciliationStatus === "balanced" ? "success" : "warning",
+      title: `Corte de caja cerrado · ${statusText}`,
+      description: msg,
+    });
+  };
+
   const handleRunShiftReconciliation = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setCutSubmitted(true);
@@ -522,31 +549,7 @@ export function BoxOfficeWorkspace() {
     }
 
     if (shift.status === "open") {
-      const closed = closeBoxOfficeShift(shift, parsedCountedCashCents);
-      if (!closed.ok) {
-        setFeedback({
-          tone: "danger",
-          title: "No se pudo cerrar el corte",
-          description: closed.message,
-        });
-        setLiveAnnouncement(closed.message);
-        return;
-      }
-      setShift(closed.shift);
-      setReconciliationPreview(closed.report);
-      const statusText =
-        closed.report.reconciliationStatus === "balanced"
-          ? "Cuadrado $0.00 MXN"
-          : closed.report.reconciliationStatus === "over"
-            ? `Sobrante ${formatSignedMxnCents(closed.report.discrepancyCents)}`
-            : `Faltante ${formatSignedMxnCents(closed.report.discrepancyCents)}`;
-      const msg = `Corte de turno ejecutado: esperado ${formatMxnCents(closed.report.expectedCashInDrawerCents)}, contado ${formatMxnCents(closed.report.countedCashCents)}. Resultado: ${statusText}.`;
-      setFeedback({
-        tone: closed.report.reconciliationStatus === "balanced" ? "success" : "warning",
-        title: `Corte de caja cerrado · ${statusText}`,
-        description: msg,
-      });
-      setLiveAnnouncement(msg);
+      setPendingCloseCountedCents(parsedCountedCashCents);
       return;
     }
 
@@ -822,6 +825,7 @@ export function BoxOfficeWorkspace() {
             </div>
 
             <form
+              ref={saleFormRef}
               aria-labelledby="bo-sale-heading"
               onSubmit={(ev) => {
                 void handleIssueOrder(ev);
@@ -981,6 +985,7 @@ export function BoxOfficeWorkspace() {
                   </div>
 
                   <Input
+                    key={`bo-cash-${saleFormResetKey}`}
                     ref={cashInputRef}
                     id="bo-cash-tendered"
                     name="cashTendered"
@@ -988,7 +993,7 @@ export function BoxOfficeWorkspace() {
                     type="text"
                     inputMode="decimal"
                     mono
-                    required
+                    required={cartLines.length > 0}
                     value={cashTenderedRaw}
                     onChange={(e) => setCashTenderedRaw(e.target.value)}
                     onBlur={() => setSaleTouched((prev) => ({ ...prev, cash: true }))}
@@ -1060,12 +1065,13 @@ export function BoxOfficeWorkspace() {
 
                   <div className="grid gap-3 sm:grid-cols-3">
                     <Input
+                      key={`bo-term-${saleFormResetKey}`}
                       ref={terminalRefInputRef}
                       id="bo-terminal-ref"
                       name="terminalRef"
                       label="Referencia terminal NFC"
                       mono
-                      required
+                      required={cartLines.length > 0}
                       maxLength={64}
                       value={terminalRef}
                       onChange={(e) => setTerminalRef(e.target.value)}
@@ -1077,6 +1083,7 @@ export function BoxOfficeWorkspace() {
                       className="sm:col-span-2"
                     />
                     <Input
+                      key={`bo-last4-${saleFormResetKey}`}
                       ref={cardLast4InputRef}
                       id="bo-card-last4"
                       name="cardLast4"
@@ -1084,7 +1091,7 @@ export function BoxOfficeWorkspace() {
                       type="text"
                       inputMode="numeric"
                       mono
-                      required
+                      required={cartLines.length > 0}
                       maxLength={4}
                       value={cardLast4}
                       onChange={(e) => setCardLast4(e.target.value)}
@@ -1115,7 +1122,7 @@ export function BoxOfficeWorkspace() {
                   ripple={false}
                   motion="none"
                   data-testid="bo-issue-submit"
-                  disabled={isIssuing || shift.status !== "open"}
+                  disabled={isIssuing || shift.status !== "open" || cartLines.length === 0}
                 >
                   {isIssuing ? "Firmando Ed25519…" : "Emitir boleto(s) QR Ed25519"}
                 </Button>
@@ -1486,6 +1493,59 @@ export function BoxOfficeWorkspace() {
           ) : null}
         </Surface>
       </section>
+
+      {/* Diálogo destructivo con HoldConfirmButton para confirmar corte irreversible de turno */}
+      <Dialog
+        open={pendingCloseCountedCents !== null}
+        onClose={() => setPendingCloseCountedCents(null)}
+        variant="danger"
+        animation="instant-kbd"
+        title="Confirmar corte y cierre de turno"
+        description="Cerrar el turno bloquea nuevas ventas en esta caja hasta abrir un nuevo turno."
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="surface"
+              size="sm"
+              ripple={false}
+              motion="none"
+              onClick={() => setPendingCloseCountedCents(null)}
+            >
+              Cancelar
+            </Button>
+            {pendingCloseCountedCents !== null ? (
+              <div data-testid="bo-confirm-shift-close" className="inline-flex">
+                <HoldConfirmButton
+                  label="Mantén para cerrar turno"
+                  ariaLabel="Mantén presionado para cerrar turno de taquilla"
+                  confirmedLabel="Turno cerrado"
+                  holdMs={750}
+                  onConfirm={() => executeShiftClose(pendingCloseCountedCents)}
+                  className="whitespace-nowrap px-4 py-2 text-xs"
+                />
+              </div>
+            ) : null}
+          </>
+        }
+      >
+        {pendingCloseCountedCents !== null ? (
+          <dl className="m-0 grid grid-cols-2 gap-3 rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)] p-3.5 text-sm">
+            <div className="min-w-0">
+              <dt className="text-xs text-[var(--ev-muted)]">Efectivo esperado</dt>
+              <dd className="ev-tabular m-0 mt-0.5 font-semibold text-[var(--ev-on-bg)]">
+                {formatMxnCents(liveShiftSnapshot.expectedCashInDrawerCents)}
+              </dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-xs text-[var(--ev-muted)]">Conteo físico capturado</dt>
+              <dd className="ev-tabular m-0 mt-0.5 font-semibold text-[var(--ev-on-bg)]">
+                {formatMxnCents(pendingCloseCountedCents)}
+              </dd>
+            </div>
+          </dl>
+        ) : null}
+      </Dialog>
 
       {/* Tabla de órdenes emitidas en el turno */}
       <section aria-labelledby="bo-orders-heading" className="min-w-0 space-y-3">

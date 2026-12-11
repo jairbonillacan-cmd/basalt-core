@@ -170,6 +170,7 @@ export default function SeatMapPanel({
   onLockedSeatsChange,
 }: SeatMapPanelProps) {
   const [viewMode, setViewMode] = useState<SeatMapViewMode>("canvas");
+  const [benchEnabled, setBenchEnabled] = useState(false);
   const [datasetMode, setDatasetMode] = useState<SeatMapDatasetMode>("event");
   const [scene, setScene] = useState<SeatMapScene>(() => generateSolarisSeatMap(eventId));
   const [sceneRevision, setSceneRevision] = useState(0);
@@ -226,6 +227,13 @@ export default function SeatMapPanel({
     },
     [onAnnounce],
   );
+
+  // Activar modo benchmark 20k y métricas FPS únicamente cuando se solicita explícitamente con ?bench=1
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    setBenchEnabled(params.get("bench") === "1");
+  }, []);
 
   // Sincronizar escena si cambia eventId o datasetMode
   const switchDataset = useCallback(
@@ -442,9 +450,17 @@ export default function SeatMapPanel({
   );
 
   const handleZoomBy = useCallback(
-    (factor: number) => {
+    (factor: number, stepAcrossLod = false) => {
       const cam = cameraRef.current;
-      const nextZoom = Math.max(0.15, Math.min(4.2, cam.zoom * factor));
+      let targetZoom = cam.zoom * factor;
+      if (stepAcrossLod && factor > 1) {
+        if (cam.zoom < 1.15) targetZoom = Math.max(targetZoom, 1.25);
+        else if (cam.zoom < 2.1) targetZoom = Math.max(targetZoom, 2.25);
+      } else if (stepAcrossLod && factor < 1) {
+        if (cam.zoom >= 2.1) targetZoom = Math.min(targetZoom, 1.5);
+        else if (cam.zoom >= 1.15) targetZoom = Math.min(targetZoom, 0.85);
+      }
+      const nextZoom = Math.max(0.15, Math.min(4.2, targetZoom));
       const cx = cam.viewportWidth / 2;
       const cy = cam.viewportHeight / 2;
       const worldCx = (cx - cam.offsetX) / cam.zoom;
@@ -755,7 +771,7 @@ export default function SeatMapPanel({
         </Button>
       </div>
 
-      {/* Selector de vista (Visual LOD vs Teclado ARIA) y Perfil 20k */}
+      {/* Selector de vista (Visual LOD vs Teclado ARIA) y Perfil 20k solo bajo ?bench=1 */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Tabs
           label="Modo de exploración del mapa de asientos"
@@ -765,24 +781,26 @@ export default function SeatMapPanel({
           size="sm"
         />
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant={datasetMode === "event" ? "primary" : "surface"}
-            size="sm"
-            data-testid="seat-map-mode-event"
-            onClick={() => switchDataset("event")}
-          >
-            Plano del evento
-          </Button>
-          <Button
-            variant={datasetMode === "arena20k" ? "primary" : "surface"}
-            size="sm"
-            data-testid="seat-map-mode-20k"
-            onClick={() => switchDataset("arena20k")}
-          >
-            Arena 20,000 asientos
-          </Button>
-        </div>
+        {benchEnabled ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant={datasetMode === "event" ? "primary" : "surface"}
+              size="sm"
+              data-testid="seat-map-mode-event"
+              onClick={() => switchDataset("event")}
+            >
+              Plano del evento
+            </Button>
+            <Button
+              variant={datasetMode === "arena20k" ? "primary" : "surface"}
+              size="sm"
+              data-testid="seat-map-mode-20k"
+              onClick={() => switchDataset("arena20k")}
+            >
+              Arena 20,000 asientos
+            </Button>
+          </div>
+        ) : null}
       </div>
 
       {feedback ? (
@@ -802,24 +820,30 @@ export default function SeatMapPanel({
               <Chip tone="neutral" mono>
                 {LOD_LABELS[renderStats.lod]}
               </Chip>
-              <span
-                data-testid="seat-map-fps-meter"
-                data-total-seats={String(benchmark?.totalSeats ?? renderStats.totalSeats)}
-                data-frame-ms={String(benchmark?.avgFrameMs ?? Number(renderStats.frameMs.toFixed(2)))}
-                data-fps={String(benchmark?.fps ?? Math.round(renderStats.fpsEstimate))}
-                className="ev-tabular font-medium text-[var(--ev-on-bg)]"
-              >
-                {benchmark
-                  ? `20k benchmark: ${benchmark.avgFrameMs} ms/frame · ${benchmark.fps} FPS`
-                  : `${renderStats.frameMs.toFixed(2)} ms/frame · ${Math.round(renderStats.fpsEstimate)} FPS (${renderStats.renderedCount} visibles)`}
-              </span>
+              {benchEnabled ? (
+                <span
+                  data-testid="seat-map-fps-meter"
+                  data-total-seats={String(benchmark?.totalSeats ?? renderStats.totalSeats)}
+                  data-frame-ms={String(benchmark?.avgFrameMs ?? Number(renderStats.frameMs.toFixed(2)))}
+                  data-fps={String(benchmark?.fps ?? Math.round(renderStats.fpsEstimate))}
+                  className="ev-tabular font-medium text-[var(--ev-on-bg)]"
+                >
+                  {benchmark
+                    ? `20k benchmark: ${benchmark.avgFrameMs} ms/frame · ${benchmark.fps} FPS`
+                    : `${renderStats.frameMs.toFixed(2)} ms/frame · ${Math.round(renderStats.fpsEstimate)} FPS (${renderStats.renderedCount} visibles)`}
+                </span>
+              ) : (
+                <span className="text-[var(--ev-secondary)]">
+                  Toca una zona o acerca para elegir asientos
+                </span>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
               <Button
                 variant="surface"
                 size="sm"
-                onClick={() => handleZoomBy(1.35)}
+                onClick={() => handleZoomBy(1.45, true)}
                 aria-label="Acercar mapa"
                 leftIcon={<Plus className="size-3.5" aria-hidden="true" />}
               >
@@ -828,7 +852,7 @@ export default function SeatMapPanel({
               <Button
                 variant="surface"
                 size="sm"
-                onClick={() => handleZoomBy(0.75)}
+                onClick={() => handleZoomBy(0.7, true)}
                 aria-label="Alejar mapa"
                 leftIcon={<Minus className="size-3.5" aria-hidden="true" />}
               >
@@ -843,7 +867,7 @@ export default function SeatMapPanel({
               >
                 Ajustar
               </Button>
-              {datasetMode === "arena20k" ? (
+              {benchEnabled && datasetMode === "arena20k" ? (
                 <Button
                   variant="tonal"
                   size="sm"

@@ -162,8 +162,12 @@ export default function TicketsWalletView({
       signal: controller.signal,
     })
       .then(async (res) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted) {
+          await res.body?.cancel().catch(() => undefined);
+          return;
+        }
         if (res.status === 401 || res.status === 403) {
+          await res.body?.cancel().catch(() => undefined);
           setFetchedTickets([]);
           setLoadState("unauthenticated");
           return;
@@ -176,6 +180,8 @@ export default function TicketsWalletView({
             setLoadState("ready");
             return;
           }
+        } else {
+          await res.body?.cancel().catch(() => undefined);
         }
         if (isDev) {
           setFetchedTickets(DEMO_WALLET_TICKETS);
@@ -352,34 +358,41 @@ export default function TicketsWalletView({
           </p>
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <Button
-            variant={gateBrightness && hasTickets ? "primary" : "surface"}
-            size="md"
-            shape="pill"
-            active={gateBrightness && hasTickets}
-            disabled={!hasTickets}
-            aria-pressed={gateBrightness && hasTickets}
-            data-testid="gate-brightness-toggle"
-            leftIcon={<Sun className="size-4" aria-hidden="true" />}
-            onClick={handleToggleGateBrightness}
-          >
-            {gateBrightness && hasTickets ? "Brillo de puerta activo" : "Modo brillo de puerta"}
-          </Button>
-        </div>
+        {loadState === "ready" && hasTickets ? (
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <Button
+              variant={gateBrightness ? "primary" : "surface"}
+              size="md"
+              shape="pill"
+              active={gateBrightness}
+              aria-pressed={gateBrightness}
+              data-testid="gate-brightness-toggle"
+              leftIcon={<Sun className="size-4" aria-hidden="true" />}
+              onClick={handleToggleGateBrightness}
+            >
+              {gateBrightness ? "Brillo de puerta activo" : "Modo brillo de puerta"}
+            </Button>
+          </div>
+        ) : null}
       </header>
 
       {loadState === "loading" ? (
-        <Surface
-          elevation="low"
+        <div
           aria-busy="true"
           data-testid="wallet-loading-state"
-          className="min-h-56 p-6 text-center"
+          className="space-y-6"
         >
-          <p className="m-0 text-sm text-[var(--ev-secondary)]">
-            Cargando tus boletos verificados…
-          </p>
-        </Surface>
+          <p className="ev-sr-only">Cargando tus boletos verificados…</p>
+          <div
+            aria-hidden="true"
+            className="h-[8.5rem] rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)]"
+          />
+          <div className="h-11 w-64 rounded-full bg-[var(--ev-surface-low)]" aria-hidden="true" />
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2" aria-hidden="true">
+            <div className="h-[19rem] rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)]" />
+            <div className="h-[19rem] rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)]" />
+          </div>
+        </div>
       ) : loadState === "unauthenticated" ? (
         <Surface
           elevation="low"
@@ -528,7 +541,7 @@ export default function TicketsWalletView({
                   type="button"
                   onClick={handleToggleGateBrightness}
                   style={{ backgroundColor: "#09090B", color: "#FFFFFF" }}
-                  className="ev-btn min-h-10 rounded-full px-4 py-2 text-xs font-semibold"
+                  className="ev-btn min-h-11 rounded-full px-4 py-2 text-xs font-semibold sm:min-h-10"
                 >
                   Cerrar modo brillo
                 </button>
@@ -634,8 +647,9 @@ export default function TicketsWalletView({
             {visibleTickets.map((ticket) => {
               const isSpotlight = gateBrightness && spotlightTicket?.id === ticket.id;
               return (
-                <li key={ticket.id} className="min-w-0">
+                <li key={ticket.id} className="flex min-w-0 flex-col">
                   <TicketPass
+                    className="flex-1"
                     eventTitle={ticket.eventTitle}
                     tierLabel={ticket.tierLabel}
                     holderName={ticket.holderName}
@@ -698,7 +712,7 @@ export default function TicketsWalletView({
                         <Link
                           to="/e/$slug"
                           params={{ slug: ticket.eventSlug }}
-                          className="ev-btn inline-flex min-h-9 items-center justify-center rounded-full border border-[var(--ev-outline-variant)] bg-transparent px-3 py-1.5 text-xs font-medium text-[var(--ev-on-bg)] no-underline"
+                          className="ev-btn inline-flex min-h-11 items-center justify-center rounded-full border border-[var(--ev-outline-variant)] bg-transparent px-3 py-1.5 text-xs font-medium text-[var(--ev-on-bg)] no-underline sm:min-h-9"
                         >
                           Ver show
                           <span className="ev-sr-only"> {ticket.eventTitle}</span>

@@ -139,7 +139,7 @@
   --ev-dur-sheet: calc(360ms * var(--ev-motion-scale, 1));
 }
 
-@media (pointer: coarse) {
+@media (pointer: coarse), (max-width: 639px) {
   :root {
     --ev-target-min: 2.75rem; /* 44px touch targets */
   }
