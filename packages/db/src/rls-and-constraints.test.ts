@@ -564,6 +564,7 @@ describe("packages/db — Real PostgreSQL 17 Migrations, Anti-Oversell & Multi-T
       "0000_initial_schema",
       "0001_rls_and_roles",
       "0002_rls_hardening",
+      "0003_auth_and_webhook_rpcs",
     ]);
   });
 

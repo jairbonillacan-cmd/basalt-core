@@ -61,6 +61,66 @@ function isStaticAssetPath(pathname: string): boolean {
   );
 }
 
+function isApiProxyPath(pathname: string): boolean {
+  return pathname.startsWith("/api/") || pathname === "/.well-known/webauthn";
+}
+
+async function proxyToApiCore(request: Request, env?: StorefrontCacheEnv): Promise<Response> {
+  try {
+    if (env?.API_CORE && typeof env.API_CORE.fetch === "function") {
+      return await env.API_CORE.fetch(request);
+    }
+    const baseUrl = env?.PUBLIC_API_URL?.trim();
+    if (!baseUrl) {
+      return Response.json(
+        {
+          error: {
+            code: "API_CORE_UNAVAILABLE",
+            message: "api-core no está configurado en este entorno.",
+            retryable: true,
+          },
+        },
+        { status: 503, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } },
+      );
+    }
+    const incomingUrl = new URL(request.url);
+    const upstreamUrl = `${baseUrl.replace(/\/+$/, "")}${incomingUrl.pathname}${incomingUrl.search}`;
+    const headers = new Headers(request.headers);
+    headers.delete("host");
+    headers.delete("x-internal-purge-secret");
+    const method = request.method.toUpperCase();
+    const hasBody = method !== "GET" && method !== "HEAD";
+    const upstreamRes = await fetch(upstreamUrl, {
+      method,
+      headers,
+      redirect: "manual",
+      ...(hasBody ? { body: request.body } : {}),
+      signal: AbortSignal.timeout(8_000),
+    });
+    const resHeaders = new Headers(upstreamRes.headers);
+    resHeaders.set("X-Content-Type-Options", "nosniff");
+    if (!resHeaders.has("Cache-Control")) {
+      resHeaders.set("Cache-Control", "private, no-store");
+    }
+    return new Response(upstreamRes.body, {
+      status: upstreamRes.status,
+      statusText: upstreamRes.statusText,
+      headers: resHeaders,
+    });
+  } catch {
+    return Response.json(
+      {
+        error: {
+          code: "API_CORE_UNAVAILABLE",
+          message: "No se pudo conectar con api-core en este momento.",
+          retryable: true,
+        },
+      },
+      { status: 503, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } },
+    );
+  }
+}
+
 export default {
   async fetch(request: Request, env?: StorefrontCacheEnv): Promise<Response> {
     const url = new URL(request.url);
@@ -149,6 +209,12 @@ export default {
         { ok: true, ...report },
         { status: 200, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } },
       );
+    }
+
+    // 1b2. Proxy same-origin `/api/*` y `/.well-known/webauthn` hacia `api-core` (Service Binding RPC / PUBLIC_API_URL)
+    // Nunca pasa por Workers HTML Cache; preserva cookies HttpOnly y cabeceras de seguridad.
+    if (hostRoute.kind === "platform" && isApiProxyPath(pathname)) {
+      return proxyToApiCore(request, env);
     }
 
     // 1c. Solo GET/HEAD pasan por caché pública; el resto se delega ya validado el host y el tenant

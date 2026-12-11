@@ -107,13 +107,34 @@ export default class WorkflowsWorkerEntrypoint extends WorkerEntrypoint<Env> {
   }
 
   override async queue(batch: MessageBatch): Promise<void> {
-    if (batch.queue === "search-index-queue" || batch.queue === "eventos-search-index") {
+    const q = batch.queue;
+    if (
+      q === "search-index-queue" ||
+      q === "eventos-search-index" ||
+      q === "eventos-search-index-staging" ||
+      q === "eventos-search-index-prod"
+    ) {
       await handleSearchIndexBatch(batch, this.env);
-    } else if (batch.queue === "webhooks-queue" || batch.queue === "eventos-payment-webhooks") {
+    } else if (
+      q === "webhooks-queue" ||
+      q === "eventos-payment-webhooks" ||
+      q === "eventos-webhooks-staging" ||
+      q === "eventos-webhooks-prod"
+    ) {
       await handleWebhooksQueueBatch(batch, this.env);
-    } else if (batch.queue === "capi-attribution-queue" || batch.queue === "eventos-capi-attribution") {
+    } else if (
+      q === "capi-attribution-queue" ||
+      q === "eventos-capi-attribution" ||
+      q === "eventos-capi-attribution-staging" ||
+      q === "eventos-capi-attribution-prod"
+    ) {
       await handleCapiAttributionBatch(batch, this.env);
-    } else if (batch.queue === "waitlist-queue" || batch.queue === "eventos-waitlist") {
+    } else if (
+      q === "waitlist-queue" ||
+      q === "eventos-waitlist" ||
+      q === "eventos-waitlist-staging" ||
+      q === "eventos-waitlist-prod"
+    ) {
       await handleWaitlistQueueBatch(batch, this.env);
     } else {
       console.warn(

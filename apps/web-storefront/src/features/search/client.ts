@@ -217,14 +217,14 @@ export function searchStorefrontLocally(
 }
 
 export function resolveSearchApiBaseUrl(override?: string | null): string | null {
-  if (override !== undefined) return override?.trim() ? override.trim().replace(/\/+$/, "") : null;
+  if (override !== undefined) return override?.trim().replace(/\/+$/, "") || null;
   const envUrl =
     typeof import.meta !== "undefined" && typeof import.meta.env?.VITE_API_CORE_URL === "string"
-      ? import.meta.env.VITE_API_CORE_URL.trim()
+      ? import.meta.env.VITE_API_CORE_URL.trim().replace(/\/+$/, "")
       : "";
-  if (envUrl) return envUrl.replace(/\/+$/, "");
-  return typeof window !== "undefined" && window.location.hostname === "eventos.now"
-    ? "https://api.eventos.now"
+  if (envUrl) return envUrl;
+  return typeof window !== "undefined" && /^(staging\.)?eventos\.now$/.test(window.location.hostname)
+    ? window.location.origin
     : null;
 }
 
@@ -258,38 +258,30 @@ export async function fetchRemoteSearch(
   if (params.filterId.startsWith("window:")) url.searchParams.set("date_window", params.filterId.slice(7));
   if (params.limit) url.searchParams.set("limit", String(params.limit));
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 2_000);
-  const onAbort = () => controller.abort();
-  if (options.signal?.aborted) controller.abort();
-  else options.signal?.addEventListener("abort", onAbort, { once: true });
+  const timeoutSignal = AbortSignal.timeout(options.timeoutMs ?? 2_000);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
 
-  try {
-    const res = await (options.fetchImpl ?? fetch)(url.toString(), {
-      method: "GET",
-      headers: { Accept: "application/json" },
-      signal: controller.signal,
-    });
-    if (!res.ok) throw new Error(`Search HTTP ${res.status}`);
-    const json: unknown = await res.json();
-    if (!isRecord(json) || !Array.isArray(json.hits)) throw new Error("Invalid search payload");
-    const hitIds = json.hits.filter((h): h is { id: string } => isRecord(h) && typeof h.id === "string").map((h) => h.id);
-    const rawFacets = isRecord(json.facets) ? json.facets : {};
-    const engine = json.engine === "meilisearch" ? "meilisearch" : "sql_fallback";
-    return {
-      hitIds,
-      facets: {
-        cities: parseFacetList(rawFacets.cities),
-        categories: parseFacetList(rawFacets.categories),
-        windows: parseFacetList(rawFacets.windows),
-      },
-      total: typeof json.total === "number" ? json.total : hitIds.length,
-      engine,
-      degraded: json.degraded === true || engine === "sql_fallback",
-      processingTimeMs: typeof json.processingTimeMs === "number" ? json.processingTimeMs : 0,
-    };
-  } finally {
-    clearTimeout(timer);
-    options.signal?.removeEventListener("abort", onAbort);
-  }
+  const res = await (options.fetchImpl ?? fetch)(url.toString(), {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!res.ok) throw new Error(`Search HTTP ${res.status}`);
+  const json: unknown = await res.json();
+  if (!isRecord(json) || !Array.isArray(json.hits)) throw new Error("Invalid search payload");
+  const hitIds = json.hits.filter((h): h is { id: string } => isRecord(h) && typeof h.id === "string").map((h) => h.id);
+  const rawFacets = isRecord(json.facets) ? json.facets : {};
+  const engine = json.engine === "meilisearch" ? "meilisearch" : "sql_fallback";
+  return {
+    hitIds,
+    facets: {
+      cities: parseFacetList(rawFacets.cities),
+      categories: parseFacetList(rawFacets.categories),
+      windows: parseFacetList(rawFacets.windows),
+    },
+    total: typeof json.total === "number" ? json.total : hitIds.length,
+    engine,
+    degraded: json.degraded === true || engine === "sql_fallback",
+    processingTimeMs: typeof json.processingTimeMs === "number" ? json.processingTimeMs : 0,
+  };
 }

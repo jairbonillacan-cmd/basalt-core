@@ -62,6 +62,7 @@ describe("packages/db — Dual Hyperdrive & RLS context helpers", () => {
       "0000_initial_schema",
       "0001_rls_and_roles",
       "0002_rls_hardening",
+      "0003_auth_and_webhook_rpcs",
     ]);
     expect(schema.events).toBeDefined();
     expect(schema.ticketReleases).toBeDefined();

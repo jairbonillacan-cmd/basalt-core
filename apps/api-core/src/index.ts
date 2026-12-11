@@ -5,7 +5,22 @@
  * <-> RPS <-> Studio Events <-> Studio Finance <-> Staff Door <-> Catalog/Search/OG.
  */
 
+import type { AnyEventosPgDb } from "@eventos/db";
 import { WorkerEntrypoint } from "cloudflare:workers";
+import { createProductionOAuthAdapter } from "./adapters/oauth-providers";
+import {
+  createProductionKycVerifierAdapter,
+  createProductionPaymentOnboardingAdapter,
+} from "./adapters/onboarding-providers";
+import { publishToQueueIfBound } from "./adapters/queues-dispatcher";
+import {
+  isLocalDevOrTestEnv,
+  persistWebhookClaimAndSettleToPg,
+  readPublicCatalogFromPg,
+  readUserTicketsFromPg,
+  resolvePersistenceMode,
+  type InjectedPgHandles,
+} from "./persistence/pg-runtime";
 import {
   MoneyDomainError,
   ZERO_CENTS,
@@ -172,6 +187,10 @@ function errorResponse(
 
 const ALLOWED_DEV_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 const ALLOWED_PROD_ORIGINS = new Set(["https://eventos.now", "https://studio.eventos.now"]);
+const ALLOWED_STAGING_ORIGINS = new Set([
+  "https://staging.eventos.now",
+  "https://studio-staging.eventos.now",
+]);
 
 // RFC 8410 DER SubjectPublicKeyInfo prefix for raw 32-byte Ed25519 public key
 const ED25519_SPKI_PREFIX = new Uint8Array([
@@ -253,6 +272,7 @@ function resolveEnvironmentName(env: Env | undefined): string {
 function resolveCorsOrigin(origin: string | undefined, envName: string): string | null {
   if (!origin) return null;
   if (ALLOWED_PROD_ORIGINS.has(origin)) return origin;
+  if (envName === "staging" && ALLOWED_STAGING_ORIGINS.has(origin)) return origin;
   const isLocalDev = envName === "development" || envName === "test";
   if (isLocalDev && ALLOWED_DEV_ORIGIN_RE.test(origin)) return origin;
   return null;
@@ -534,18 +554,37 @@ export interface ApiCoreAppBundle {
   readonly turnstileReplayStore: InMemoryTurnstileReplayStore;
 }
 
-export function createApiCoreApp(): ApiCoreAppBundle {
+export interface CreateApiCoreAppOptions {
+  readonly seedDemoData?: boolean | undefined;
+  readonly enforceDbBindingInProd?: boolean | undefined;
+  readonly pgWriteDb?: AnyEventosPgDb | undefined;
+  readonly pgReadDb?: AnyEventosPgDb | undefined;
+  readonly boundEnv?: Env | undefined;
+}
+
+export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCoreAppBundle {
+  const seedDemoData = options.seedDemoData ?? true;
+  const enforceDbBindingInProd = options.enforceDbBindingInProd ?? false;
+  const injectedPg: InjectedPgHandles | undefined =
+    options.pgWriteDb || options.pgReadDb
+      ? { writeDb: options.pgWriteDb, readDb: options.pgReadDb }
+      : undefined;
+  const resolveBoundEnv = (): Env | undefined => options.boundEnv;
+
   const apiApp = new Hono<AppEnv>();
   const turnstileReplayStore = new InMemoryTurnstileReplayStore();
-  const authService = createAuthService({ turnstileReplayStore });
+  const authService = createAuthService({
+    turnstileReplayStore,
+    oauthAdapter: createProductionOAuthAdapter(resolveBoundEnv),
+  });
   const onboardingStore = createOnboardingStore();
   const checkoutStore = createCheckoutStore();
-  const crmStore = createCrmStore({ seedDemoData: true });
+  const crmStore = createCrmStore({ seedDemoData });
   const customDomainsStore = createCustomDomainsStore();
   const rpsStore = createRpsStore();
-  const seatLocksStore = createSeatLocksStore({ seedDemoData: true });
-  const studioEventsStore = createStudioEventsStore({ seedDemoData: true });
-  const studioFinanceStore = createStudioFinanceStore({ seedDemoData: true });
+  const seatLocksStore = createSeatLocksStore({ seedDemoData });
+  const studioEventsStore = createStudioEventsStore({ seedDemoData });
+  const studioFinanceStore = createStudioFinanceStore({ seedDemoData });
   const staffStore = createStaffStore();
   const waitlistResaleStore = createWaitlistResaleStore();
   const walletsStore = createWalletsStore();
@@ -621,8 +660,9 @@ export function createApiCoreApp(): ApiCoreAppBundle {
     return keyMaterial;
   };
 
-  // Sembrar organizaciones canónicas del catálogo en onboardingStore, authService y checkoutStore
+  // Sembrar organizaciones canónicas del catálogo SOLO en development/test (NUNCA en staging/production)
   const nowSeedIso = "2026-12-01T12:00:00.000Z";
+  if (seedDemoData) {
   const seedCatalog = queryCatalog({ includePast: true });
   const allSeedEvents = [...seedCatalog.events, ...seedCatalog.pastEvents];
   const seenOrgIds = new Set<string>();
@@ -712,6 +752,7 @@ export function createApiCoreApp(): ApiCoreAppBundle {
     allowTransfer: true,
     keyVersion: 1,
   });
+  } // end if (seedDemoData)
 
   const syncOrgCrossSlice = (org: OnboardingOrganizationRecord): void => {
     checkoutStore.upsertOrganization(org);
@@ -858,6 +899,36 @@ export function createApiCoreApp(): ApiCoreAppBundle {
       holdsController?.getEventById(event.eventId) ??
       studioEventsStore.getEventById(event.eventId);
     const eventTitle = hold?.eventTitle ?? eventInfo?.title ?? "Evento eventos.now";
+
+    if (event.gateway === "stripe_connect" || event.gateway === "mercadopago") {
+      const pgProvider = event.gateway === "stripe_connect" ? "stripe" : "mercadopago";
+      try {
+        const pgOutcome = await persistWebhookClaimAndSettleToPg(env, injectedPg, {
+          provider: pgProvider,
+          externalEventId: `order_paid:${event.orderId}:${event.externalTxId}`,
+          eventType: "order.paid",
+          orderId: event.orderId,
+          gatewayIntentId: event.externalTxId,
+          paidAtIso: event.paidAt,
+        });
+        // HIGH-4: Multi-isolate idempotency short-circuit — if already claimed in PG17, never mint duplicate tickets
+        if (pgOutcome.persisted && !pgOutcome.newlyClaimed) {
+          return;
+        }
+      } catch (err) {
+        if (!isLocalDev) {
+          throw err;
+        }
+      }
+    }
+    await publishToQueueIfBound(env, "CAPI_QUEUE", {
+      type: "purchase",
+      orderId: event.orderId,
+      eventId: event.eventId,
+      organizationId: event.organizationId,
+      buyerTotalCents: event.buyerTotalCents.toString(),
+      occurredAtIso: event.paidAt,
+    }).catch(() => undefined);
     const buyerName = event.buyerName ?? order?.buyerName ?? "Asistente";
     const buyerEmailNormalized = (event.buyerEmail ?? order?.buyerEmail ?? "guest@eventos.now")
       .trim()
@@ -1296,14 +1367,43 @@ export function createApiCoreApp(): ApiCoreAppBundle {
       ok: true,
       service: "eventos-api-core",
       environment: resolveEnvironmentName(c.env),
+      persistence: resolvePersistenceMode(c.env, injectedPg),
+      seedDemoData,
       request_id: c.get("requestId"),
     }),
   );
 
+  // Fail-closed persistence guard: in staging/production without HYPERDRIVE_WRITE, reject state-mutating calls with 503
+  apiApp.use("/api/*", async (c, next) => {
+    const method = c.req.method.toUpperCase();
+    const path = new URL(c.req.url).pathname;
+    const isMutating =
+      method === "POST" ||
+      method === "PUT" ||
+      method === "PATCH" ||
+      method === "DELETE" ||
+      (method === "GET" && (path.startsWith("/api/v1/auth/oauth/") || path.endsWith("/callback")));
+    if (
+      enforceDbBindingInProd &&
+      isMutating &&
+      path !== "/api/v1/fees/simulate" &&
+      resolvePersistenceMode(c.env, injectedPg) === "unconfigured"
+    ) {
+      return errorResponse(
+        c,
+        503,
+        "DB_BINDING_MISSING",
+        "Persistencia PostgreSQL (HYPERDRIVE_WRITE) no configurada para este entorno.",
+        true,
+      );
+    }
+    await next();
+  });
+
   apiApp.get("/api/v1/me/summary", createMeSummaryHandler(authService));
 
   // AUD1-07: GET /api/v1/me/tickets — Boletos canónicos emitidos al usuario autenticado (Cache-Control: private, no-store)
-  apiApp.get("/api/v1/me/tickets", requireAuth(authService), (c) => {
+  apiApp.get("/api/v1/me/tickets", requireAuth(authService), async (c) => {
     const user = c.get("authUser");
     if (!user) {
       return errorResponse(c, 401, "AUTH_REQUIRED", "Sesión autenticada requerida.", false);
@@ -1328,6 +1428,28 @@ export function createApiCoreApp(): ApiCoreAppBundle {
         readonly updatedAtIso: string;
       }
     >();
+
+    const pgTickets = await readUserTicketsFromPg(c.env, injectedPg, user.id).catch(() => null);
+    if (pgTickets) {
+      for (const pgRec of pgTickets) {
+        byId.set(pgRec.ticketId, {
+          ticketId: pgRec.ticketId,
+          orderId: pgRec.orderId,
+          orderCode: pgRec.serialCode,
+          eventId: pgRec.eventId,
+          eventTitle: pgRec.eventTitle,
+          tierName: pgRec.tierName,
+          seatLabel: null,
+          holderName: pgRec.holderName,
+          status: pgRec.status,
+          keyVersion: pgRec.qrKeyVersion,
+          qrNonce: pgRec.serialCode,
+          qrPayload: `evn:v1:${pgRec.eventId}:${pgRec.ticketId}`,
+          issuedAtIso: pgRec.createdAtIso,
+          updatedAtIso: pgRec.createdAtIso,
+        });
+      }
+    }
 
     for (const rec of issuedTicketsById.values()) {
       if (
@@ -1424,6 +1546,8 @@ export function createApiCoreApp(): ApiCoreAppBundle {
     createOrgsOnboardingRoutes({
       authService,
       store: onboardingStore,
+      paymentAdapter: createProductionPaymentOnboardingAdapter(resolveBoundEnv),
+      kycAdapter: createProductionKycVerifierAdapter(resolveBoundEnv),
       onOrganizationChanged: syncOrgCrossSlice,
       onPaymentAccountChanged: (acct) => {
         checkoutStore.upsertPaymentAccount(acct);
@@ -1695,6 +1819,52 @@ export function createApiCoreApp(): ApiCoreAppBundle {
     }),
   );
 
+  // Live PostgreSQL 17 catalog read endpoint (HYPERDRIVE_READ, zero NOW(), falls back cleanly in dev memory mode)
+  apiApp.get("/api/v1/catalog/live", async (c) => {
+    const citySlug = c.req.query("city")?.trim() || undefined;
+    const categorySlug = c.req.query("category")?.trim() || undefined;
+    const includePast = c.req.query("includePast") === "true";
+    const pgRows = await readPublicCatalogFromPg(c.env, injectedPg, {
+      ...(citySlug ? { citySlug } : {}),
+      ...(categorySlug ? { categorySlug } : {}),
+      includePast,
+    });
+    if (pgRows) {
+      c.header("Cache-Control", "public, s-maxage=60, stale-while-revalidate=300");
+      return c.json({
+        source: "postgresql_17",
+        events: pgRows.map((row) => ({
+          id: row.id,
+          slug: row.slug,
+          title: row.title,
+          subtitle: row.subtitle,
+          categorySlug: row.categorySlug,
+          citySlug: row.citySlug,
+          cityLabel: row.cityLabel,
+          venueName: row.venueName,
+          startsAtIso: row.startsAtIso,
+          endsAtIso: row.endsAtIso,
+          status: row.status,
+          minPriceCents: Number(row.minPriceCents),
+          organizer: {
+            id: row.organizationId,
+            slug: row.organizerSlug,
+            name: row.organizerName,
+            trustTier: row.organizerTrustTier,
+          },
+        })),
+        total: pgRows.length,
+      });
+    }
+    const fallback = queryCatalog({
+      ...(citySlug ? { city: citySlug } : {}),
+      ...(categorySlug ? { category: categorySlug } : {}),
+      includePast,
+    });
+    c.header("Cache-Control", "public, s-maxage=60, stale-while-revalidate=300");
+    return c.json({ source: "catalog_memory", events: fallback.events, total: fallback.events.length });
+  });
+
   apiApp.route(
     "/api/v1/catalog",
     createCatalogRoutes({
@@ -1748,17 +1918,27 @@ export function createApiCoreApp(): ApiCoreAppBundle {
   };
 }
 
-let cachedDefaultBundle: ApiCoreAppBundle | null = null;
+const cachedBundlesByEnv = new Map<string, ApiCoreAppBundle>();
 
 /**
  * Inicialización diferida dentro del request handler (regla estricta de Cloudflare Workers:
  * prohibido invocar `crypto.getRandomValues` / `generateUuidV7` en global module scope).
+ * Desactiva `seedDemoData` automáticamente fuera de `development`/`test`.
  */
-function getDefaultBundle(): ApiCoreAppBundle {
-  if (!cachedDefaultBundle) {
-    cachedDefaultBundle = createApiCoreApp();
+function getDefaultBundle(env?: Env): ApiCoreAppBundle {
+  const envName = resolveEnvironmentName(env);
+  const existing = cachedBundlesByEnv.get(envName);
+  if (existing) {
+    return existing;
   }
-  return cachedDefaultBundle;
+  const isLocal = isLocalDevOrTestEnv(envName);
+  const bundle = createApiCoreApp({
+    seedDemoData: isLocal,
+    enforceDbBindingInProd: !isLocal,
+    boundEnv: env,
+  });
+  cachedBundlesByEnv.set(envName, bundle);
+  return bundle;
 }
 
 export const app = {
@@ -1767,13 +1947,13 @@ export const app = {
     env?: Env,
     executionCtx?: ExecutionContext,
   ): Response | Promise<Response> {
-    return getDefaultBundle().app.fetch(request, env, executionCtx);
+    return getDefaultBundle(env).app.fetch(request, env, executionCtx);
   },
 };
 
 export default class ApiCoreEntrypoint extends WorkerEntrypoint<Env> {
   override fetch(request: Request): Response | Promise<Response> {
-    return getDefaultBundle().app.fetch(request, this.env, this.ctx);
+    return getDefaultBundle(this.env).app.fetch(request, this.env, this.ctx);
   }
 
   async simulateFees(rawInput: unknown): Promise<FeeBreakdownDto> {

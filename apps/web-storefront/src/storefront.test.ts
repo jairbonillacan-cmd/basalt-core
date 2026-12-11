@@ -575,4 +575,75 @@ describe("apps/web-storefront - Track D security remediations (AUD3-07, AUD3-08,
     );
     expect(explicitDevRes.status).toBe(200);
   });
+
+  it("proxies same-origin /api/* to API_CORE service binding preserving Set-Cookie without touching HTML cache", async () => {
+    installInMemoryCaches();
+    let forwardedCookie: string | null = null;
+    const apiCoreStub = {
+      async fetch(req: Request): Promise<Response> {
+        forwardedCookie = req.headers.get("cookie");
+        return Response.json(
+          { authenticated: true, activeTicketsCount: 2, organizations: [] },
+          {
+            status: 200,
+            headers: {
+              "Cache-Control": "private, no-store",
+              "Set-Cookie": "ev_session=ok; HttpOnly; SameSite=Lax; Path=/",
+            },
+          },
+        );
+      },
+    };
+
+    const res = await storefrontServer.fetch(
+      new Request("https://staging.eventos.now/api/v1/me/summary", {
+        headers: { Cookie: "ev_session=abc123" },
+      }),
+      { ENVIRONMENT: "staging", API_CORE: apiCoreStub },
+    );
+    expect(res.status).toBe(200);
+    expect(forwardedCookie).toBe("ev_session=abc123");
+    expect(res.headers.get("Set-Cookie")).toContain("ev_session=ok");
+    expect(mockHandlerFetch).not.toHaveBeenCalled();
+
+    // Unconfigured API returns fail-closed 503 JSON
+    const offlineRes = await storefrontServer.fetch(
+      new Request("https://staging.eventos.now/api/v1/me/summary"),
+      { ENVIRONMENT: "staging" },
+    );
+    expect(offlineRes.status).toBe(503);
+    const offlineJson = (await offlineRes.json()) as { error: { code: string } };
+    expect(offlineJson.error.code).toBe("API_CORE_UNAVAILABLE");
+
+    // MEDIUM-1 regression: PUBLIC_API_URL fallback strips x-internal-purge-secret and enforces redirect: "manual"
+    let capturedRedirect: RequestRedirect | undefined;
+    let capturedPurgeSecret: string | null = "not-checked";
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (_input, init) => {
+      capturedRedirect = init?.redirect;
+      const hdrs = new Headers(init?.headers);
+      capturedPurgeSecret = hdrs.get("x-internal-purge-secret");
+      return new Response(null, {
+        status: 302,
+        headers: { Location: "https://accounts.google.com/o/oauth2/v2/auth" },
+      });
+    };
+    try {
+      const redirectRes = await storefrontServer.fetch(
+        new Request("https://staging.eventos.now/api/v1/auth/oauth/google/start", {
+          headers: {
+            Cookie: "ev_session=abc123",
+            "x-internal-purge-secret": "must-be-stripped",
+          },
+        }),
+        { ENVIRONMENT: "staging", PUBLIC_API_URL: "https://api-staging.eventos.now" },
+      );
+      expect(redirectRes.status).toBe(302);
+      expect(redirectRes.headers.get("Location")).toBe("https://accounts.google.com/o/oauth2/v2/auth");
+      expect(capturedRedirect).toBe("manual");
+      expect(capturedPurgeSecret).toBeNull();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

@@ -26,6 +26,12 @@ const ALLOWED_PROD_ORIGINS = new Set<string>([
   "https://api.eventos.now",
 ]);
 
+const ALLOWED_STAGING_ORIGINS = new Set<string>([
+  "https://staging.eventos.now",
+  "https://studio-staging.eventos.now",
+  "https://api-staging.eventos.now",
+]);
+
 const LOCAL_DEV_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?$/;
 
 export interface SessionConfig {
@@ -51,6 +57,7 @@ export function isAllowedOrigin(
   // Exigir coincidencia exacta del origen serializado (sin path, query ni credenciales)
   if (parsed.origin !== origin) return false;
   if (ALLOWED_PROD_ORIGINS.has(origin)) return true;
+  if (environment === "staging" && ALLOWED_STAGING_ORIGINS.has(origin)) return true;
   if (extraAllowedOrigins?.includes(origin)) return true;
 
   // Fuera de development/test jamás aceptar localhost ni 127.0.0.1 (fail-closed en prod/staging/preview)
@@ -129,7 +136,8 @@ export function buildSetCookieHeader(input: {
 
 export function resolveCookieDomain(environment: string, explicitDomain?: string): string | undefined {
   if (explicitDomain) return explicitDomain;
-  return environment === "development" || environment === "test" ? undefined : ".eventos.now";
+  // MEDIUM-2: Only production scopes cookies to .eventos.now; staging/dev/test stay strictly host-only
+  return environment === "production" ? ".eventos.now" : undefined;
 }
 
 async function signSessionToken(

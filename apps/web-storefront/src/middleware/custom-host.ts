@@ -30,6 +30,10 @@ export const PLATFORM_CANONICAL_HOSTS: ReadonlySet<string> = new Set([
   "www.eventos.now",
 ]);
 
+const STAGING_PLATFORM_HOSTS: ReadonlySet<string> = new Set([
+  "staging.eventos.now",
+]);
+
 const PLATFORM_TURNSTILE_HOSTS: ReadonlySet<string> = new Set([
   "eventos.now",
   "www.eventos.now",
@@ -662,9 +666,14 @@ export function resolveCustomHostRequest(
 
   const { hostname, isLocalDevHost } = parsedHost;
   const allowLocalDev = isLocalDevAllowed(options.environment);
+  const isStagingEnv = (options.environment ?? "").trim().toLowerCase() === "staging";
 
   // 1. Dominios principales de plataforma -> passthrough intacto
-  if (PLATFORM_CANONICAL_HOSTS.has(hostname) || (isLocalDevHost && allowLocalDev)) {
+  if (
+    PLATFORM_CANONICAL_HOSTS.has(hostname) ||
+    (isStagingEnv && STAGING_PLATFORM_HOSTS.has(hostname)) ||
+    (isLocalDevHost && allowLocalDev)
+  ) {
     return {
       kind: "platform",
       hostname,

@@ -5,6 +5,7 @@
  * en desarrollo/pruebas genera un secreto efímero CSPRNG de 256 bits por instancia.
  */
 
+import { createProductionOtpDelivery } from "../adapters/otp-delivery";
 import type { TurnstileReplayStore } from "../middleware/turnstile";
 import { emitSafeAuditLog, randomBase64Url } from "./crypto";
 import {
@@ -150,6 +151,9 @@ export function createAuthService(options: AuthServiceOptions = {}): AuthService
         const allowedStorefrontOrigins = new Set<string>([
           "https://eventos.now",
           "https://studio.eventos.now",
+          ...(environment === "staging"
+            ? ["https://staging.eventos.now", "https://studio-staging.eventos.now"]
+            : []),
           ...(isLocalDev ? ["http://localhost:3000", "http://127.0.0.1:3000"] : []),
           ...(options.extraAllowedOrigins ?? []),
         ]);
@@ -183,6 +187,8 @@ export function createAuthService(options: AuthServiceOptions = {}): AuthService
 
   const resolveOtpDelivery = (env?: Env): OtpDeliveryAdapter | null => {
     if (hasConfiguredOtpDelivery) return otpDelivery;
+    const prodAdapter = createProductionOtpDelivery(env);
+    if (prodAdapter) return prodAdapter;
     const cfg = resolveConfig(env);
     if (cfg.environment === "development" || cfg.environment === "test") {
       return otpDelivery;

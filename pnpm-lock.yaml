@@ -208,6 +208,9 @@ importers:
 
   apps/api-core:
     dependencies:
+      '@eventos/db':
+        specifier: workspace:*
+        version: link:../../packages/db
       '@eventos/ticketing-domain':
         specifier: workspace:*
         version: link:../../packages/ticketing-domain

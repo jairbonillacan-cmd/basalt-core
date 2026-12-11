@@ -185,6 +185,12 @@ export function resolveApiCoreBaseUrl(): string {
   if (typeof configured === "string" && configured.trim().length > 0) {
     return configured.trim().replace(/\/$/, "");
   }
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname;
+    if (host === "studio.eventos.now") return "https://api.eventos.now";
+    if (host === "studio-staging.eventos.now") return "https://api-staging.eventos.now";
+    if (host === "localhost" || host === "127.0.0.1") return "http://127.0.0.1:8787";
+  }
   return "";
 }
 

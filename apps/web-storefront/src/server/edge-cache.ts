@@ -12,6 +12,8 @@ const MAX_TRACKED_URLS_PER_TAG = 1024;
 export interface StorefrontCacheEnv {
   readonly ENVIRONMENT?: string | undefined;
   readonly CACHE_PURGE_SECRET?: string | undefined;
+  readonly PUBLIC_API_URL?: string | undefined;
+  readonly API_CORE?: { fetch(request: Request): Promise<Response> } | undefined;
 }
 
 export type PurgeAuthResult =
