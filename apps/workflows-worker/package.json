@@ -11,6 +11,7 @@
     "cf-typegen": "wrangler types"
   },
   "dependencies": {
+    "@eventos/db": "workspace:*",
     "@eventos/ticketing-domain": "workspace:*"
   },
   "devDependencies": {

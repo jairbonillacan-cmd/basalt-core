@@ -5,6 +5,10 @@
 
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { handleCapiAttributionBatch } from "./capi/capi-consumer";
+import {
+  runNightlyReconciliationCron,
+  runSpeiExpirationCron,
+} from "./crons/pg-crons";
 import { handleSearchIndexBatch } from "./consumers/search";
 import { handleWaitlistQueueBatch } from "./consumers/waitlist";
 import {
@@ -68,31 +72,17 @@ export default class WorkflowsWorkerEntrypoint extends WorkerEntrypoint<Env> {
   override async scheduled(controller: ScheduledController): Promise<void> {
     const scheduledTimeIso = new Date(controller.scheduledTime).toISOString();
     if (controller.cron === "*/5 * * * *") {
-      // Expiración periódica de órdenes SPEI vencidas (cada 5 min)
-      console.info(
-        JSON.stringify({
-          service: "eventos-workflows-worker",
-          domain: "cron.spei_expiration",
-          event: "cron.spei_expiration.executed",
-          cron: controller.cron,
-          scheduledTimeIso,
-          environment: this.env.ENVIRONMENT,
-        }),
-      );
+      await runSpeiExpirationCron({
+        env: this.env,
+        scheduledTimeIso,
+      });
       return;
     }
     if (controller.cron === "0 10 * * *") {
-      // Reconciliación nocturna (04:00 AM CDMX / 10:00 UTC)
-      console.info(
-        JSON.stringify({
-          service: "eventos-workflows-worker",
-          domain: "cron.nightly_reconciliation",
-          event: "cron.nightly_reconciliation.executed",
-          cron: controller.cron,
-          scheduledTimeIso,
-          environment: this.env.ENVIRONMENT,
-        }),
-      );
+      await runNightlyReconciliationCron({
+        env: this.env,
+        scheduledTimeIso,
+      });
       return;
     }
     console.warn(

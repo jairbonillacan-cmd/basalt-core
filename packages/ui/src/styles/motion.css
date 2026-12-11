@@ -1089,6 +1089,10 @@ input[type="range"].ev-slider::-moz-range-thumb { inline-size: var(--ev-slider-t
   .ev-tilt-card::after { display: none; }
 }
 
+:root[data-reduced-motion="true"] *,
+:root[data-motion="studio"] * {
+  transition-duration: 0ms !important;
+}
 :root[data-reduced-motion="true"] :where(.ev-ambient-blob-a, .ev-ambient-blob-b, .ev-shimmer::after, .ev-live-ping, .ev-skeleton-host[aria-busy="true"] .ev-skel-target),
 :root[data-motion="studio"] :where(.ev-ambient-blob-a, .ev-ambient-blob-b, .ev-live-ping) {
   animation: none !important;

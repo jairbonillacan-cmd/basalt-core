@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev --port 3000",
-    "build": "vite build",
+    "build": "vite build && node -e \"import('node:fs').then((fs)=>fs.rmSync('.cloudflare/state/v3/cache',{recursive:true,force:true}))\"",
     "preview": "vite preview --port 3000",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

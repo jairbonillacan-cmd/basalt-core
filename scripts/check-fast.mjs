@@ -76,17 +76,23 @@ if (isCi || cpuCount <= 4) {
   ]);
   results = [...staticResults, typecheckResult, testResult];
 } else {
-  results = await Promise.all([
+  const staticAndTypecheck = await Promise.all([
     runBin("depcruise", "depcruise", ["--config", ".dependency-cruiser.cjs", ...depTargets]),
     runBin("eslint", "eslint", ["."]),
-    runBin("turbo(typecheck+test)", "turbo", [
+    runBin("turbo(typecheck)", "turbo", [
       "run",
       "typecheck",
-      "test",
       "--output-logs=errors-only",
       `--concurrency=${localConcurrency}`,
     ]),
   ]);
+  const testResult = await runBin("turbo(test)", "turbo", [
+    "run",
+    "test",
+    "--output-logs=errors-only",
+    `--concurrency=${Math.min(3, localConcurrency)}`,
+  ]);
+  results = [...staticAndTypecheck, testResult];
 }
 
 let failed = false;

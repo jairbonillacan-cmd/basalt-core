@@ -2,6 +2,10 @@ import { createExecutionContext, env, SELF } from "cloudflare:test";
 import { generateUuidV7 } from "@eventos/ticketing-domain";
 import { describe, expect, it } from "vitest";
 import WorkflowsWorkerEntrypoint from "./index";
+import {
+  runNightlyReconciliationCron,
+  runSpeiExpirationCron,
+} from "./crons/pg-crons";
 
 describe("apps/workflows-worker - Golden Path GP-4 (Workflows + Crons)", () => {
   it(
@@ -132,7 +136,7 @@ describe("apps/workflows-worker - Golden Path GP-4 (Workflows + Crons)", () => {
     await worker.queue(unknownBatch);
     expect(retriedAll).toBe(true);
 
-    // Crons oficiales ejecutan sin error
+    // Crons oficiales ejecutan sin error en development sin HYPERDRIVE_WRITE
     await worker.scheduled({
       cron: "*/5 * * * *",
       scheduledTime: Date.now(),
@@ -143,5 +147,20 @@ describe("apps/workflows-worker - Golden Path GP-4 (Workflows + Crons)", () => {
       scheduledTime: Date.now(),
       noRetry() {},
     });
+
+    // Fail-closed: en staging/production sin HYPERDRIVE_WRITE, ambos crons DEBEN rechazar con DB_BINDING_MISSING
+    const stagingNoDbEnv: Env = Object.assign({}, env, { ENVIRONMENT: "staging" as const });
+    await expect(
+      runSpeiExpirationCron({
+        env: stagingNoDbEnv,
+        scheduledTimeIso: "2027-06-01T12:00:00.000Z",
+      }),
+    ).rejects.toThrow("DB_BINDING_MISSING");
+    await expect(
+      runNightlyReconciliationCron({
+        env: stagingNoDbEnv,
+        scheduledTimeIso: "2027-06-01T10:00:00.000Z",
+      }),
+    ).rejects.toThrow("DB_BINDING_MISSING");
   });
 });
