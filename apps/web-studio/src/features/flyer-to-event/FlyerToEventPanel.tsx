@@ -721,11 +721,11 @@ export function FlyerToEventPanel({ onDraftCreated }: FlyerToEventPanelProps = {
                 {state.organizationName}
               </span>
             </Chip>
-            <Chip tone="success" mono>
-              RF-14 · Vision &lt;5s
+            <Chip tone="success">
+              Extracción rápida &lt;5s
             </Chip>
-            <Chip tone="neutral" mono>
-              Studio 0ms · Cents BIGINT
+            <Chip tone="neutral">
+              Precios exactos MXN
             </Chip>
           </div>
           <h1
@@ -774,7 +774,7 @@ export function FlyerToEventPanel({ onDraftCreated }: FlyerToEventPanelProps = {
             {formatIntegerCount(state.draft.latencyMs)} ms
           </p>
           <p className="ev-tabular m-0 text-xs text-[var(--ev-secondary)]">
-            Presupuesto RF-14: &lt;5,000 ms · Confianza{" "}
+            Meta operativa: &lt;5,000 ms · Confianza{" "}
             {Math.round(state.draft.confidenceScore * 100)}%
           </p>
         </Surface>
@@ -900,7 +900,7 @@ export function FlyerToEventPanel({ onDraftCreated }: FlyerToEventPanelProps = {
                 maxLength={600}
                 value={hintText}
                 onChange={(e) => setHintText(e.target.value)}
-                hint="Aislado bajo <untrusted_hint> y sanitizado contra HTML/prompt-injection antes de la extracción."
+                hint="Texto opcional sanitizado automáticamente antes de analizar el flyer."
                 placeholder="Ej. Festival Solaris Querétaro · Fase 1 $850.50 MXN · Fase 2 $1,200"
               />
 

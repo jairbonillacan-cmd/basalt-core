@@ -123,7 +123,7 @@ export const CRM_FILTER_STATUS_OPTIONS: readonly SelectOption[] = [
 ] as const;
 
 const SEED_ORG_ID = "019b04a2-8c1e-7a21-b410-9f4a20260011";
-const SEED_ORG_NAME = "Solaris Live";
+const SEED_ORG_NAME = "Solaris MX";
 const MAX_VISIBLE_TAGS = 3;
 const CONTROL_CHAR_RE = /[\r\n\0]/;
 
@@ -432,7 +432,7 @@ export function dispatchStudioCampaignInState(
     id: nextCrmLocalId("aud"),
     action: "crm.campaign_dispatched",
     entityId: campaignId,
-    summary: `${channelLabel}: ${formatIntegerCount(campaign.sentCount)} enviados, ${formatIntegerCount(campaign.suppressedCount)} suprimidos LFPDPPP, ${formatCreditCount(campaign.creditsCharged)} cobrados.`,
+    summary: `${channelLabel}: ${formatIntegerCount(campaign.sentCount)} ${campaign.sentCount === 1 ? "enviado" : "enviados"}, ${formatIntegerCount(campaign.suppressedCount)} ${campaign.suppressedCount === 1 ? "suprimido" : "suprimidos"} LFPDPPP, ${formatCreditCount(campaign.creditsCharged)} cobrados.`,
     occurredAtIso: nowIso,
   };
 

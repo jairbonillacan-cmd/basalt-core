@@ -23,7 +23,6 @@ export default function EventOrganizerSection({ detail }: EventOrganizerSectionP
           prefix="Organizado por"
           href={`/o/${event.organizer.slug}`}
         />
-        <TrustTierBadge tier={event.organizer.trustTier} variant="pill" />
       </div>
 
       <p
@@ -48,11 +47,11 @@ export default function EventOrganizerSection({ detail }: EventOrganizerSectionP
       <div className="space-y-2.5">
         <Details
           groupName="event-faq"
-          summary="¿Cómo funciona el bloqueo atómico de 10 minutos?"
+          summary="¿Cómo funciona la reserva garantizada de 10 minutos?"
         >
-          Al presionar «Reservar lugares (10 min)», nuestro coordinador en Edge aparta tu inventario
-          de forma exclusiva durante 10:00 minutos sin sobreventa. Si no completas el pago a tiempo,
-          los boletos se liberan automáticamente al catálogo.
+          Al presionar «Reservar lugares (10 min)», apartamos tus boletos de forma exclusiva
+          durante 10:00 minutos sin sobreventa. Si no completas el pago a tiempo, los lugares se
+          liberan automáticamente al catálogo.
         </Details>
         <Details groupName="event-faq" summary="Transparencia PROFECO y reembolsos directos">
           El cargo nominal del boleto se liquida directamente a la cuenta conectada de{" "}

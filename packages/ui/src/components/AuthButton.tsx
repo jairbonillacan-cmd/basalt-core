@@ -68,7 +68,7 @@ export function AuthButton({
   onClick,
   ...rest
 }: AuthButtonProps) {
-  const isHighContrast = provider === "apple" || provider === "passkey";
+  const isPrimaryMethod = provider === "passkey";
 
   return (
     <button
@@ -81,11 +81,9 @@ export function AuthButton({
       }}
       className={cn(
         "ev-btn min-h-12 w-full rounded-full px-5 py-2.5 text-sm font-semibold",
-        provider === "google"
-          ? "border border-[var(--ev-outline-variant)] bg-white text-[#17171b] shadow-[var(--ev-shadow-xs)]"
-          : isHighContrast
-            ? "bg-[var(--ev-primary)] text-[var(--ev-on-primary)]"
-            : "border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] text-[var(--ev-on-bg)]",
+        isPrimaryMethod
+          ? "bg-[var(--ev-primary)] text-[var(--ev-on-primary)] shadow-[var(--ev-shadow-xs)]"
+          : "border border-[var(--ev-outline)] bg-[var(--ev-surface)] text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface-high)]",
         className,
       )}
       {...rest}

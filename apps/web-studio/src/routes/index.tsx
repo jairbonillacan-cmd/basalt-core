@@ -17,10 +17,16 @@ import {
   type StudioOrderItem,
 } from "../features/studio/studio-data";
 
+const ES_PLURAL_RULES = new Intl.PluralRules("es-MX");
+
+function pluralizeEs(count: number, singular: string, plural: string): string {
+  return `${formatIntegerCount(count)} ${ES_PLURAL_RULES.select(count) === "one" ? singular : plural}`;
+}
+
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
-      { title: "Promoter Studio — Dashboard Operativo 0ms | eventos.now" },
+      { title: "Promoter Studio — Dashboard Operativo | eventos.now" },
       { name: "robots", content: "noindex, nofollow" },
     ],
   }),
@@ -189,8 +195,8 @@ function StudioDashboardPage() {
         <div className="min-w-0 flex-1 space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
             <Chip tone="neutral">{organization.displayName}</Chip>
-            <Chip tone="success" mono>
-              Studio 0ms
+            <Chip tone="success" liveDot>
+              Operación en vivo
             </Chip>
           </div>
           <h1
@@ -200,10 +206,8 @@ function StudioDashboardPage() {
             Promoter Studio
           </h1>
           <p className="m-0 max-w-2xl text-sm text-[var(--ev-secondary)]">
-            Panel operativo aislado con respuesta instantánea{" "}
-            <code className="font-mono text-xs text-[var(--ev-on-bg)]">0ms</code> (
-            <code className="font-mono text-xs text-[var(--ev-on-bg)]">data-motion="studio"</code>)
-            para gestionar eventos, fases, cortesías CSV, enlaces RP y bitácora inmutable.
+            Panel operativo de alta velocidad para gestionar eventos, fases de precios, cortesías
+            CSV, enlaces de promotores RP y bitácora de auditoría.
           </p>
         </div>
 
@@ -254,7 +258,11 @@ function StudioDashboardPage() {
             {formatMxnCents(kpis.grossSalesCents)}
           </p>
           <p className="ev-tabular m-0 text-xs text-[var(--ev-secondary)]">
-            {formatIntegerCount(kpis.activeEventsCount)} eventos publicados activos
+            {pluralizeEs(
+              kpis.activeEventsCount,
+              "evento publicado activo",
+              "eventos publicados activos",
+            )}
           </p>
         </Surface>
 
@@ -267,7 +275,7 @@ function StudioDashboardPage() {
             {formatMxnCents(kpis.organizerNetCents)}
           </p>
           <p className="m-0 text-xs text-[var(--ev-secondary)]">
-            Cobro directo no custodio (centavos exactos)
+            Cobro directo no custodio en MXN
           </p>
         </Surface>
 
@@ -280,7 +288,7 @@ function StudioDashboardPage() {
             {formatIntegerCount(kpis.ticketsSold)}
           </p>
           <p className="ev-tabular m-0 text-xs text-[var(--ev-secondary)]">
-            +{formatIntegerCount(kpis.courtesiesIssued)} cortesías QR Ed25519
+            +{pluralizeEs(kpis.courtesiesIssued, "cortesía QR", "cortesías QR")}
           </p>
         </Surface>
 
@@ -293,7 +301,8 @@ function StudioDashboardPage() {
             {formatMxnCents(kpis.rpAttributedCents)}
           </p>
           <p className="ev-tabular m-0 text-xs text-[var(--ev-secondary)]">
-            Comisión RP: {formatMxnCents(kpis.rpCommissionCents)} · {rpLinks.length} enlaces
+            Comisión RP: {formatMxnCents(kpis.rpCommissionCents)} ·{" "}
+            {pluralizeEs(rpLinks.length, "enlace", "enlaces")}
           </p>
         </Surface>
       </section>
@@ -338,7 +347,7 @@ function StudioDashboardPage() {
               Órdenes recientes y RPs activos
             </h2>
             <Chip tone="neutral" mono>
-              {formatIntegerCount(orders.length)} órdenes
+              {pluralizeEs(orders.length, "orden", "órdenes")}
             </Chip>
           </div>
 
@@ -385,10 +394,10 @@ function StudioDashboardPage() {
               id="studio-audit-logs-heading"
               className="m-0 text-lg font-bold text-[var(--ev-on-bg)]"
             >
-              Bitácora inmutable (audit_logs)
+              Bitácora de auditoría
             </h2>
             <Chip tone="neutral" mono>
-              {formatIntegerCount(auditLogs.length)} eventos
+              {pluralizeEs(auditLogs.length, "registro", "registros")}
             </Chip>
           </div>
 

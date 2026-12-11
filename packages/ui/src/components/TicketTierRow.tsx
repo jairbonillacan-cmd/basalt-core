@@ -1,7 +1,7 @@
 import { type ReactNode } from "react";
 import { ChevronDown, Plus, Ticket } from "lucide-react";
 import { cn } from "../utils/cn";
-import { Button } from "./Button";
+import { triggerHaptic } from "../utils/haptics";
 import { Chip, type ChipTone } from "./Chip";
 import { Divider } from "./Divider";
 import { Stepper } from "./Stepper";
@@ -135,24 +135,41 @@ export function TicketTierRow({
         <div className="shrink-0">
           {soldOut ? (
             onWaitlist ? (
-              <Button size="sm" variant="surface" shape="pill" onClick={onWaitlist} haptic>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(12);
+                  onWaitlist();
+                }}
+                className="ev-btn inline-flex min-h-11 cursor-pointer items-center justify-center rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-3.5 py-2 text-[0.8125rem] font-semibold text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface-high)] sm:min-h-9"
+              >
                 Lista de espera
-              </Button>
+              </button>
             ) : (
-              <Button size="sm" variant="surface" shape="pill" disabled>
+              <button
+                type="button"
+                disabled
+                className="ev-btn inline-flex min-h-11 items-center justify-center rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-3.5 py-2 text-[0.8125rem] font-semibold text-[var(--ev-on-bg)] sm:min-h-9"
+              >
                 Agotado
-              </Button>
+              </button>
             )
           ) : mode === "picker" ? (
-            <Button
-              size="sm"
-              variant={isSelected ? "tonal" : "surface"}
-              shape="pill"
-              onClick={onOpenPicker}
-              haptic
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic(12);
+                onOpenPicker?.();
+              }}
+              className={cn(
+                "ev-btn inline-flex min-h-11 cursor-pointer items-center justify-center rounded-full border px-3.5 py-2 text-[0.8125rem] font-semibold text-[var(--ev-on-bg)] sm:min-h-9",
+                isSelected
+                  ? "border-[var(--ev-accent-bd)] bg-[var(--ev-accent-bg)]"
+                  : "border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] hover:bg-[var(--ev-surface-high)]",
+              )}
             >
               {isSelected ? `Editar (${quantity})` : pickerLabel}
-            </Button>
+            </button>
           ) : quantity > 0 ? (
             <Stepper
               label={name}
@@ -162,16 +179,17 @@ export function TicketTierRow({
               onChange={(next) => onQuantityChange?.(next)}
             />
           ) : (
-            <Button
-              size="sm"
-              variant="surface"
-              shape="pill"
-              leftIcon={<Plus className="size-3.5" aria-hidden="true" />}
-              onClick={() => onQuantityChange?.(1)}
-              haptic
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic(12);
+                onQuantityChange?.(1);
+              }}
+              className="ev-btn inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-3.5 py-2 text-[0.8125rem] font-semibold text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface-high)] sm:min-h-9"
             >
-              Agregar
-            </Button>
+              <Plus className="size-3.5" aria-hidden="true" />
+              <span>Agregar</span>
+            </button>
           )}
         </div>
       </div>

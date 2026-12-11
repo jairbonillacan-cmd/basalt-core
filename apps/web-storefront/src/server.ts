@@ -522,13 +522,13 @@ export default {
       return response;
     }
 
-    // 5. Home `/` y Calculadora `/fees` — Outer/Inner Workers Cache zero-cookie
-    if (pathname === "/" || pathname === "/fees") {
-      const isFees = pathname === "/fees";
+    // 5. Home `/`, Calculadora `/fees` y páginas legales `/privacy`, `/terms` — Outer/Inner Workers Cache zero-cookie
+    if (pathname === "/" || pathname === "/fees" || pathname === "/privacy" || pathname === "/terms") {
+      const isStatic = pathname !== "/";
       const { response } = await edgeCache.matchOrFill({
         request,
-        cacheControl: isFees ? STATIC_EDGE_CACHE : PUBLIC_FEED_CACHE,
-        cacheTags: isFees ? ["static"] : ["feed"],
+        cacheControl: isStatic ? STATIC_EDGE_CACHE : PUBLIC_FEED_CACHE,
+        cacheTags: isStatic ? ["static"] : ["feed"],
         allowedQueryParams: NO_QUERY_ALLOWLIST,
         renderInner: async (innerReq) => handler.fetch(innerReq),
       });

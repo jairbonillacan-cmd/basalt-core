@@ -448,8 +448,8 @@ export function VenueMapEditor() {
             <Chip tone={validation.valid ? "success" : "danger"} mono>
               {validation.valid ? "Plano válido" : `${validation.errors.length} error(es)`}
             </Chip>
-            <Chip tone="neutral" mono>
-              Studio 0ms · Cents BIGINT
+            <Chip tone="neutral">
+              Precios exactos MXN
             </Chip>
           </div>
           <h1
@@ -459,9 +459,8 @@ export function VenueMapEditor() {
             Editor visual de venue y mapa de asientos
           </h1>
           <p className="m-0 max-w-2xl text-sm text-[var(--ev-secondary)]">
-            Crea secciones, genera filas de asientos o mesas VIP en lote, asigna precios en centavos
-            MXN y exporta el plano validado para{" "}
-            <code className="font-mono text-xs text-[var(--ev-on-bg)]">PUT /venue-map</code>.
+            Crea secciones, genera filas de asientos o mesas VIP en lote, asigna precios en MXN y
+            sincroniza el plano validado directo al mapa público del evento.
           </p>
         </div>
 

@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { Link, createFileRoute } from "@tanstack/react-router";
 import {
   AuthButton,
   Banner,
@@ -11,14 +11,7 @@ import {
   type ButtonAsyncState,
 } from "@eventos/ui";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import {
-  listenForWebOtp,
-  runConditionalPasskeyAutofill,
-  runExplicitModalPasskeySignIn,
-  sanitizeClientRedirectPath,
-  sanitizePostLoginDestination,
-  type AuthSessionSuccessPayload,
-} from "../features/auth/webauthn-client";
+import type { AuthSessionSuccessPayload } from "../features/auth/webauthn-client";
 import { useTurnstileWidget } from "../utils/turnstile-loader";
 
 type LoginStep = "email" | "otp" | "authenticated";
@@ -86,6 +79,7 @@ function LoginPage() {
   const [banner, setBanner] = useState<FeedbackBanner | null>(null);
   const [authenticatedPayload, setAuthenticatedPayload] =
     useState<AuthSessionSuccessPayload | null>(null);
+  const [postLoginHref, setPostLoginHref] = useState("/tickets");
 
   const conditionalAbortRef = useRef<AbortController | null>(null);
   const webOtpAbortRef = useRef<AbortController | null>(null);
@@ -122,6 +116,11 @@ function LoginPage() {
       setSubmitState("success");
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("ev:auth-changed"));
+        const params = new URLSearchParams(window.location.search);
+        const rawTarget = params.get("redirectTo") ?? params.get("returnTo");
+        void import("../features/auth/webauthn-client").then(({ sanitizePostLoginDestination }) => {
+          setPostLoginHref(sanitizePostLoginDestination(rawTarget));
+        });
       }
 
       const movedTickets = payload.reconciledTicketsCount ?? 0;
@@ -143,21 +142,25 @@ function LoginPage() {
     const ac = new AbortController();
     conditionalAbortRef.current = ac;
 
-    void runConditionalPasskeyAutofill({
-      apiBaseUrl,
-      signal: ac.signal,
-    }).then((result) => {
-      if (ac.signal.aborted) return;
-      if (result.ok) {
-        handleAuthSuccess(result.payload);
-      } else if (result.reason === "unknown_credential" && result.message) {
-        setBanner({
-          tone: "warning",
-          title: "Passkey desvinculada",
-          description: result.message,
-        });
-      }
-    });
+    void import("../features/auth/webauthn-client")
+      .then(({ runConditionalPasskeyAutofill }) =>
+        runConditionalPasskeyAutofill({
+          apiBaseUrl,
+          signal: ac.signal,
+        }),
+      )
+      .then((result) => {
+        if (ac.signal.aborted) return;
+        if (result.ok) {
+          handleAuthSuccess(result.payload);
+        } else if (result.reason === "unknown_credential" && result.message) {
+          setBanner({
+            tone: "warning",
+            title: "Passkey desvinculada",
+            description: result.message,
+          });
+        }
+      });
   }, [apiBaseUrl, handleAuthSuccess, stopConditionalAutofill]);
 
   // Activar Passkey Conditional UI en paso de correo (autocomplete="username webauthn")
@@ -182,17 +185,19 @@ function LoginPage() {
 
     const ac = new AbortController();
     webOtpAbortRef.current = ac;
-    void listenForWebOtp({
-      signal: ac.signal,
-      onCode: (code) => {
-        setOtpCode(code);
-        setOtpError(undefined);
-        // `requestSubmit()` respeta handlers React y validación nativa (nunca `form.submit()`)
-        window.setTimeout(() => {
-          otpFormRef.current?.requestSubmit();
-        }, 0);
-      },
-    });
+    void import("../features/auth/webauthn-client").then(({ listenForWebOtp }) =>
+      listenForWebOtp({
+        signal: ac.signal,
+        onCode: (code) => {
+          setOtpCode(code);
+          setOtpError(undefined);
+          // `requestSubmit()` respeta handlers React y validación nativa (nunca `form.submit()`)
+          window.setTimeout(() => {
+            otpFormRef.current?.requestSubmit();
+          }, 0);
+        },
+      }),
+    );
 
     return () => {
       ac.abort();
@@ -203,6 +208,7 @@ function LoginPage() {
     setBanner(null);
     setPasskeyLoading(true);
     try {
+      const { runExplicitModalPasskeySignIn } = await import("../features/auth/webauthn-client");
       const result = await runExplicitModalPasskeySignIn({
         apiBaseUrl,
         abortConditional: stopConditionalAutofill,
@@ -235,13 +241,14 @@ function LoginPage() {
     }
   };
 
-  const handleOAuthStart = (provider: "apple" | "google") => {
+  const handleOAuthStart = async (provider: "apple" | "google") => {
     stopConditionalAutofill();
     setBanner(null);
     setOauthLoading(provider);
 
     const searchParams =
       typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+    const { sanitizeClientRedirectPath } = await import("../features/auth/webauthn-client");
     const redirectTo = sanitizeClientRedirectPath(searchParams?.get("redirectTo"));
     const targetUrl = `${apiBaseUrl}/oauth/${provider}/start?redirectTo=${encodeURIComponent(redirectTo)}`;
     if (typeof window !== "undefined") {
@@ -436,13 +443,13 @@ function LoginPage() {
                 provider="apple"
                 loading={oauthLoading === "apple"}
                 disabled={passkeyLoading || oauthLoading !== null || submitState === "loading"}
-                onClick={() => handleOAuthStart("apple")}
+                onClick={() => void handleOAuthStart("apple")}
               />
               <AuthButton
                 provider="google"
                 loading={oauthLoading === "google"}
                 disabled={passkeyLoading || oauthLoading !== null || submitState === "loading"}
-                onClick={() => handleOAuthStart("google")}
+                onClick={() => void handleOAuthStart("google")}
               />
             </div>
 
@@ -628,14 +635,7 @@ function LoginPage() {
             </div>
 
             <a
-              href={
-                typeof window !== "undefined"
-                  ? sanitizePostLoginDestination(
-                      new URLSearchParams(window.location.search).get("redirectTo") ??
-                        new URLSearchParams(window.location.search).get("returnTo"),
-                    )
-                  : "/tickets"
-              }
+              href={postLoginHref}
               className="ev-btn min-h-12 w-full rounded-full bg-[var(--ev-primary)] px-6 py-3 text-center text-sm font-semibold text-[var(--ev-on-primary)] no-underline"
             >
               Continuar a mi destino
@@ -644,8 +644,21 @@ function LoginPage() {
         ) : null}
 
         <p className="m-0 border-t border-[var(--ev-outline-variant)] pt-4 text-center text-xs leading-relaxed text-[var(--ev-muted)]">
-          Al continuar aceptas el Aviso de Privacidad (LFPDPPP) y los Términos de uso de{" "}
-          <span className="font-medium text-[var(--ev-secondary)]">eventos.now</span>.
+          Al continuar aceptas el{" "}
+          <Link
+            to="/privacy"
+            className="font-medium text-[var(--ev-secondary)] underline underline-offset-4 hover:text-[var(--ev-on-bg)]"
+          >
+            Aviso de Privacidad (LFPDPPP)
+          </Link>{" "}
+          y los{" "}
+          <Link
+            to="/terms"
+            className="font-medium text-[var(--ev-secondary)] underline underline-offset-4 hover:text-[var(--ev-on-bg)]"
+          >
+            Términos de uso
+          </Link>{" "}
+          de <span className="font-medium text-[var(--ev-secondary)]">eventos.now</span>.
         </p>
       </Surface>
     </section>

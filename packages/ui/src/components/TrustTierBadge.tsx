@@ -81,7 +81,7 @@ export function TrustTierBadge({ tier, variant = "pill", className }: TrustTierB
         tier === 2 &&
           "border-[var(--ev-success-bd)] bg-[var(--ev-success-bg)] text-[var(--ev-on-bg)]",
         tier === 3 &&
-          "border-transparent bg-[var(--ev-primary)] text-[var(--ev-on-primary)] shadow-[var(--ev-shadow-xs)]",
+          "border-[var(--ev-outline)] bg-[var(--ev-surface-high)] text-[var(--ev-on-bg)] shadow-[var(--ev-shadow-xs)]",
         className,
       )}
     >
@@ -104,14 +104,7 @@ export function TrustTierBadge({ tier, variant = "pill", className }: TrustTierB
           >
             {spec.code}
           </p>
-          <p
-            className={cn(
-              "mt-0.5 mb-0 text-sm",
-              tier === 3 ? "opacity-75" : "text-[var(--ev-secondary)]",
-            )}
-          >
-            {spec.subtitle}
-          </p>
+          <p className="mt-0.5 mb-0 text-sm text-[var(--ev-secondary)]">{spec.subtitle}</p>
         </div>
       </div>
 
@@ -120,7 +113,7 @@ export function TrustTierBadge({ tier, variant = "pill", className }: TrustTierB
           "ev-tabular m-0 text-[0.6875rem] font-semibold tracking-wider",
           tier === 1 && "text-[var(--ev-muted)]",
           tier === 2 && "text-[var(--ev-success)]",
-          tier === 3 && "text-[var(--ev-on-primary-signal)]",
+          tier === 3 && "text-[var(--ev-success)]",
         )}
       >
         {spec.footnote}

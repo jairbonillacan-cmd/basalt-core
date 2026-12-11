@@ -12,7 +12,6 @@ import { cn } from "../utils/cn";
 import { triggerHaptic } from "../utils/haptics";
 import { Avatar } from "./Avatar";
 import { BrandCoreLogo } from "./BrandMark";
-import { Button } from "./Button";
 
 export interface NavMenuLink {
   id: string;
@@ -321,18 +320,16 @@ export function TopNavbar({
       <nav aria-label="Navegación principal" className="flex min-w-0 items-center gap-1.5 sm:gap-2">
         {trailingSlot}
         {user ? (
-          <Button
-            size="sm"
-            variant="surface"
-            shape="pill"
+          <button
+            type="button"
             popoverTarget={!isMobileViewport ? popId : undefined}
             popoverTargetAction={!isMobileViewport ? "toggle" : undefined}
             onClick={() => toggleMenu(!isMobileViewport)}
-            className="min-h-11 min-w-0 max-w-[10rem] sm:min-h-9 sm:max-w-[13rem]"
-            leftIcon={<Avatar name={user.name} src={user.avatarSrc} size="xs" />}
+            className="ev-btn inline-flex min-h-11 min-w-0 max-w-[10rem] cursor-pointer items-center gap-1.5 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface-high)] sm:min-h-9 sm:max-w-[13rem] sm:px-3.5"
           >
+            <Avatar name={user.name} src={user.avatarSrc} size="xs" />
             <span className="min-w-0 truncate">{user.name}</span>
-          </Button>
+          </button>
         ) : loginHref ? (
           <a
             href={loginHref}
@@ -343,16 +340,14 @@ export function TopNavbar({
             <span>{loginLabel}</span>
           </a>
         ) : (
-          <Button
-            size="sm"
-            variant="surface"
-            shape="pill"
+          <button
+            type="button"
             onClick={onLoginClick}
-            className="min-h-11 sm:min-h-9"
-            leftIcon={<LogIn className="size-3.5" aria-hidden="true" />}
+            className="ev-btn inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-3 py-1.5 text-[0.8125rem] font-medium whitespace-nowrap text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface-high)] sm:min-h-9 sm:px-3.5"
           >
-            {loginLabel}
-          </Button>
+            <LogIn className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>{loginLabel}</span>
+          </button>
         )}
 
         <button

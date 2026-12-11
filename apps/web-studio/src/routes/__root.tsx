@@ -6,7 +6,7 @@ import {
   createRootRoute,
   useRouterState,
 } from "@tanstack/react-router";
-import { BrandLogo } from "@eventos/ui";
+import { BrandLogo, Toaster } from "@eventos/ui";
 import { useCallback, useEffect, useState } from "react";
 import appCss from "../styles/app.css?url";
 import { resolveStorefrontBaseUrl } from "../utils/external-urls";
@@ -58,7 +58,7 @@ export const Route = createRootRoute({
       },
       { name: "color-scheme", content: "dark light" },
       { name: "text-scale", content: "scale" },
-      { title: "eventos.now Studio — Panel Operativo 0ms" },
+      { title: "eventos.now Studio — Panel Operativo" },
     ],
     links: [
       { rel: "stylesheet", href: appCss },
@@ -341,6 +341,7 @@ function StudioRootLayout() {
             <Outlet />
           </main>
         </div>
+        <Toaster label="Notificaciones de Promoter Studio" />
         <Scripts />
       </body>
     </html>

@@ -38,6 +38,20 @@ import {
   type StudioTierItem,
 } from "../../features/studio/studio-data";
 
+const ORDER_METHOD_LABELS: Readonly<Record<StudioOrderItem["method"], string>> = {
+  spei: "SPEI",
+  card: "Tarjeta",
+  apple_pay: "Apple Pay",
+  mp_wallet: "Mercado Pago",
+  free: "Gratis",
+};
+
+const ES_PLURAL_RULES = new Intl.PluralRules("es-MX");
+
+function formatOrderCount(count: number, singular: string, plural: string): string {
+  return `${formatIntegerCount(count)} ${ES_PLURAL_RULES.select(count) === "one" ? singular : plural}`;
+}
+
 export const Route = createFileRoute("/events/$eventId")({
   head: () => ({
     meta: [
@@ -792,7 +806,7 @@ function StudioEventWorkspacePage() {
           <span className="block text-sm font-medium text-[var(--ev-on-bg)] [overflow-wrap:anywhere]">
             {row.buyerDisplayName}
           </span>
-          <span className="block font-mono text-xs text-[var(--ev-secondary)] [overflow-wrap:anywhere]">
+          <span className="block max-w-[14rem] truncate font-mono text-xs whitespace-nowrap text-[var(--ev-secondary)]">
             {row.buyerEmailMasked}
           </span>
         </div>
@@ -801,7 +815,7 @@ function StudioEventWorkspacePage() {
     {
       id: "method",
       header: "Método",
-      render: (row) => <Chip tone="neutral" mono>{row.method.toUpperCase()}</Chip>,
+      render: (row) => <Chip tone="neutral">{ORDER_METHOD_LABELS[row.method]}</Chip>,
     },
     {
       id: "rpCode",
@@ -1508,7 +1522,13 @@ function StudioEventWorkspacePage() {
               />
               <div className="flex flex-col justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] px-4 py-2.5">
                 <span className="text-xs text-[var(--ev-secondary)]">
-                  Total pagado filtrado ({formatIntegerCount(filteredOrders.length)} órdenes)
+                  Total pagado (
+                  {formatOrderCount(
+                    filteredOrders.filter((o) => o.status === "paid").length,
+                    "pagada",
+                    "pagadas",
+                  )}{" "}
+                  de {formatOrderCount(filteredOrders.length, "orden", "órdenes")})
                 </span>
                 <span className="ev-tabular text-base font-bold text-[var(--ev-on-bg)]">
                   {formatMxnCents(filteredGrossCents)}
@@ -1520,9 +1540,8 @@ function StudioEventWorkspacePage() {
               <p className="m-0 min-w-0 flex-1 text-xs text-[var(--ev-secondary)]">
                 Reembolsos destructivos protegidos con{" "}
                 <strong className="text-[var(--ev-on-bg)]">mantener presionado (750 ms)</strong> y
-                revocación QR inmediata. Lotes &gt;10,000 filas se procesan vía{" "}
-                <code className="font-mono text-[var(--ev-on-bg)]">ExportContainerDO</code> con
-                neutralización anti CSV-Injection.
+                revocación QR inmediata. Lotes mayores a 10,000 filas se generan en segundo plano
+                con protección contra inyección CSV.
               </p>
               <Button
                 type="button"

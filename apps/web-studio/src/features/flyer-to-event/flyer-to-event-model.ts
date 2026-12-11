@@ -519,7 +519,7 @@ export function simulateClientFlyerExtraction(
 export function createInitialFlyerCopilotState(): FlyerCopilotState {
   return {
     organizationId: "019b04a2-8c1e-7a21-b410-9f4a20260011",
-    organizationName: "Solaris Live",
+    organizationName: "Solaris MX",
     datasetMode: "demo",
     draft: {
       title: "Solaris Sessions · Vinícola El Marqués",

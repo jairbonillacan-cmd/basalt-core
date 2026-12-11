@@ -363,7 +363,7 @@ export default function ShareTicketDrawer({ open, ticket, onClose }: ShareTicket
 
             <figcaption className="flex w-full min-w-0 flex-wrap items-center justify-between gap-2 text-xs text-[var(--ev-secondary)]">
               <Chip tone="live" liveDot>
-                100% client-side
+                Generada en tu dispositivo
               </Chip>
               <span
                 data-testid="share-render-ms"

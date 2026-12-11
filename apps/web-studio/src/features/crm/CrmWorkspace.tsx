@@ -548,10 +548,11 @@ export function CrmWorkspace() {
       render: (row) => (
         <div className="ev-tabular space-y-0.5 text-right whitespace-nowrap">
           <p className="m-0 font-semibold text-[var(--ev-on-bg)]">
-            {formatIntegerCount(row.sentCount)} enviados
+            {formatIntegerCount(row.sentCount)} {row.sentCount === 1 ? "enviado" : "enviados"}
           </p>
           <p className="m-0 text-xs text-[var(--ev-muted)]">
-            {formatIntegerCount(row.suppressedCount)} suprimidos LFPDPPP
+            {formatIntegerCount(row.suppressedCount)}{" "}
+            {row.suppressedCount === 1 ? "suprimido" : "suprimidos"} LFPDPPP
           </p>
         </div>
       ),

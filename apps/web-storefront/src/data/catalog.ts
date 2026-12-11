@@ -268,7 +268,7 @@ export const STOREFRONT_EVENTS: readonly StorefrontEvent[] = [
     imageSrc: "/posters/poster-club-cdmx.webp",
     imageAlt: "Manos mezclando un vinilo en tornamesa analógica con luz carmesí en bar de escucha",
     statusTag: "live",
-    statusLabel: "Hoy / Jue",
+    statusLabel: "Esta semana",
     accentColor: "#dc2626",
     minPriceCents: 35_000,
     tiers: [
@@ -526,8 +526,8 @@ export const STOREFRONT_EVENTS: readonly StorefrontEvent[] = [
       name: "Foro Creativo",
       trustTier: 2,
     },
-    imageSrc: "/posters/poster-club-cdmx.webp",
-    imageAlt: "Encuentro nocturno de promotores y creadores musicales en Ciudad de México",
+    imageSrc: "/posters/poster-networking-cdmx.webp",
+    imageAlt: "Patio arquitectónico nocturno con arcos de concreto, luz cálida y creadores musicales conversando en Colonia Juárez, CDMX",
     accentColor: "#71717a",
     minPriceCents: 0,
     tiers: [

@@ -36,6 +36,14 @@ interface EventDetailViewProps {
   readonly detail: StorefrontEventDetail;
 }
 
+function formatHumanTimezone(ianaZone: string): string {
+  if (ianaZone === "America/Mexico_City") return "Hora del Centro (CDMX)";
+  if (ianaZone === "America/Monterrey") return "Hora del Centro (Monterrey)";
+  if (ianaZone === "America/Cancun") return "Hora del Sureste (Cancún)";
+  if (ianaZone === "America/Tijuana") return "Hora del Pacífico (Tijuana)";
+  return ianaZone;
+}
+
 export function EventDetailView({ detail }: EventDetailViewProps) {
   const { event } = detail;
   const isPast = event.window === "pasado";
@@ -244,7 +252,7 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
                 />
               }
               title={event.dateLabel}
-              subtitle={`${detail.ageRestriction} · Zona horaria ${event.timezone}`}
+              subtitle={`${detail.ageRestriction} · ${formatHumanTimezone(event.timezone)}`}
               trailing="none"
             />
             <EventMetaRow
@@ -271,7 +279,7 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
                 Boletos, fases y mesas VIP
               </h2>
               <span className="ev-tabular text-xs text-[var(--ev-muted)]">
-                Máx. {detail.maxTicketsPerOrder} unidades por reserva · Hold 10 min
+                Máx. {detail.maxTicketsPerOrder} unidades por reserva · Apartado 10 min
               </span>
             </div>
 
@@ -560,7 +568,11 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
             onClose={() => setLightboxOpen(false)}
             src={event.imageSrc}
             alt={event.imageAlt}
-            caption={`${event.title} · ${event.venue.name}`}
+            caption={
+              event.title.toLowerCase().includes(event.venue.name.toLowerCase())
+                ? event.title
+                : `${event.title} · ${event.venue.name}`
+            }
             originEl={lightboxOrigin}
           />
         </Suspense>

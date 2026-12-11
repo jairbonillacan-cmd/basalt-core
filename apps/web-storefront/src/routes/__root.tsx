@@ -1,8 +1,10 @@
 import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-router";
 import { BrandCoreLogo, SiteFooter, TopNavbar, type NavMenuSection } from "@eventos/ui";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import appCss from "../styles/app.css?url";
 import { resolveStudioBaseUrl } from "../utils/external-urls";
+
+const LazyStorefrontToaster = lazy(() => import("../components/StorefrontToaster"));
 
 interface ClientSessionUser {
   readonly id: string;
@@ -44,7 +46,7 @@ const NAV_SECTIONS = [
       {
         id: "tickets",
         label: "Mis boletos",
-        description: "Billetera QR Ed25519 offline",
+        description: "Tus entradas verificadas sin señal",
         href: "/tickets",
       },
       {
@@ -62,7 +64,7 @@ const NAV_SECTIONS = [
       {
         id: "studio",
         label: "Promoter Studio",
-        description: "Panel aislado 0ms para productoras",
+        description: "Panel operativo para productoras",
         href: STUDIO_URL,
         external: true,
       },
@@ -93,6 +95,14 @@ const FOOTER_COLUMNS = [
       { label: "Promoter Studio", href: STUDIO_URL, external: true },
       { label: "Cobro directo no custodio", href: "/fees#profeco-faq" },
       { label: "Cumplimiento PROFECO", href: "/fees#profeco-faq" },
+    ],
+  },
+  {
+    title: "Legal y Privacidad",
+    links: [
+      { label: "Aviso de Privacidad (LFPDPPP)", href: "/privacy" },
+      { label: "Términos de uso", href: "/terms" },
+      { label: "Cancelar suscripción ARCO", href: "/unsubscribe" },
     ],
   },
 ] as const;
@@ -130,8 +140,10 @@ export const Route = createRootRoute({
 function StorefrontRootLayout() {
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [sessionUser, setSessionUser] = useState<ClientSessionUser | null>(null);
+  const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
+    setMounted(true);
     try {
       const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
       if (saved === "light" || saved === "dark") {
@@ -311,6 +323,12 @@ function StorefrontRootLayout() {
             copyright="© 2026 eventos.now · Cobro directo no custodio · México"
           />
         </div>
+
+        {mounted ? (
+          <Suspense fallback={null}>
+            <LazyStorefrontToaster />
+          </Suspense>
+        ) : null}
 
         <Scripts />
       </body>

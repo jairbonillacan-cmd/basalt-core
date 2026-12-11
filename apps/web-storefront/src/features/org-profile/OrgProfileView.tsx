@@ -91,9 +91,6 @@ export function OrgProfileView({ org, origin }: OrgProfileViewProps) {
               />
               <div className="min-w-0 flex-1 space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span data-testid="org-trust-tier-badge" className="inline-flex shrink-0">
-                    <TrustTierBadge tier={org.trustTier} variant="pill" />
-                  </span>
                   <Chip
                     tone="neutral"
                     icon={<MapPin className="size-3" aria-hidden="true" />}
@@ -169,9 +166,11 @@ export function OrgProfileView({ org, origin }: OrgProfileViewProps) {
             </div>
           </div>
 
-          {/* Bloque derecho: Trust Tier oficial + métricas tabulares */}
+          {/* Bloque derecho: Trust Tier oficial (único badge sin duplicidad) + métricas tabulares */}
           <div className="min-w-0 space-y-3">
-            <TrustTierBadge tier={org.trustTier} variant="card" />
+            <div data-testid="org-trust-tier-badge">
+              <TrustTierBadge tier={org.trustTier} variant="card" />
+            </div>
 
             <dl className="m-0 grid grid-cols-3 gap-2 rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)] p-3.5">
               <div className="min-w-0">

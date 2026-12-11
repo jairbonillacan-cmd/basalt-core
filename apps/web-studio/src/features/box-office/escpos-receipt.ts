@@ -199,6 +199,22 @@ function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
   return out;
 }
 
+const RECEIPT_MX_TIME_FMT = new Intl.DateTimeFormat("es-MX", {
+  timeZone: "America/Mexico_City",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+function formatReceiptLocalTimeMx(iso: string): string {
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return sanitizeEscPosText(iso, 24);
+  return sanitizeEscPosText(`${RECEIPT_MX_TIME_FMT.format(new Date(parsed))} CDMX`, 24);
+}
+
 /**
  * Construye el buffer binario ESC/POS real (`Uint8Array`) y su vista previa textual equivalente.
  */
@@ -248,7 +264,7 @@ export function buildEscPosThermalReceipt(input: EscPosReceiptInput): EscPosRece
       cols,
     ),
   );
-  pushRawLine(formatKeyValueLine("FECHA", sanitizeEscPosText(input.issuedAtIso, 24), cols));
+  pushRawLine(formatKeyValueLine("FECHA", formatReceiptLocalTimeMx(input.issuedAtIso), cols));
   pushRawLine(divider);
 
   // 3. Líneas de localidades

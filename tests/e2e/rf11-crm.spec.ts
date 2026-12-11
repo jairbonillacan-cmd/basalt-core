@@ -102,7 +102,7 @@ test.describe("@rf11-crm — F2-006 CRM de Asistentes LFPDPPP en Promoter Studio
 
     const campaignsSection = page.getByTestId("crm-campaigns-history");
     await expect(campaignsSection).toContainText("Preventa exclusiva E2E · Solaris CDMX");
-    await expect(campaignsSection).toContainText("1 enviados");
+    await expect(campaignsSection).toContainText("1 enviado");
     await expect(campaignsSection).toContainText("3 suprimidos LFPDPPP");
     await expect(page.getByTestId("crm-kpi-credits")).toContainText("1,199 Email");
 

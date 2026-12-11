@@ -309,9 +309,7 @@ function StudioNewEventPage() {
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <Chip tone="neutral">Borrador inicial</Chip>
-            <Chip tone="success" mono>
-              Cents BIGINT · 0ms
-            </Chip>
+            <Chip tone="success">Precios exactos MXN</Chip>
           </div>
           <h1
             className="m-0 text-2xl font-bold tracking-tight text-[var(--ev-on-bg)]"

@@ -111,7 +111,7 @@ function FeesCalculatorPage() {
           <Chip liveDot tone="live">
             Cero cargos ocultos · PROFECO
           </Chip>
-          <Chip tone="neutral">Aritmética exacta en centavos BIGINT</Chip>
+          <Chip tone="neutral">Cálculo exacto al centavo en MXN</Chip>
         </div>
 
         <h1
@@ -303,7 +303,7 @@ function FeesCalculatorPage() {
                   ]}
                   totalLabel="Total que paga el asistente"
                   totalAmount={formatMxnCents(b.buyerTotalCents)}
-                  footnote={`Comisión tecnológica facturable (application_fee): ${formatMxnCents(b.applicationFeeCents)}.`}
+                  footnote={`Comisión tecnológica facturable (CFDI 4.0): ${formatMxnCents(b.applicationFeeCents)}.`}
                 />
               );
             })() : (
