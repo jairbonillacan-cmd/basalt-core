@@ -138,6 +138,33 @@ export interface SignedTicketQr {
   readonly signatureBytes: Uint8Array;
 }
 
+export interface FormatTicketQrPayloadInput {
+  readonly ticketId: string;
+  readonly eventId: string;
+  readonly keyVersion: number;
+  readonly nonceBytes: Uint8Array;
+  readonly signatureBytes: Uint8Array;
+}
+
+export function formatTicketQrPayload(input: FormatTicketQrPayloadInput): string {
+  if (!Number.isSafeInteger(input.keyVersion) || input.keyVersion < 1 || input.keyVersion > 32767) {
+    throw new RangeError(`keyVersion inválido para QR Ed25519: ${input.keyVersion}`);
+  }
+  if (input.nonceBytes.length !== 8) {
+    throw new RangeError(`nonceBytes debe medir exactamente 8 bytes (recibidos: ${input.nonceBytes.length}).`);
+  }
+  if (input.signatureBytes.length !== 64) {
+    throw new RangeError(
+      `signatureBytes debe medir exactamente 64 bytes (recibidos: ${input.signatureBytes.length}).`,
+    );
+  }
+  const ticketIdB64 = encodeBase64Url(uuidToBytes(input.ticketId));
+  const eventShortId = deriveEventShortId(input.eventId);
+  const nonceB64Url = encodeBase64Url(input.nonceBytes);
+  const sigB64Url = encodeBase64Url(input.signatureBytes);
+  return `v1.${ticketIdB64}.${eventShortId}.${input.keyVersion}.${nonceB64Url}.${sigB64Url}`;
+}
+
 export async function signTicketQr(input: SignTicketQrInput): Promise<SignedTicketQr> {
   if (!Number.isSafeInteger(input.keyVersion) || input.keyVersion < 1 || input.keyVersion > 32767) {
     throw new RangeError(`keyVersion inválido para QR Ed25519: ${input.keyVersion}`);
@@ -158,10 +185,15 @@ export async function signTicketQr(input: SignTicketQrInput): Promise<SignedTick
     TEXT_ENCODER.encode(signingInput),
   );
   const signatureBytes = new Uint8Array(sigBuf);
-  const sigB64Url = encodeBase64Url(signatureBytes);
 
   return {
-    payload: `${signingInput}.${sigB64Url}`,
+    payload: formatTicketQrPayload({
+      ticketId: input.ticketId,
+      eventId: input.eventId,
+      keyVersion: input.keyVersion,
+      nonceBytes,
+      signatureBytes,
+    }),
     eventShortId,
     nonceBytes,
     nonceB64Url,

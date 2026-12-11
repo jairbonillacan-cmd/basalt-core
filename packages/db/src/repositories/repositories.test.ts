@@ -3,9 +3,11 @@ import { citext } from "@electric-sql/pglite/contrib/citext";
 import {
   calculateOrderBreakdown,
   cents,
+  formatTicketQrPayload,
   generateEventSigningKeyPair,
   generateUuidV7,
   signTicketQr,
+  verifyTicketQr,
 } from "@eventos/ticketing-domain";
 import { sql } from "drizzle-orm";
 import { drizzle as drizzlePglite, type PgliteDatabase } from "drizzle-orm/pglite";
@@ -16,6 +18,7 @@ import * as schema from "../schema/index";
 import {
   claimAndSettleOrderWebhookPg,
   claimWebhookEventPg,
+  collectReconciliationMetricsPg,
   createAuthSessionPg,
   createEventWithCatalogPg,
   createOrganizationWithOwnerPg,
@@ -24,9 +27,13 @@ import {
   createRpLinkPg,
   createVenuePg,
   createWaitlistEntryPg,
+  deletePaymentAccountPg,
+  expireOverdueSpeiOrdersPg,
   getActiveRpLinkByCodePg,
   getOrganizationBySlugPg,
+  getPaidOrderItemsForFulfillmentPg,
   getPublicEventBySlugPg,
+  issueTicketForPaidOrderPg,
   issueTicketsForOrderPg,
   listAuditLogsByOrgPg,
   listOrgEventsPg,
@@ -36,13 +43,17 @@ import {
   listTicketsByOwnerPg,
   listUserMembershipsPg,
   lookupPasskeyByCredentialIdPg,
+  lookupPasskeyWithUserByCredentialIdPg,
   reconcileShadowGuestPg,
   recordCheckinLogPg,
   resolveSessionByTokenHashPg,
   revokeAuthSessionPg,
+  revokeOrderTicketsFromWebhookPg,
   savePasskeyPg,
+  settleFreeOrderPg,
   settleOrderFromWebhookPg,
   updateOrganizationProfilePg,
+  updatePasskeyCounterPg,
   upsertAuthAccountPg,
   upsertPaymentAccountPg,
   upsertUserAccountPg,
@@ -228,6 +239,15 @@ describe("packages/db/repositories — End-to-End PG17 Persistence & Red-Tier RL
     expect(foundPasskey?.userId).toBe(ownerId);
     expect(foundPasskey?.counter).toBe(1n);
 
+    // MEDIUM-2: Cross-isolate passkey+user hydration + monotonic signCount enforcement
+    const foundWithUser = await lookupPasskeyWithUserByCredentialIdPg(db, credId);
+    expect(foundWithUser?.userId).toBe(ownerId);
+    expect(foundWithUser?.userEmail).toBe("owner.solaris@eventos.now");
+    expect(foundWithUser?.userEmailVerified).toBe(true);
+    expect(await updatePasskeyCounterPg(db, credId, 5n)).toBe(true);
+    expect(await updatePasskeyCounterPg(db, credId, 3n)).toBe(false);
+    expect((await lookupPasskeyByCredentialIdPg(db, credId))?.counter).toBe(5n);
+
     // 2. Organization creation via SECURITY DEFINER + payment account
     const createdOrg = await createOrganizationWithOwnerPg(db, {
       userId: ownerId,
@@ -260,6 +280,25 @@ describe("packages/db/repositories — End-to-End PG17 Persistence & Red-Tier RL
     const paymentAccounts = await listPaymentAccountsByOrgPg(db, { userId: ownerId, orgId });
     expect(paymentAccounts).toHaveLength(1);
     expect(paymentAccounts[0]?.externalAccountId).toBe("acct_1PgRepoTest01");
+
+    // LOW-4: Disconnect removes payment account from PG17 cleanly
+    await upsertPaymentAccountPg(
+      db,
+      { userId: ownerId, orgId },
+      {
+        id: generateUuidV7(),
+        provider: "mercadopago",
+        externalAccountId: "mp_collector_pg_01",
+        chargesEnabled: true,
+        payoutsEnabled: true,
+        speiEnabled: false,
+      },
+    );
+    expect(await deletePaymentAccountPg(db, { userId: ownerId, orgId }, "mercadopago")).toBe(true);
+    expect(await deletePaymentAccountPg(db, { userId: ownerId, orgId }, "mercadopago")).toBe(false);
+    const afterDisconnect = await listPaymentAccountsByOrgPg(db, { userId: ownerId, orgId });
+    expect(afterDisconnect).toHaveLength(1);
+    expect(afterDisconnect[0]?.provider).toBe("stripe_connect");
 
     const publicOrg = await getOrganizationBySlugPg(db, "solaris-pg-test");
     expect(publicOrg?.displayName).toBe("Solaris Sessions PG");
@@ -433,6 +472,7 @@ describe("packages/db/repositories — End-to-End PG17 Persistence & Red-Tier RL
 
     // HIGH-4 regression: atomic claim_and_settle_order_webhook enforces event allowlist, gateway match, and idempotent replay
     const atomicOrderId = generateUuidV7();
+    const atomicOrderItemId = generateUuidV7();
     await createPendingOrderWithItemsPg(db, { userId: fanId }, {
       id: atomicOrderId,
       orderCode: "EVN-PG-0002",
@@ -456,7 +496,7 @@ describe("packages/db/repositories — End-to-End PG17 Persistence & Red-Tier RL
       analyticsEventId: generateUuidV7(),
       items: [
         {
-          id: generateUuidV7(),
+          id: atomicOrderItemId,
           ticketTypeId,
           ticketReleaseId: releaseId,
           quantity: 1,
@@ -545,10 +585,343 @@ describe("packages/db/repositories — End-to-End PG17 Persistence & Red-Tier RL
     const fanTickets = await listTicketsByOwnerPg(db, fanId);
     expect(fanTickets).toHaveLength(1);
     expect(fanTickets[0]?.serialCode).toBe("EVN-TKT-PG-001");
+    // Reconstruct canonical Ed25519 QR payload directly from PG17 bytes and verify cryptographically
+    const reconstructedQr = formatTicketQrPayload({
+      ticketId: fanTickets[0]!.ticketId,
+      eventId: fanTickets[0]!.eventId,
+      keyVersion: fanTickets[0]!.qrKeyVersion,
+      nonceBytes: fanTickets[0]!.qrNonce,
+      signatureBytes: fanTickets[0]!.qrSignature,
+    });
+    expect(reconstructedQr).toBe(signed.payload);
+    const verifiedFromPg = await verifyTicketQr({
+      payload: reconstructedQr,
+      expectedEventId: eventId,
+      publicKeysByVersion: new Map([[1, kp.publicKey]]),
+    });
+    expect(verifiedFromPg.ok).toBe(true);
+
+    // HIGH-5: Cold-isolate fulfillment order_items lookup works ONLY for paid orders
+    const paidFulfillmentItems = await getPaidOrderItemsForFulfillmentPg(db, atomicOrderId);
+    expect(paidFulfillmentItems).toHaveLength(1);
+    expect(paidFulfillmentItems[0]?.orderItemId).toBe(atomicOrderItemId);
+    expect(paidFulfillmentItems[0]?.ticketReleaseId).toBe(releaseId);
+
+    // 0004 RPC: Webhook-context Ed25519 ticket issuance enforces paid order, quantity cap (23514), and idempotency
+    const atomicTicketId = generateUuidV7();
+    const atomicSigned = await signTicketQr({
+      ticketId: atomicTicketId,
+      eventId,
+      keyVersion: 1,
+      privateKey: kp.privateKey,
+    });
+
+    // MEDIUM-3: Forged inventoryUnitId mismatch MUST be rejected (42501)
+    let mismatchUnitErr: string | undefined;
+    try {
+      await issueTicketForPaidOrderPg(db, {
+        id: generateUuidV7(),
+        orderId: atomicOrderId,
+        orderItemId: atomicOrderItemId,
+        eventId,
+        organizationId: orgId,
+        ticketTypeId,
+        ownerUserId: fanId,
+        inventoryUnitId: generateUuidV7(),
+        serialCode: "EVN-TKT-FORGED-UNIT",
+        holderName: "Camila Mendoza",
+        qrKeyVersion: 1,
+        qrNonce: atomicSigned.nonceBytes,
+        qrSignature: atomicSigned.signatureBytes,
+      });
+    } catch (err) {
+      mismatchUnitErr = getPgCode(err);
+    }
+    expect(mismatchUnitErr).toBe("42501");
+
+    const issuedFirst = await issueTicketForPaidOrderPg(db, {
+      id: atomicTicketId,
+      orderId: atomicOrderId,
+      orderItemId: atomicOrderItemId,
+      eventId,
+      organizationId: orgId,
+      ticketTypeId,
+      ownerUserId: fanId,
+      serialCode: "EVN-TKT-PG-002",
+      holderName: "Camila Mendoza",
+      qrKeyVersion: 1,
+      qrNonce: atomicSigned.nonceBytes,
+      qrSignature: atomicSigned.signatureBytes,
+    });
+    expect(issuedFirst).toBe(true);
+
+    // Idempotent replay with same ticket ID returns false without error
+    const issuedReplay = await issueTicketForPaidOrderPg(db, {
+      id: atomicTicketId,
+      orderId: atomicOrderId,
+      orderItemId: atomicOrderItemId,
+      eventId,
+      organizationId: orgId,
+      ticketTypeId,
+      ownerUserId: fanId,
+      serialCode: "EVN-TKT-PG-002",
+      holderName: "Camila Mendoza",
+      qrKeyVersion: 1,
+      qrNonce: atomicSigned.nonceBytes,
+      qrSignature: atomicSigned.signatureBytes,
+    });
+    expect(issuedReplay).toBe(false);
+
+    // Over-issuing beyond paid order_items.quantity (1) MUST raise 23514
+    const extraTicketId = generateUuidV7();
+    const extraSigned = await signTicketQr({
+      ticketId: extraTicketId,
+      eventId,
+      keyVersion: 1,
+      privateKey: kp.privateKey,
+    });
+    let overIssueErr: string | undefined;
+    try {
+      await issueTicketForPaidOrderPg(db, {
+        id: extraTicketId,
+        orderId: atomicOrderId,
+        orderItemId: atomicOrderItemId,
+        eventId,
+        organizationId: orgId,
+        ticketTypeId,
+        ownerUserId: fanId,
+        serialCode: "EVN-TKT-PG-OVER",
+        holderName: "Camila Mendoza",
+        qrKeyVersion: 1,
+        qrNonce: extraSigned.nonceBytes,
+        qrSignature: extraSigned.signatureBytes,
+      });
+    } catch (err) {
+      overIssueErr = getPgCode(err);
+    }
+    expect(overIssueErr).toBe("23514");
+
+    // 0004 RPC: Webhook dispute/refund revocation rejects invalid event types, wrong gateway, and revokes atomically once
+    let badRevokeType: string | undefined;
+    try {
+      await revokeOrderTicketsFromWebhookPg(db, {
+        webhookId: generateUuidV7(),
+        provider: "stripe",
+        externalEventId: "evt_bad_revoke_type",
+        eventType: "payment_intent.succeeded",
+        orderId: atomicOrderId,
+        targetStatus: "refunded",
+        occurredAtIso: "2027-06-01T12:10:00.000Z",
+      });
+    } catch (err) {
+      badRevokeType = getPgCode(err);
+    }
+    expect(badRevokeType).toBe("42501");
+
+    // HIGH-4: Event type must strictly match targetStatus (charge.refunded != disputed -> 42501)
+    let mismatchedRevokeTarget: string | undefined;
+    try {
+      await revokeOrderTicketsFromWebhookPg(db, {
+        webhookId: generateUuidV7(),
+        provider: "stripe",
+        externalEventId: "evt_mismatch_target",
+        eventType: "charge.refunded",
+        orderId: atomicOrderId,
+        targetStatus: "disputed",
+        occurredAtIso: "2027-06-01T12:10:05.000Z",
+      });
+    } catch (err) {
+      mismatchedRevokeTarget = getPgCode(err);
+    }
+    expect(mismatchedRevokeTarget).toBe("42501");
+
+    // HIGH-4: Wrong gateway does NOT claim or poison webhook_events
+    const wrongProviderRevoke = await revokeOrderTicketsFromWebhookPg(db, {
+      webhookId: generateUuidV7(),
+      provider: "mercadopago",
+      externalEventId: "evt_mp_wrong_revoke",
+      eventType: "payment.refunded",
+      orderId: atomicOrderId,
+      targetStatus: "refunded",
+      occurredAtIso: "2027-06-01T12:10:10.000Z",
+    });
+    expect(wrongProviderRevoke).toEqual({
+      newlyClaimed: false,
+      orderUpdated: false,
+      revokedTicketsCount: 0,
+    });
+
+    const validRevoke = await revokeOrderTicketsFromWebhookPg(db, {
+      webhookId: generateUuidV7(),
+      provider: "stripe",
+      externalEventId: "evt_stripe_refund_002",
+      eventType: "charge.refunded",
+      orderId: atomicOrderId,
+      targetStatus: "refunded",
+      occurredAtIso: "2027-06-01T12:10:20.000Z",
+    });
+    expect(validRevoke).toEqual({
+      newlyClaimed: true,
+      orderUpdated: true,
+      revokedTicketsCount: 1,
+    });
+
+    // Replay returns newlyClaimed=false
+    const replayRevoke = await revokeOrderTicketsFromWebhookPg(db, {
+      webhookId: generateUuidV7(),
+      provider: "stripe",
+      externalEventId: "evt_stripe_refund_002",
+      eventType: "charge.refunded",
+      orderId: atomicOrderId,
+      targetStatus: "refunded",
+      occurredAtIso: "2027-06-01T12:10:25.000Z",
+    });
+    expect(replayRevoke).toEqual({
+      newlyClaimed: false,
+      orderUpdated: false,
+      revokedTicketsCount: 0,
+    });
+
+    // 0004 Cron RPCs: Overdue SPEI expiration + 24h zero-PII reconciliation metrics
+    const speiExpiredOrderId = generateUuidV7();
+    const speiExpiredItemId = generateUuidV7();
+    await createPendingOrderWithItemsPg(db, { userId: fanId }, {
+      id: speiExpiredOrderId,
+      orderCode: "EVN-PG-SPEI-EXP",
+      eventId,
+      organizationId: orgId,
+      buyerUserId: fanId,
+      buyerName: "Camila Mendoza",
+      buyerEmail: "fan.qro@eventos.now",
+      status: "awaiting_spei",
+      gateway: "stripe_connect",
+      paymentMethod: "spei",
+      gatewayIntentId: "pi_pg_spei_exp_003",
+      expiresAt: new Date("2027-06-01T12:15:00.000Z"),
+      ticketSubtotalCents: breakdown.ticketSubtotalCents,
+      discountCents: breakdown.discountCents,
+      platformFeeCents: breakdown.platformFeeCents,
+      platformVatCents: breakdown.platformVatCents,
+      gatewayFeeCents: breakdown.gatewayFeeCents,
+      gatewayVatCents: breakdown.gatewayVatCents,
+      buyerTotalCents: breakdown.buyerTotalCents,
+      organizerNetCents: breakdown.organizerNetCents,
+      analyticsEventId: generateUuidV7(),
+      items: [
+        {
+          id: speiExpiredItemId,
+          ticketTypeId,
+          ticketReleaseId: releaseId,
+          quantity: 1,
+          unitPriceCents: 120_000n,
+          lineSubtotalCents: 120_000n,
+          lineFeeCents: breakdown.platformFeeCents,
+        },
+      ],
+    });
+
+    // HIGH-5: Unpaid awaiting_spei order returns [] from getPaidOrderItemsForFulfillmentPg
+    expect(await getPaidOrderItemsForFulfillmentPg(db, speiExpiredOrderId)).toEqual([]);
+
+    // HIGH-4: Out-of-order revocation on an unpaid order returns newlyClaimed=false (zero claim poisoning)
+    const prematureRevoke = await revokeOrderTicketsFromWebhookPg(db, {
+      webhookId: generateUuidV7(),
+      provider: "stripe",
+      externalEventId: "evt_premature_unpaid_refund",
+      eventType: "charge.refunded",
+      orderId: speiExpiredOrderId,
+      targetStatus: "refunded",
+      occurredAtIso: "2027-06-01T12:10:30.000Z",
+    });
+    expect(prematureRevoke).toEqual({
+      newlyClaimed: false,
+      orderUpdated: false,
+      revokedTicketsCount: 0,
+    });
+
+    // HIGH-1: settle_free_order MUST reject (42501) a forged $0 free order referencing a paid ticket_release!
+    const forgedFreeOrderId = generateUuidV7();
+    await createPendingOrderWithItemsPg(db, { userId: fanId }, {
+      id: forgedFreeOrderId,
+      orderCode: "EVN-PG-FORGED-FREE",
+      eventId,
+      organizationId: orgId,
+      buyerUserId: fanId,
+      buyerName: "Camila Mendoza",
+      buyerEmail: "fan.qro@eventos.now",
+      status: "pending",
+      gateway: "free",
+      paymentMethod: "free",
+      ticketSubtotalCents: 0n,
+      discountCents: 0n,
+      platformFeeCents: 0n,
+      platformVatCents: 0n,
+      gatewayFeeCents: 0n,
+      gatewayVatCents: 0n,
+      buyerTotalCents: 0n,
+      organizerNetCents: 0n,
+      analyticsEventId: generateUuidV7(),
+      items: [
+        {
+          id: generateUuidV7(),
+          ticketTypeId,
+          ticketReleaseId: releaseId,
+          quantity: 1,
+          unitPriceCents: 0n,
+          lineSubtotalCents: 0n,
+          lineFeeCents: 0n,
+        },
+      ],
+    });
+    let forgedFreeErr: string | undefined;
+    try {
+      await settleFreeOrderPg(db, forgedFreeOrderId, "2027-06-01T12:12:00.000Z");
+    } catch (err) {
+      forgedFreeErr = getPgCode(err);
+    }
+    expect(forgedFreeErr).toBe("42501");
+
+    // Attempting to issue a ticket for an unpaid awaiting_spei order MUST fail (42501)
+    let unpaidIssueErr: string | undefined;
+    try {
+      await issueTicketForPaidOrderPg(db, {
+        id: generateUuidV7(),
+        orderId: speiExpiredOrderId,
+        orderItemId: speiExpiredItemId,
+        eventId,
+        organizationId: orgId,
+        ticketTypeId,
+        ownerUserId: fanId,
+        serialCode: "EVN-TKT-UNPAID",
+        holderName: "Camila Mendoza",
+        qrKeyVersion: 1,
+        qrNonce: extraSigned.nonceBytes,
+        qrSignature: extraSigned.signatureBytes,
+      });
+    } catch (err) {
+      unpaidIssueErr = getPgCode(err);
+    }
+    expect(unpaidIssueErr).toBe("42501");
+
+    const speiCron = await expireOverdueSpeiOrdersPg(db, "2027-06-01T12:20:00.000Z");
+    expect(speiCron.expiredCount).toBe(1);
+    expect(speiCron.expiredOrderIds).toEqual([speiExpiredOrderId]);
+
+    const recon = await collectReconciliationMetricsPg(db, "2027-06-01T12:30:00.000Z");
+    expect(recon.paidOrders24h).toBe(1);
+    expect(recon.paidGrossCents24h).toBe(breakdown.buyerTotalCents);
+    expect(recon.awaitingSpeiOpen).toBe(0);
+    expect(recon.expiredOrders24h).toBe(1);
+    expect(recon.refundedOrders24h).toBe(1);
+    expect(recon.validTicketsTotal).toBe(1);
+    expect(recon.revokedTicketsTotal).toBe(1);
 
     const orgOrders = await listOrdersByOrgPg(db, { userId: ownerId, orgId });
-    expect(orgOrders).toHaveLength(2);
-    expect(orgOrders.every((o) => o.status === "paid")).toBe(true);
+    expect(orgOrders).toHaveLength(4);
+    expect(orgOrders.filter((o) => o.status === "paid")).toHaveLength(1);
+    expect(orgOrders.filter((o) => o.status === "refunded")).toHaveLength(1);
+    expect(orgOrders.filter((o) => o.status === "expired")).toHaveLength(1);
+    expect(orgOrders.filter((o) => o.status === "pending")).toHaveLength(1);
 
     await recordCheckinLogPg(db, { userId: ownerId, orgId }, {
       id: generateUuidV7(),

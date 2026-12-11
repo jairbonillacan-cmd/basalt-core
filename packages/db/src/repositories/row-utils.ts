@@ -82,5 +82,10 @@ export function readNullableStringArrayField(row: PgRowRecord, key: string): rea
   if (Array.isArray(val) && val.every((item): item is string => typeof item === "string")) {
     return val;
   }
+  if (typeof val === "string" && val.startsWith("{") && val.endsWith("}")) {
+    const inner = val.slice(1, -1).trim();
+    if (inner.length === 0) return [];
+    return inner.split(",").map((s) => s.trim().replace(/^"|"$/g, ""));
+  }
   throw new TypeError(`Expected nullable string[] column "${key}" in PostgreSQL row.`);
 }

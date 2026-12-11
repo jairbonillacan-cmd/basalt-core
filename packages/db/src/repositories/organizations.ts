@@ -165,6 +165,25 @@ export async function upsertPaymentAccountPg(
   });
 }
 
+export async function deletePaymentAccountPg(
+  writeDb: AnyEventosPgDb,
+  ctx: { readonly userId: string; readonly orgId: string },
+  provider: "stripe_connect" | "mercadopago",
+): Promise<boolean> {
+  return withRlsContext(writeDb, ctx, async (tx) => {
+    const deleted = await tx
+      .delete(paymentAccounts)
+      .where(
+        and(
+          eq(paymentAccounts.organizationId, ctx.orgId),
+          eq(paymentAccounts.provider, provider),
+        ),
+      )
+      .returning({ id: paymentAccounts.id });
+    return deleted.length > 0;
+  });
+}
+
 export async function listPaymentAccountsByOrgPg(
   writeDb: AnyEventosPgDb,
   ctx: { readonly userId: string; readonly orgId: string },

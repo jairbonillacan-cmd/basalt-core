@@ -391,6 +391,59 @@ export async function createEventWithCatalogPg(
   });
 }
 
+export async function updateEventStatusPg(
+  writeDb: AnyEventosPgDb,
+  ctx: { readonly userId: string; readonly orgId: string },
+  input: {
+    readonly eventId: string;
+    readonly title: string;
+    readonly status: "draft" | "published" | "sold_out" | "cancelled" | "past";
+    readonly tiers?: readonly {
+      readonly id: string;
+      readonly name: string;
+      readonly priceCents: bigint;
+      readonly capacity: number;
+      readonly status?: "scheduled" | "active" | "sold_out" | "paused" | "ended";
+    }[];
+  },
+): Promise<boolean> {
+  return withRlsContext(writeDb, ctx, async (tx) => {
+    const updated = await tx
+      .update(events)
+      .set({
+        title: input.title,
+        status: input.status,
+        ...(input.status === "published" ? { publishedAt: new Date() } : {}),
+        updatedAt: new Date(),
+      })
+      .where(and(eq(events.id, input.eventId), eq(events.organizationId, ctx.orgId)))
+      .returning({ id: events.id });
+    if (updated.length === 0) return false;
+
+    if (input.tiers) {
+      for (const tier of input.tiers) {
+        await tx
+          .update(ticketReleases)
+          .set({
+            name: tier.name,
+            priceCents: tier.priceCents,
+            capacity: Math.max(1, tier.capacity),
+            ...(tier.status ? { status: tier.status } : {}),
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(ticketReleases.id, tier.id),
+              eq(ticketReleases.eventId, input.eventId),
+              eq(ticketReleases.organizationId, ctx.orgId),
+            ),
+          );
+      }
+    }
+    return true;
+  });
+}
+
 export async function listOrgEventsPg(
   writeDb: AnyEventosPgDb,
   ctx: { readonly userId: string; readonly orgId: string },
@@ -464,6 +517,8 @@ export async function getActiveRpLinkByCodePg(
   readonly id: string;
   readonly eventId: string;
   readonly organizationId: string;
+  readonly organizationSlug: string;
+  readonly eventSlug: string | null;
   readonly code: string;
   readonly displayName: string;
 } | null> {
@@ -474,10 +529,26 @@ export async function getActiveRpLinkByCodePg(
     `);
     const row = extractExecuteRows(raw)[0];
     if (!row) return null;
+    const eventId = readStringField(row, "event_id");
+    const organizationId = readStringField(row, "organization_id");
+
+    const orgRows = await tx
+      .select({ slug: organizations.slug })
+      .from(organizations)
+      .where(eq(organizations.id, organizationId))
+      .limit(1);
+    const eventRows = await tx
+      .select({ slug: events.slug })
+      .from(events)
+      .where(eq(events.id, eventId))
+      .limit(1);
+
     return {
       id: readStringField(row, "id"),
-      eventId: readStringField(row, "event_id"),
-      organizationId: readStringField(row, "organization_id"),
+      eventId,
+      organizationId,
+      organizationSlug: orgRows[0]?.slug ?? "",
+      eventSlug: eventRows[0]?.slug ?? null,
       code: readStringField(row, "code"),
       displayName: readStringField(row, "display_name"),
     };

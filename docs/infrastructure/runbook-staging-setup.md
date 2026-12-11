@@ -10,7 +10,7 @@
 ### 1.1 Base de Datos — Supabase PostgreSQL 17.12 (`us-west-1`, Free Tier `$0`)
 - **Proyecto:** `eventos-now-staging` (`ref: jwgnwlmoerkfgbynerhf`)
 - **Host directo (IPv6 nativo vía Hyperdrive):** `db.jwgnwlmoerkfgbynerhf.supabase.co:5432`
-- **Migraciones aplicadas:** `0000_initial_schema`, `0001_rls_and_roles`, `0002a_composite_fks`, `0002b_rls_hardening_and_lockdown`, `0003_auth_and_webhook_rpcs` (+ parches de endurecimiento 🔴 Tier Rojo `0003b`, `0003c`, `0003d`)
+- **Migraciones aplicadas:** `0000_initial_schema`, `0001_rls_and_roles`, `0002a_composite_fks`, `0002b_rls_hardening_and_lockdown`, `0003_auth_and_webhook_rpcs` (`0003b`/`0003c`/`0003d`), `0004_cron_operations_rpcs` (`0004b`/`0004c`/`0004d`)
 - **Postura de seguridad verificada:**
   - `29/29` tablas `public.*` con RLS activo (`rowsecurity = true`).
   - Data API PostgREST (`anon` / `authenticated`) completamente revocada en `public` y `app_private`.

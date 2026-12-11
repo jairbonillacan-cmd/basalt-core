@@ -2,7 +2,16 @@ import { desc, eq, sql } from "drizzle-orm";
 import { withRlsContext, type AnyEventosPgDb } from "../client";
 import { checkinLogs, orderItems, orders, tickets } from "../schema/commerce";
 import { events, ticketTypes, waitlistEntries } from "../schema/events";
-import { extractExecuteRows, readBooleanField } from "./row-utils";
+import {
+  extractExecuteRows,
+  readBigIntField,
+  readBooleanField,
+  readIntField,
+  readIsoDateField,
+  readNullableStringArrayField,
+  readNullableStringField,
+  readStringField,
+} from "./row-utils";
 
 export interface CreatePgPendingOrderInput {
   readonly id: string;
@@ -215,6 +224,203 @@ export async function issueTicketsForOrderPg(
   });
 }
 
+export async function settleFreeOrderPg(
+  writeDb: AnyEventosPgDb,
+  orderId: string,
+  paidAtIso: string,
+): Promise<boolean> {
+  return withRlsContext(writeDb, {}, async (tx) => {
+    const raw = await tx.execute(sql`
+      SELECT app_private.settle_free_order(${orderId}::uuid, ${paidAtIso}::timestamptz) AS settled
+    `);
+    const row = extractExecuteRows(raw)[0];
+    return row ? readBooleanField(row, "settled") : false;
+  });
+}
+
+export async function issueTicketForPaidOrderPg(
+  writeDb: AnyEventosPgDb,
+  input: {
+    readonly id: string;
+    readonly orderId: string;
+    readonly orderItemId: string;
+    readonly eventId: string;
+    readonly organizationId: string;
+    readonly ticketTypeId: string;
+    readonly ownerUserId: string;
+    readonly inventoryUnitId?: string | null;
+    readonly serialCode: string;
+    readonly holderName: string;
+    readonly qrKeyVersion: number;
+    readonly qrNonce: Uint8Array;
+    readonly qrSignature: Uint8Array;
+  },
+): Promise<boolean> {
+  return withRlsContext(writeDb, {}, async (tx) => {
+    const raw = await tx.execute(sql`
+      SELECT app_private.issue_ticket_for_paid_order(
+        ${input.id}::uuid,
+        ${input.orderId}::uuid,
+        ${input.orderItemId}::uuid,
+        ${input.eventId}::uuid,
+        ${input.organizationId}::uuid,
+        ${input.ticketTypeId}::uuid,
+        ${input.ownerUserId}::uuid,
+        ${input.serialCode},
+        ${input.holderName},
+        ${input.qrKeyVersion}::smallint,
+        ${input.qrNonce},
+        ${input.qrSignature},
+        ${input.inventoryUnitId ?? null}::uuid
+      ) AS issued
+    `);
+    const row = extractExecuteRows(raw)[0];
+    return row ? readBooleanField(row, "issued") : false;
+  });
+}
+
+export async function getPaidOrderItemsForFulfillmentPg(
+  writeDb: AnyEventosPgDb,
+  orderId: string,
+): Promise<
+  readonly {
+    readonly orderItemId: string;
+    readonly ticketTypeId: string;
+    readonly ticketReleaseId: string;
+    readonly inventoryUnitId: string | null;
+    readonly quantity: number;
+  }[]
+> {
+  return withRlsContext(writeDb, {}, async (tx) => {
+    const raw = await tx.execute(sql`
+      SELECT order_item_id, ticket_type_id, ticket_release_id, inventory_unit_id, quantity
+      FROM app_private.get_paid_order_items_for_fulfillment(${orderId}::uuid)
+    `);
+    return extractExecuteRows(raw).map((row) => ({
+      orderItemId: readStringField(row, "order_item_id"),
+      ticketTypeId: readStringField(row, "ticket_type_id"),
+      ticketReleaseId: readStringField(row, "ticket_release_id"),
+      inventoryUnitId: readNullableStringField(row, "inventory_unit_id"),
+      quantity: readIntField(row, "quantity"),
+    }));
+  });
+}
+
+export async function revokeOrderTicketsFromWebhookPg(
+  writeDb: AnyEventosPgDb,
+  input: {
+    readonly webhookId: string;
+    readonly provider: "stripe" | "mercadopago";
+    readonly externalEventId: string;
+    readonly eventType: string;
+    readonly orderId: string;
+    readonly targetStatus: "disputed" | "refunded";
+    readonly occurredAtIso: string;
+  },
+): Promise<{
+  readonly newlyClaimed: boolean;
+  readonly orderUpdated: boolean;
+  readonly revokedTicketsCount: number;
+}> {
+  return withRlsContext(writeDb, {}, async (tx) => {
+    const raw = await tx.execute(sql`
+      SELECT newly_claimed, order_updated, revoked_tickets_count
+      FROM app_private.revoke_order_tickets_from_webhook(
+        ${input.webhookId}::uuid,
+        ${input.provider},
+        ${input.externalEventId},
+        ${input.eventType},
+        ${input.orderId}::uuid,
+        ${input.targetStatus},
+        ${input.occurredAtIso}::timestamptz
+      )
+    `);
+    const row = extractExecuteRows(raw)[0];
+    if (!row) {
+      return { newlyClaimed: false, orderUpdated: false, revokedTicketsCount: 0 };
+    }
+    return {
+      newlyClaimed: readBooleanField(row, "newly_claimed"),
+      orderUpdated: readBooleanField(row, "order_updated"),
+      revokedTicketsCount: readIntField(row, "revoked_tickets_count"),
+    };
+  });
+}
+
+export async function expireOverdueSpeiOrdersPg(
+  writeDb: AnyEventosPgDb,
+  nowIso: string,
+  batchLimit = 500,
+): Promise<{ readonly expiredCount: number; readonly expiredOrderIds: readonly string[] }> {
+  const safeLimit = Math.min(Math.max(Math.trunc(batchLimit), 1), 2000);
+  return withRlsContext(writeDb, {}, async (tx) => {
+    const raw = await tx.execute(sql`
+      SELECT expired_count, expired_order_ids
+      FROM app_private.expire_overdue_spei_orders(${nowIso}::timestamptz, ${safeLimit}::integer)
+    `);
+    const row = extractExecuteRows(raw)[0];
+    if (!row) return { expiredCount: 0, expiredOrderIds: [] };
+    return {
+      expiredCount: readIntField(row, "expired_count"),
+      expiredOrderIds: readNullableStringArrayField(row, "expired_order_ids") ?? [],
+    };
+  });
+}
+
+export interface PgReconciliationMetrics {
+  readonly windowStartIso: string;
+  readonly windowEndIso: string;
+  readonly paidOrders24h: number;
+  readonly paidGrossCents24h: bigint;
+  readonly awaitingSpeiOpen: number;
+  readonly expiredOrders24h: number;
+  readonly refundedOrders24h: number;
+  readonly disputedOrders24h: number;
+  readonly validTicketsTotal: number;
+  readonly revokedTicketsTotal: number;
+  readonly webhookEvents24h: number;
+}
+
+export async function collectReconciliationMetricsPg(
+  writeDb: AnyEventosPgDb,
+  nowIso: string,
+): Promise<PgReconciliationMetrics> {
+  return withRlsContext(writeDb, {}, async (tx) => {
+    const raw = await tx.execute(sql`
+      SELECT
+        window_start,
+        window_end,
+        paid_orders_24h,
+        paid_gross_cents_24h,
+        awaiting_spei_open,
+        expired_orders_24h,
+        refunded_orders_24h,
+        disputed_orders_24h,
+        valid_tickets_total,
+        revoked_tickets_total,
+        webhook_events_24h
+      FROM app_private.collect_reconciliation_metrics(${nowIso}::timestamptz)
+    `);
+    const row = extractExecuteRows(raw)[0];
+    if (!row) {
+      throw new Error("app_private.collect_reconciliation_metrics returned no rows.");
+    }
+    return {
+      windowStartIso: readIsoDateField(row, "window_start"),
+      windowEndIso: readIsoDateField(row, "window_end"),
+      paidOrders24h: readIntField(row, "paid_orders_24h"),
+      paidGrossCents24h: readBigIntField(row, "paid_gross_cents_24h"),
+      awaitingSpeiOpen: readIntField(row, "awaiting_spei_open"),
+      expiredOrders24h: readIntField(row, "expired_orders_24h"),
+      refundedOrders24h: readIntField(row, "refunded_orders_24h"),
+      disputedOrders24h: readIntField(row, "disputed_orders_24h"),
+      validTicketsTotal: readIntField(row, "valid_tickets_total"),
+      revokedTicketsTotal: readIntField(row, "revoked_tickets_total"),
+      webhookEvents24h: readIntField(row, "webhook_events_24h"),
+    };
+  });
+}
+
 export async function listTicketsByOwnerPg(
   writeDb: AnyEventosPgDb,
   userId: string,
@@ -231,7 +437,10 @@ export async function listTicketsByOwnerPg(
     readonly tierName: string;
     readonly status: string;
     readonly qrKeyVersion: number;
+    readonly qrNonce: Uint8Array;
+    readonly qrSignature: Uint8Array;
     readonly createdAtIso: string;
+    readonly updatedAtIso: string;
   }[]
 > {
   return withRlsContext(writeDb, { userId }, async (tx) => {
@@ -248,7 +457,10 @@ export async function listTicketsByOwnerPg(
         tierName: ticketTypes.name,
         status: tickets.status,
         qrKeyVersion: tickets.qrKeyVersion,
+        qrNonce: tickets.qrNonce,
+        qrSignature: tickets.qrSignature,
         createdAt: tickets.createdAt,
+        updatedAt: tickets.updatedAt,
       })
       .from(tickets)
       .innerJoin(events, eq(events.id, tickets.eventId))
@@ -268,7 +480,10 @@ export async function listTicketsByOwnerPg(
       tierName: r.tierName,
       status: r.status,
       qrKeyVersion: r.qrKeyVersion,
+      qrNonce: r.qrNonce,
+      qrSignature: r.qrSignature,
       createdAtIso: r.createdAt.toISOString(),
+      updatedAtIso: r.updatedAt.toISOString(),
     }));
   });
 }

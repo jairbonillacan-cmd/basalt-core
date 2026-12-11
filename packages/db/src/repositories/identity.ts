@@ -225,6 +225,73 @@ export async function lookupPasskeyByCredentialIdPg(
   });
 }
 
+export interface PgPasskeyWithUserLookup extends PgPasskeyLookup {
+  readonly userEmail: string;
+  readonly userFullName: string;
+  readonly userEmailVerified: boolean;
+  readonly userIsShadowGuest: boolean;
+  readonly userLocale: string;
+  readonly createdAtIso: string;
+}
+
+export async function lookupPasskeyWithUserByCredentialIdPg(
+  writeDb: AnyEventosPgDb,
+  credentialId: Uint8Array,
+): Promise<PgPasskeyWithUserLookup | null> {
+  return withRlsContext(writeDb, {}, async (tx) => {
+    const raw = await tx.execute(sql`
+      SELECT
+        id,
+        user_id,
+        credential_id,
+        public_key,
+        counter,
+        device_type,
+        backed_up,
+        transports,
+        user_email,
+        user_full_name,
+        user_email_verified,
+        user_is_shadow_guest,
+        user_locale,
+        created_at
+      FROM app_private.lookup_passkey_with_user(${credentialId})
+    `);
+    const row = extractExecuteRows(raw)[0];
+    if (!row) return null;
+    return {
+      id: readStringField(row, "id"),
+      userId: readStringField(row, "user_id"),
+      credentialId: readBytesField(row, "credential_id"),
+      publicKey: readBytesField(row, "public_key"),
+      counter: readBigIntField(row, "counter"),
+      deviceType: readStringField(row, "device_type"),
+      backedUp: readBooleanField(row, "backed_up"),
+      transports: readNullableStringArrayField(row, "transports"),
+      userEmail: readStringField(row, "user_email"),
+      userFullName: readStringField(row, "user_full_name"),
+      userEmailVerified: readBooleanField(row, "user_email_verified"),
+      userIsShadowGuest: readBooleanField(row, "user_is_shadow_guest"),
+      userLocale: readStringField(row, "user_locale"),
+      createdAtIso: readIsoDateField(row, "created_at"),
+    };
+  });
+}
+
+export async function updatePasskeyCounterPg(
+  writeDb: AnyEventosPgDb,
+  credentialId: Uint8Array,
+  nextCounter: bigint,
+): Promise<boolean> {
+  return withRlsContext(writeDb, {}, async (tx) => {
+    const raw = await tx.execute(sql`
+      SELECT app_private.update_passkey_counter(${credentialId}, ${nextCounter}::bigint) AS updated
+    `);
+    const row = extractExecuteRows(raw)[0];
+    return row ? readBooleanField(row, "updated") : false;
+  });
+}
+
 export async function reconcileShadowGuestPg(
   writeDb: AnyEventosPgDb,
   email: string,

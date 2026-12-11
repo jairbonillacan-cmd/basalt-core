@@ -29,6 +29,13 @@
       "when": 1796945000000,
       "tag": "0003_auth_and_webhook_rpcs",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796960000000,
+      "tag": "0004_cron_operations_rpcs",
+      "breakpoints": true
     }
   ]
 }

@@ -18,6 +18,10 @@ ALTER TABLE public.orders NO FORCE ROW LEVEL SECURITY;
 --> statement-breakpoint
 ALTER TABLE public.rp_links NO FORCE ROW LEVEL SECURITY;
 --> statement-breakpoint
+ALTER TABLE public.events NO FORCE ROW LEVEL SECURITY;
+--> statement-breakpoint
+ALTER TABLE public.organizations NO FORCE ROW LEVEL SECURITY;
+--> statement-breakpoint
 
 -- 1. Upsert user account by exact email (never downgrades verified status or converts verified user to shadow guest)
 CREATE OR REPLACE FUNCTION app_private.upsert_user_account(
@@ -310,8 +314,12 @@ AS $$
 DECLARE
   v_inserted_id UUID;
 BEGIN
-  IF p_provider NOT IN ('stripe', 'mercadopago', 'whatsapp') THEN
-    RAISE EXCEPTION 'Unsupported webhook provider: %', p_provider
+  IF p_provider IS NULL OR p_provider NOT IN ('stripe', 'mercadopago', 'whatsapp') THEN
+    RAISE EXCEPTION 'Unsupported webhook provider: %', COALESCE(p_provider, '<null>')
+      USING ERRCODE = '22023';
+  END IF;
+  IF p_event_type IS NULL OR char_length(trim(p_event_type)) < 2 THEN
+    RAISE EXCEPTION 'Invalid webhook event_type'
       USING ERRCODE = '22023';
   END IF;
   IF p_external_event_id IS NULL OR char_length(trim(p_external_event_id)) < 3 THEN
@@ -347,8 +355,8 @@ DECLARE
   v_expected_gateway TEXT;
   v_intent_id TEXT;
 BEGIN
-  IF p_provider NOT IN ('stripe', 'mercadopago') THEN
-    RAISE EXCEPTION 'Unsupported settlement provider: %', p_provider
+  IF p_provider IS NULL OR p_provider NOT IN ('stripe', 'mercadopago') THEN
+    RAISE EXCEPTION 'Unsupported settlement provider: %', COALESCE(p_provider, '<null>')
       USING ERRCODE = '22023';
   END IF;
   v_intent_id := trim(COALESCE(p_gateway_intent_id, ''));
@@ -417,12 +425,12 @@ DECLARE
   v_intent_id TEXT;
   v_event_type TEXT;
 BEGIN
-  IF p_provider NOT IN ('stripe', 'mercadopago') THEN
-    RAISE EXCEPTION 'Unsupported settlement provider: %', p_provider
+  IF p_provider IS NULL OR p_provider NOT IN ('stripe', 'mercadopago') THEN
+    RAISE EXCEPTION 'Unsupported settlement provider: %', COALESCE(p_provider, '<null>')
       USING ERRCODE = '22023';
   END IF;
   v_event_type := trim(COALESCE(p_event_type, ''));
-  IF v_event_type NOT IN (
+  IF v_event_type = '' OR v_event_type NOT IN (
     'payment_intent.succeeded',
     'checkout.session.completed',
     'payment.updated',
@@ -531,8 +539,10 @@ BEGIN
     SELECT r.id, r.event_id, r.organization_id, r.code::text, r.display_name
     FROM public.rp_links r
     JOIN public.events e ON e.id = r.event_id
+    JOIN public.organizations o ON o.id = r.organization_id
     WHERE r.code = v_code::public.citext
       AND r.is_active = true
+      AND o.trust_tier <> 'suspended'
       AND e.status IN ('published', 'sold_out')
     LIMIT 1;
 END;

@@ -5,6 +5,7 @@ import {
   decodeBase64UrlStrict,
   deriveEventShortId,
   encodeBase64Url,
+  formatTicketQrPayload,
   generateEventSigningKeyPair,
   generateQrNonce,
   importEd25519PrivateKey,
@@ -159,6 +160,42 @@ describe("qr-crypto.ts — Ed25519 v1 Offline Ticket Verification (<3ms)", () =>
     expect(decodeBase64UrlStrict("AQID")).toEqual(new Uint8Array([0x01, 0x02, 0x03]));
 
     // Argument guards
+    expect(
+      formatTicketQrPayload({
+        ticketId,
+        eventId: eventA,
+        keyVersion: 1,
+        nonceBytes: signedV1.nonceBytes,
+        signatureBytes: signedV1.signatureBytes,
+      }),
+    ).toBe(signedV1.payload);
+    expect(() =>
+      formatTicketQrPayload({
+        ticketId,
+        eventId: eventA,
+        keyVersion: 0,
+        nonceBytes: signedV1.nonceBytes,
+        signatureBytes: signedV1.signatureBytes,
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      formatTicketQrPayload({
+        ticketId,
+        eventId: eventA,
+        keyVersion: 1,
+        nonceBytes: new Uint8Array(4),
+        signatureBytes: signedV1.signatureBytes,
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      formatTicketQrPayload({
+        ticketId,
+        eventId: eventA,
+        keyVersion: 1,
+        nonceBytes: signedV1.nonceBytes,
+        signatureBytes: new Uint8Array(32),
+      }),
+    ).toThrow(RangeError);
     await expect(importEd25519PublicKey("!!!")).rejects.toThrow(RangeError);
     await expect(
       signTicketQr({ ticketId, eventId: eventA, keyVersion: 0, privateKey: kp1.privateKey }),
