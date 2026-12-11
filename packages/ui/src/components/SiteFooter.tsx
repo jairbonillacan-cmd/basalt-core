@@ -129,7 +129,7 @@ export function SiteFooter({
   return (
     <footer
       className={cn(
-        "space-y-8 rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] p-5 sm:p-7",
+        "space-y-8 border-t border-[var(--ev-outline-variant)] pt-8 pb-4 sm:pt-10",
         className,
       )}
     >

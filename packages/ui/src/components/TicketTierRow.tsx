@@ -1,5 +1,5 @@
 import { type ReactNode } from "react";
-import { ChevronDown, Plus, Ticket } from "lucide-react";
+import { ChevronDown, Plus } from "lucide-react";
 import { cn } from "../utils/cn";
 import { triggerHaptic } from "../utils/haptics";
 import { Chip, type ChipTone } from "./Chip";
@@ -65,10 +65,10 @@ export function TicketTierRow({
         className,
       )}
     >
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex items-start justify-between gap-2.5">
         <div className="flex min-w-0 flex-1 items-start gap-3">
-          <span className="inline-flex h-11 w-14 shrink-0 items-center justify-center overflow-hidden rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] text-[var(--ev-muted)]">
-            {thumbnailSrc ? (
+          {thumbnailSrc ? (
+            <span className="inline-flex h-11 w-14 shrink-0 items-center justify-center overflow-hidden rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)]">
               <img
                 src={thumbnailSrc}
                 alt=""
@@ -77,16 +77,14 @@ export function TicketTierRow({
                 loading="lazy"
                 className="size-full object-cover"
               />
-            ) : (
-              <Ticket className="size-4" aria-hidden="true" />
-            )}
-          </span>
+            </span>
+          ) : null}
 
-          <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="min-w-0 flex-1 space-y-1">
             {description ? (
               <details className="group">
-                <summary className="flex cursor-pointer list-none items-center gap-1.5 text-sm font-bold tracking-[-0.015em] text-[var(--ev-on-bg)] [&::-webkit-details-marker]:hidden">
-                  <span className="min-w-0 truncate">{name}</span>
+                <summary className="flex cursor-pointer list-none items-center gap-1.5 text-[0.9375rem] leading-snug font-semibold tracking-[-0.015em] text-[var(--ev-on-bg)] [&::-webkit-details-marker]:hidden">
+                  <span className="min-w-0 [overflow-wrap:break-word]">{name}</span>
                   <ChevronDown
                     className="size-3.5 shrink-0 text-[var(--ev-muted)] transition-transform duration-150 group-open:rotate-180"
                     aria-hidden="true"
@@ -97,7 +95,7 @@ export function TicketTierRow({
                 </p>
               </details>
             ) : (
-              <h3 className="m-0 truncate text-sm font-bold tracking-[-0.015em] text-[var(--ev-on-bg)]">
+              <h3 className="m-0 text-[0.9375rem] leading-snug font-semibold tracking-[-0.015em] text-[var(--ev-on-bg)] [overflow-wrap:break-word]">
                 {name}
               </h3>
             )}
@@ -119,12 +117,16 @@ export function TicketTierRow({
 
       <Divider variant="perforated" className="my-3" />
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <span className="ev-tabular text-base font-bold text-[var(--ev-on-bg)]">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <span className="ev-tabular block text-base leading-tight font-semibold text-[var(--ev-on-bg)]">
             {priceLabel}
-          </span>{" "}
-          {feeHint ? <span className="text-xs text-[var(--ev-muted)]">{feeHint}</span> : null}
+          </span>
+          {feeHint ? (
+            <span className="mt-0.5 block text-[0.75rem] leading-tight text-[var(--ev-muted)]">
+              {feeHint}
+            </span>
+          ) : null}
           {pickerSummary ? (
             <p className="ev-tabular mt-0.5 mb-0 truncate text-xs font-medium text-[var(--ev-accent)]">
               {pickerSummary}

@@ -9,6 +9,10 @@ export interface PosterCardProps {
   dateLabel: string;
   venue: string;
   city: string;
+  /** Precio visible en tipografía tabular (ej. "Desde $950 MXN" o "Entrada libre") */
+  priceLabel?: string | undefined;
+  /** Resalta "Entrada libre" con Signal Green discreto */
+  isFree?: boolean | undefined;
   imageSrc?: string | undefined;
   imageAlt?: string | undefined;
   /** Relación de aspecto: 16:9 (Trending) o 4:5 (Esta semana) sin CLS */
@@ -38,6 +42,8 @@ export function PosterCard({
   dateLabel,
   venue,
   city,
+  priceLabel,
+  isFree = false,
   imageSrc,
   imageAlt,
   aspect = "video",
@@ -103,17 +109,17 @@ export function PosterCard({
             className="pointer-events-none absolute inset-0"
             style={{
               background:
-                "linear-gradient(to top, oklch(0 0 0 / 0.94) 0%, oklch(0 0 0 / 0.56) 44%, oklch(0 0 0 / 0.12) 100%)",
+                "linear-gradient(to top, oklch(0 0 0 / 0.94) 0%, oklch(0 0 0 / 0.62) 48%, oklch(0 0 0 / 0.14) 100%)",
             }}
           />
         ) : null}
 
-        {/* Chip de ciudad arriba a la izquierda */}
-        <div className="pointer-events-none absolute inset-x-3 top-3 flex items-start justify-between gap-2">
+        {/* Etiqueta sobria de ciudad (sentence case, sin gritar en uppercase) */}
+        <div className="pointer-events-none absolute inset-x-2.5 top-2.5 flex items-start justify-between gap-2 sm:inset-x-3 sm:top-3">
           <span
             className={cn(
-              "truncate rounded-full border border-[oklch(1_0_0/0.14)] bg-[oklch(0.12_0_0/0.68)] px-2.5 py-1 text-[0.6875rem] font-semibold tracking-wide text-[#f8f7fa] uppercase backdrop-blur-md",
-              isOverlay ? "max-w-[68%]" : "max-w-[88%]",
+              "truncate rounded-full border border-[oklch(1_0_0/0.14)] bg-[oklch(0.09_0_0/0.76)] px-2.5 py-1 text-[0.75rem] leading-none font-medium text-[#f4f3f7] backdrop-blur-md",
+              isOverlay ? "max-w-[64%]" : "max-w-[88%]",
             )}
           >
             {city}
@@ -128,24 +134,46 @@ export function PosterCard({
 
         {/* Metadata anclada sobre scrim */}
         {isOverlay ? (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-0.5 p-3.5 sm:p-4">
-            <span className="truncate text-xs font-medium text-[#d4d3db]">{dateLabel}</span>
-            <span className="line-clamp-2 text-base leading-tight font-bold tracking-[-0.02em] text-[#ffffff] sm:text-lg">
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-1 p-3.5 sm:p-4">
+            <span className="truncate text-xs font-medium text-[#d8d7e0]">{dateLabel}</span>
+            <span className="line-clamp-2 text-base leading-snug font-semibold tracking-[-0.02em] text-[#ffffff] sm:text-lg">
               {title}
             </span>
-            <span className="truncate text-xs text-[#b8b7c2]">{venue}</span>
+            <div className="flex min-w-0 items-center justify-between gap-2 text-xs">
+              <span className="min-w-0 truncate text-[#c4c3ce]">{venue}</span>
+              {priceLabel ? (
+                <span
+                  className={cn(
+                    "ev-tabular shrink-0 font-semibold whitespace-nowrap",
+                    isFree ? "text-[#00c853]" : "text-[#f8f7fa]",
+                  )}
+                >
+                  {priceLabel}
+                </span>
+              ) : null}
+            </div>
           </div>
         ) : null}
       </div>
 
       {/* Metadata limpia debajo del póster (óptimo para grilla 2-col móvil / 5-col desktop) */}
       {!isOverlay ? (
-        <div className="flex min-w-0 flex-col gap-0.5 px-0.5">
+        <div className="flex min-w-0 flex-col gap-0.5 px-0.5 pt-0.5">
           <span className="truncate text-xs text-[var(--ev-muted)]">{dateLabel}</span>
           <span className="line-clamp-2 text-sm leading-snug font-semibold tracking-[-0.015em] text-[var(--ev-on-bg)]">
             {title}
           </span>
           <span className="truncate text-xs text-[var(--ev-secondary)]">{venue}</span>
+          {priceLabel ? (
+            <span
+              className={cn(
+                "ev-tabular pt-0.5 text-xs font-medium",
+                isFree ? "text-[var(--ev-success)]" : "text-[var(--ev-on-bg)]",
+              )}
+            >
+              {priceLabel}
+            </span>
+          ) : null}
         </div>
       ) : null}
     </div>

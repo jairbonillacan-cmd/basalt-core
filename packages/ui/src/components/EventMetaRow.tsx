@@ -52,11 +52,11 @@ export function EventMetaRow({
     <>
       <span className="shrink-0">{leading}</span>
       <span className="min-w-0 flex-1 space-y-0.5">
-        <span className="block truncate text-sm leading-snug font-semibold text-[var(--ev-on-bg)]">
+        <span className="block text-sm leading-snug font-semibold text-[var(--ev-on-bg)] [overflow-wrap:break-word]">
           {title}
         </span>
         {subtitle ? (
-          <span className="block truncate text-xs text-[var(--ev-muted)]">{subtitle}</span>
+          <span className="line-clamp-2 text-xs leading-relaxed text-[var(--ev-muted)]">{subtitle}</span>
         ) : null}
       </span>
       {trailingEl}

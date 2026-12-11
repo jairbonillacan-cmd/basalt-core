@@ -44,6 +44,8 @@ export interface TopNavbarProps {
   promoCta?: { prefix: string; label: string; href?: string; onClick?: () => void } | undefined;
   /** Acción auxiliar opcional junto al botón de sesión (ej. selector de polaridad oscuro/claro) */
   trailingSlot?: ReactNode;
+  /** "bar" = barra editorial de borde a borde con hairline inferior (default); "floating" = cápsula redondeada */
+  variant?: "bar" | "floating";
   /** "auto" abre popover en escritorio (>=1024px) y cortina frosted 100dvh en móvil; forzable para vista previa */
   menuPresentation?: "auto" | "popover" | "fullscreen";
   className?: string;
@@ -64,6 +66,7 @@ export function TopNavbar({
   sections,
   promoCta,
   trailingSlot,
+  variant = "bar",
   menuPresentation = "auto",
   className,
 }: TopNavbarProps) {
@@ -299,20 +302,33 @@ export function TopNavbar({
 
   const closedByProp = { closedby: "any" } as Record<string, string>;
 
+  const isBar = variant === "bar";
+
   return (
     <header
       data-folded={folded ? "true" : undefined}
+      data-nav-variant={variant}
       className={cn(
-        "ev-sticky-fold flex min-h-16 w-full min-w-0 items-center justify-between gap-2.5 rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-glass-bg)] px-3.5 backdrop-blur-xl sm:px-4",
-        stickyFold && "sticky top-[max(0.5rem,env(safe-area-inset-top))] z-30",
+        "ev-sticky-fold w-full min-w-0 backdrop-blur-xl",
+        isBar
+          ? "border-b border-[var(--ev-outline-variant)] bg-[color-mix(in_srgb,var(--ev-bg)_84%,transparent)] pt-[env(safe-area-inset-top,0px)]"
+          : "flex min-h-16 items-center justify-between gap-2.5 rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-glass-bg)] px-3.5 sm:px-4",
+        stickyFold && (isBar ? "sticky top-0 z-30" : "sticky top-[max(0.5rem,env(safe-area-inset-top))] z-30"),
         className,
       )}
     >
+      <div
+        className={cn(
+          isBar
+            ? "mx-auto flex min-h-14 w-full max-w-[82rem] items-center justify-between gap-2 px-4 sm:min-h-16 sm:px-6 lg:px-8"
+            : "contents",
+        )}
+      >
       <a
         href={brandHref}
         translate="no"
         aria-label="Inicio de eventos.now"
-        className="inline-flex shrink-0 items-center gap-2 text-base font-bold tracking-[-0.03em] whitespace-nowrap text-[var(--ev-on-bg)] no-underline"
+        className="inline-flex min-h-11 shrink-0 items-center gap-2 text-base font-bold tracking-[-0.03em] whitespace-nowrap text-[var(--ev-on-bg)] no-underline sm:min-h-10"
       >
         {resolvedBrand}
       </a>
@@ -408,6 +424,7 @@ export function TopNavbar({
           </div>
         </dialog>
       </nav>
+      </div>
     </header>
   );
 }

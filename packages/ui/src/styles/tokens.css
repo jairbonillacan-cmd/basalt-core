@@ -200,8 +200,8 @@ html {
   -webkit-tap-highlight-color: transparent;
   -webkit-text-size-adjust: 100%;
   text-rendering: optimizeLegibility;
-  scroll-padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
-  scroll-padding-top: 2rem;
+  scroll-padding-bottom: calc(6rem + env(safe-area-inset-bottom, 0px));
+  scroll-padding-top: calc(4.75rem + env(safe-area-inset-top, 0px));
 }
 
 @media (pointer: fine) {
