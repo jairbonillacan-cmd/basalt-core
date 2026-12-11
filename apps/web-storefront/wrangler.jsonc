@@ -16,7 +16,27 @@
     "PUBLIC_RT_URL": "ws://127.0.0.1:8788"
   },
   "env": {
+    "staging": {
+      "services": [
+        { "binding": "API_CORE", "service": "eventos-api-core-staging" },
+        { "binding": "REALTIME", "service": "eventos-realtime-engine-staging" }
+      ],
+      "r2_buckets": [
+        { "binding": "MEDIA_BUCKET", "bucket_name": "eventos-media-staging" }
+      ],
+      "vars": {
+        "ENVIRONMENT": "staging",
+        "PUBLIC_APP_URL": "https://staging.eventos.now",
+        "PUBLIC_API_URL": "https://api-staging.eventos.now",
+        "PUBLIC_RT_URL": "wss://rt-staging.eventos.now",
+        "PUBLIC_TURNSTILE_SITE_KEY": "0x4AAAAAAGp-nsZ0m_8FQTBh"
+      }
+    },
     "production": {
+      "services": [
+        { "binding": "API_CORE", "service": "eventos-api-core" },
+        { "binding": "REALTIME", "service": "eventos-realtime-engine" }
+      ],
       "vars": {
         "ENVIRONMENT": "production",
         "PUBLIC_APP_URL": "https://eventos.now",

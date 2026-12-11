@@ -30,6 +30,75 @@
     "EMAIL_FROM_TRANSACTIONAL": "tickets@eventos.now"
   },
   "env": {
+    "staging": {
+      "placement": {
+        "mode": "smart"
+      },
+      "hyperdrive": [
+        {
+          "binding": "HYPERDRIVE_WRITE",
+          "id": "88be60a5a74140a9bea0c0c594eb3e12"
+        },
+        {
+          "binding": "HYPERDRIVE_READ",
+          "id": "972674bce73844c89352e140727e1156"
+        }
+      ],
+      "r2_buckets": [
+        {
+          "binding": "MEDIA_BUCKET",
+          "bucket_name": "eventos-media-staging"
+        },
+        {
+          "binding": "EXPORTS_BUCKET",
+          "bucket_name": "eventos-exports-staging"
+        }
+      ],
+      "queues": {
+        "producers": [
+          {
+            "binding": "WEBHOOKS_QUEUE",
+            "queue": "eventos-webhooks-staging"
+          },
+          {
+            "binding": "CAPI_QUEUE",
+            "queue": "eventos-capi-attribution-staging"
+          },
+          {
+            "binding": "SEARCH_INDEX_QUEUE",
+            "queue": "eventos-search-index-staging"
+          },
+          {
+            "binding": "WAITLIST_QUEUE",
+            "queue": "eventos-waitlist-staging"
+          }
+        ]
+      },
+      "send_email": [
+        {
+          "name": "EMAIL_SEND"
+        }
+      ],
+      "services": [
+        {
+          "binding": "WORKFLOWS_SVC",
+          "service": "eventos-workflows-worker-staging"
+        },
+        {
+          "binding": "REALTIME",
+          "service": "eventos-realtime-engine-staging"
+        }
+      ],
+      "vars": {
+        "ENVIRONMENT": "staging",
+        "BETTER_AUTH_URL": "https://api-staging.eventos.now",
+        "PUBLIC_APP_URL": "https://staging.eventos.now",
+        "PUBLIC_STUDIO_URL": "https://studio-staging.eventos.now",
+        "PUBLIC_TURNSTILE_SITE_KEY": "0x4AAAAAAGp-nsZ0m_8FQTBh",
+        "TURNSTILE_ALLOWED_HOSTNAMES": "staging.eventos.now,studio-staging.eventos.now,localhost,127.0.0.1",
+        "EMAIL_FROM_TRANSACTIONAL": "tickets@eventos.now"
+      }
+    },
     "production": {
       "placement": {
         "mode": "smart",

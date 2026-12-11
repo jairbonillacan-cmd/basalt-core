@@ -16,6 +16,19 @@
     "PUBLIC_API_URL": "http://127.0.0.1:8787"
   },
   "env": {
+    "staging": {
+      "services": [
+        { "binding": "API_CORE", "service": "eventos-api-core-staging" },
+        { "binding": "WORKFLOWS_SVC", "service": "eventos-workflows-worker-staging" }
+      ],
+      "vars": {
+        "ENVIRONMENT": "staging",
+        "PUBLIC_APP_URL": "https://studio-staging.eventos.now",
+        "PUBLIC_STOREFRONT_URL": "https://staging.eventos.now",
+        "PUBLIC_API_URL": "https://api-staging.eventos.now",
+        "PUBLIC_TURNSTILE_SITE_KEY": "0x4AAAAAAGp-nsZ0m_8FQTBh"
+      }
+    },
     "production": {
       "vars": {
         "ENVIRONMENT": "production",
