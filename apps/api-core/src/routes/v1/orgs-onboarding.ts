@@ -268,6 +268,18 @@ export interface KycVerifierAdapter {
   }): Promise<{ readonly status: "verified" | "pending" | "rejected"; readonly providerRef: string }>;
 }
 
+export interface OrgChangedHookContext {
+  readonly actorUserId: string;
+  readonly memberId?: string | undefined;
+  readonly isNew?: boolean | undefined;
+  readonly env?: Env | undefined;
+}
+
+export interface PaymentAccountChangedHookContext {
+  readonly actorUserId: string;
+  readonly env?: Env | undefined;
+}
+
 export interface OrgsOnboardingRoutesOptions {
   readonly authService: AuthService;
   readonly store?: OnboardingStore | undefined;
@@ -275,10 +287,18 @@ export interface OrgsOnboardingRoutesOptions {
   readonly kycAdapter?: KycVerifierAdapter | undefined;
   readonly encryptionKeyOverride?: string | undefined;
   readonly platformAdminUserIds?: ReadonlySet<string> | undefined;
-  readonly onOrganizationChanged?: ((org: OnboardingOrganizationRecord) => void) | undefined;
-  readonly onPaymentAccountChanged?: ((account: StoredPaymentAccountRecord) => void) | undefined;
+  readonly onOrganizationChanged?:
+    | ((org: OnboardingOrganizationRecord, ctx?: OrgChangedHookContext) => void | Promise<void>)
+    | undefined;
+  readonly onPaymentAccountChanged?:
+    | ((account: StoredPaymentAccountRecord, ctx?: PaymentAccountChangedHookContext) => void | Promise<void>)
+    | undefined;
   readonly onPaymentAccountDeleted?:
-    | ((orgId: string, provider: PaymentGatewayProvider) => void)
+    | ((
+        orgId: string,
+        provider: PaymentGatewayProvider,
+        ctx?: PaymentAccountChangedHookContext,
+      ) => void | Promise<void>)
     | undefined;
 }
 
@@ -1276,14 +1296,17 @@ export function createOrgsOnboardingRoutes(
     return devEphemeralEncryptionKey;
   };
 
-  const syncOrgToAuthStore = (org: OnboardingOrganizationRecord): void => {
+  const syncOrgToAuthStore = async (
+    org: OnboardingOrganizationRecord,
+    ctx?: OrgChangedHookContext,
+  ): Promise<void> => {
     authService.store.upsertOrganization({
       id: org.id,
       slug: org.slug,
       displayName: org.displayName,
       trustTier: org.trustTier,
     });
-    options.onOrganizationChanged?.(org);
+    await options.onOrganizationChanged?.(org, ctx);
   };
 
   const router = new Hono<AuthAppEnv>();
@@ -1477,9 +1500,15 @@ export function createOrgsOnboardingRoutes(
       updatedAt: nowIso,
     });
 
-    syncOrgToAuthStore(createdOrg);
+    const memberId = generateUuidV7(nowMs);
+    await syncOrgToAuthStore(createdOrg, {
+      actorUserId: user.id,
+      memberId,
+      isNew: true,
+      env: c.env,
+    });
     const membership = authService.store.upsertMembership({
-      id: generateUuidV7(nowMs),
+      id: memberId,
       organizationId: createdOrg.id,
       userId: user.id,
       role: "owner",
@@ -1921,7 +1950,7 @@ export function createOrgsOnboardingRoutes(
       if (!updatedOrg) {
         return authErrorResponse(c, 404, "ORG_NOT_FOUND", "Organización no encontrada.", false);
       }
-      syncOrgToAuthStore(updatedOrg);
+      await syncOrgToAuthStore(updatedOrg, { actorUserId: user.id, isNew: false, env: c.env });
 
       const cfg = authService.resolveConfig(c.env);
       const ipAddress = extractClientIp(c.req.raw, cfg.environment);
@@ -2359,7 +2388,7 @@ export function createOrgsOnboardingRoutes(
       connectedAt: existingAcct?.connectedAt ?? nowIso,
       updatedAt: nowIso,
     });
-    options.onPaymentAccountChanged?.(savedAccount);
+    await options.onPaymentAccountChanged?.(savedAccount, { actorUserId: user.id, env: c.env });
 
     // Actualizar estado KYC cuando Stripe Connect Express confirma verificación completa
     const nextKycStatus: KycStatus =
@@ -2388,7 +2417,7 @@ export function createOrgsOnboardingRoutes(
     if (!updatedOrg) {
       return authErrorResponse(c, 404, "ORG_NOT_FOUND", "Organización no encontrada.", false);
     }
-    syncOrgToAuthStore(updatedOrg);
+    await syncOrgToAuthStore(updatedOrg, { actorUserId: user.id, isNew: false, env: c.env });
 
     // Registro obligatorio en audit_logs (cero tokens, cero ciphertext, cero PII)
     recordOnboardingAudit({
@@ -2459,7 +2488,7 @@ export function createOrgsOnboardingRoutes(
   router.delete(
     "/:orgId/payments/:provider",
     requireOrgPermission(authService, { permission: "payments:connect" }),
-    (c) => {
+    async (c) => {
       const orgId = c.req.param("orgId");
       const rawProvider = c.req.param("provider");
       const user = c.get("authUser");
@@ -2485,7 +2514,10 @@ export function createOrgsOnboardingRoutes(
       }
 
       store.deletePaymentAccount(orgId, rawProvider);
-      options.onPaymentAccountDeleted?.(orgId, rawProvider);
+      await options.onPaymentAccountDeleted?.(orgId, rawProvider, {
+        actorUserId: user.id,
+        env: c.env,
+      });
       const remainingAccounts = store.listPaymentAccountsByOrg(orgId);
       const activeRemaining = listActivePaymentProviders(orgId, remainingAccounts);
 
@@ -2502,7 +2534,7 @@ export function createOrgsOnboardingRoutes(
       if (!updatedOrg) {
         return authErrorResponse(c, 404, "ORG_NOT_FOUND", "Organización no encontrada.", false);
       }
-      syncOrgToAuthStore(updatedOrg);
+      await syncOrgToAuthStore(updatedOrg, { actorUserId: user.id, isNew: false, env: c.env });
 
       const cfg = authService.resolveConfig(c.env);
       const ipAddress = extractClientIp(c.req.raw, cfg.environment);
@@ -2607,7 +2639,7 @@ export function createOrgsOnboardingRoutes(
       // Verificar autorización ANTES de consultar existencia de la org (previene oráculo 404 vs 403)
       const nowMs = authService.nowMs();
       const isPlatformAdmin = platformAdminUserIds.has(user.id);
-      const membership = authService.getOrgMembership(user.id, orgId);
+      const membership = await authService.resolveOrgMembership(user.id, orgId, c.env);
       const isOrgOwner = membership?.role === "owner";
 
       if (requestedMode === "admin_approved") {
@@ -2710,7 +2742,7 @@ export function createOrgsOnboardingRoutes(
       if (!updatedOrg) {
         return authErrorResponse(c, 404, "ORG_NOT_FOUND", "Organización no encontrada.", false);
       }
-      syncOrgToAuthStore(updatedOrg);
+      await syncOrgToAuthStore(updatedOrg, { actorUserId: user.id, isNew: false, env: c.env });
 
       const cfg = authService.resolveConfig(c.env);
       recordOnboardingAudit({

@@ -250,7 +250,12 @@ export function createAuthRoutes(existingService?: AuthService): Hono<AuthAppEnv
 
     const auth = await service.authenticateRequest(c.req.raw, c.env);
     if (auth.authenticated) {
-      service.store.revokeSession(auth.session.id, new Date(service.nowMs()).toISOString());
+      await service.revokeSessionAcrossIsolates({
+        env: c.env,
+        userId: auth.user.id,
+        sessionId: auth.session.id,
+        revokedAtIso: new Date(service.nowMs()).toISOString(),
+      });
     }
 
     c.header("Set-Cookie", buildClearSessionCookieHeader(sessionCfg));
@@ -441,10 +446,19 @@ export function createAuthRoutes(existingService?: AuthService): Hono<AuthAppEnv
       );
     }
 
+    const syncedUser = await service.syncVerifiedUserToPg({
+      env: c.env,
+      user: verified.user,
+      providerId: "email_otp",
+      ...(verified.user.email
+        ? { providerAccountId: verified.user.email, reconcileGuestEmail: verified.user.email }
+        : { providerAccountId: verified.user.id }),
+    });
+
     const issued = await issueSignedSession({
       store: service.store,
       config: sessionCfg,
-      user: verified.user,
+      user: syncedUser.user,
       authMethod: "email_otp",
       emailVerifiedAtAuth: true,
       stepUpVerified: true,
@@ -452,15 +466,16 @@ export function createAuthRoutes(existingService?: AuthService): Hono<AuthAppEnv
       userAgent: c.req.header("User-Agent") ?? null,
       nowMs: service.nowMs(),
     });
+    await service.persistSessionToPg({ env: c.env, session: issued.session });
 
     c.header("Set-Cookie", issued.setCookieHeader);
     c.header("Cache-Control", "private, no-store");
     return c.json(
       {
         authenticated: true,
-        user: toPublicUserDto(verified.user),
-        reconciledOrdersCount: verified.reconciledOrdersCount,
-        reconciledTicketsCount: verified.reconciledTicketsCount,
+        user: toPublicUserDto(syncedUser.user),
+        reconciledOrdersCount: Math.max(verified.reconciledOrdersCount, syncedUser.movedOrders),
+        reconciledTicketsCount: Math.max(verified.reconciledTicketsCount, syncedUser.movedTickets),
         promotedFromShadow: verified.promotedFromShadow,
       },
       200,
@@ -593,6 +608,9 @@ const PUBLIC_AUTH_START_WINDOW_MS = 15 * 60 * 1000;
       );
     }
 
+    // MEDIUM-2: Hydrate Passkey + owner user + authoritative signCount from PG17 before verification on cold isolates
+    await service.hydratePasskeyByCredentialId(assertion.id.trim(), c.env);
+
     const verified = await verifyPasskeyLoginAssertion({
       store: service.store,
       assertion,
@@ -604,6 +622,29 @@ const PUBLIC_AUTH_START_WINDOW_MS = 15 * 60 * 1000;
 
     if (!verified.ok) {
       return authErrorResponse(c, verified.status, verified.code, verified.message, false);
+    }
+
+    const counterAccepted = await service.persistPasskeyCounterToPg(
+      verified.passkey.credentialId,
+      verified.passkey.counter,
+      c.env,
+    );
+    if (!counterAccepted) {
+      emitSafeAuditLog({
+        event: "passkey.verify.clone_detected",
+        outcome: "deny",
+        code: "PASSKEY_CLONE_DETECTED",
+        requestId: c.get("requestId"),
+        userId: verified.user.id,
+        timestamp: new Date(service.nowMs()).toISOString(),
+      });
+      return authErrorResponse(
+        c,
+        403,
+        "PASSKEY_CLONE_DETECTED",
+        "Se detectó una anomalía en el contador de la Passkey. Inicia sesión con otro método.",
+        false,
+      );
     }
 
     // Si fue Step-Up Reauthentication, sellar la sesión activa con `stepUpAt`
@@ -640,18 +681,24 @@ const PUBLIC_AUTH_START_WINDOW_MS = 15 * 60 * 1000;
       );
     }
 
+    const syncedPasskeyUser = await service.syncVerifiedUserToPg({
+      env: c.env,
+      user: verified.user,
+    });
+
     const issued = await issueSignedSession({
       store: service.store,
       config: sessionCfg,
-      user: verified.user,
+      user: syncedPasskeyUser.user,
       authMethod: "passkey",
-      emailVerifiedAtAuth: verified.user.emailVerified,
+      emailVerifiedAtAuth: syncedPasskeyUser.user.emailVerified,
       // Step-Up únicamente cuando el autenticador confirmó verificación del usuario (UV=1)
       stepUpVerified: verified.userVerified,
       ipAddress: extractClientIp(c.req.raw, cfg.environment),
       userAgent: c.req.header("User-Agent") ?? null,
       nowMs: service.nowMs(),
     });
+    await service.persistSessionToPg({ env: c.env, session: issued.session });
 
     c.header("Set-Cookie", issued.setCookieHeader);
     c.header("Cache-Control", "private, no-store");
@@ -659,7 +706,7 @@ const PUBLIC_AUTH_START_WINDOW_MS = 15 * 60 * 1000;
       {
         authenticated: true,
         stepUpVerified: verified.userVerified,
-        user: toPublicUserDto(verified.user),
+        user: toPublicUserDto(syncedPasskeyUser.user),
       },
       200,
     );
@@ -772,6 +819,8 @@ const PUBLIC_AUTH_START_WINDOW_MS = 15 * 60 * 1000;
     if (!saved.ok) {
       return authErrorResponse(c, saved.status, saved.code, saved.message, false);
     }
+
+    await service.persistPasskeyToPg({ env: c.env, passkey: saved.passkey });
 
     const nowIso = new Date(nowMs).toISOString();
     service.store.appendAuditLog({
@@ -951,17 +1000,28 @@ const PUBLIC_AUTH_START_WINDOW_MS = 15 * 60 * 1000;
       return authErrorResponse(c, completed.status, completed.code, completed.message, false);
     }
 
+    const syncedOAuthUser = await service.syncVerifiedUserToPg({
+      env: c.env,
+      user: completed.user,
+      providerId: completed.provider,
+      providerAccountId: completed.providerAccountId,
+      ...(completed.user.emailVerified && completed.user.email
+        ? { reconcileGuestEmail: completed.user.email }
+        : {}),
+    });
+
     const issued = await issueSignedSession({
       store: service.store,
       config: sessionCfg,
-      user: completed.user,
+      user: syncedOAuthUser.user,
       authMethod: completed.provider,
-      emailVerifiedAtAuth: completed.user.emailVerified,
+      emailVerifiedAtAuth: syncedOAuthUser.user.emailVerified,
       stepUpVerified: false,
       ipAddress: extractClientIp(c.req.raw, cfg.environment),
       userAgent: c.req.header("User-Agent") ?? null,
       nowMs: service.nowMs(),
     });
+    await service.persistSessionToPg({ env: c.env, session: issued.session });
 
     c.header("Set-Cookie", completed.clearStateCookieHeader);
     c.header("Set-Cookie", issued.setCookieHeader, { append: true });
@@ -977,9 +1037,9 @@ const PUBLIC_AUTH_START_WINDOW_MS = 15 * 60 * 1000;
           authenticated: true,
           provider: completed.provider,
           redirectTo: completed.redirectTo,
-          user: toPublicUserDto(completed.user),
-          reconciledOrdersCount: completed.reconciledOrdersCount,
-          reconciledTicketsCount: completed.reconciledTicketsCount,
+          user: toPublicUserDto(syncedOAuthUser.user),
+          reconciledOrdersCount: Math.max(completed.reconciledOrdersCount, syncedOAuthUser.movedOrders),
+          reconciledTicketsCount: Math.max(completed.reconciledTicketsCount, syncedOAuthUser.movedTickets),
         },
         200,
       );
@@ -1061,11 +1121,17 @@ const PUBLIC_AUTH_START_WINDOW_MS = 15 * 60 * 1000;
       return authErrorResponse(c, result.status, result.code, result.message, false);
     }
 
+    const pgReconciled = await service.reconcileShadowGuestInPg({
+      env: c.env,
+      email: body.guestEmail,
+      verifiedUserId: auth.user.id,
+    });
+
     return c.json(
       {
         reconciled: true,
-        reconciledOrdersCount: result.reconciledOrdersCount,
-        reconciledTicketsCount: result.reconciledTicketsCount,
+        reconciledOrdersCount: Math.max(result.reconciledOrdersCount, pgReconciled?.movedOrders ?? 0),
+        reconciledTicketsCount: Math.max(result.reconciledTicketsCount, pgReconciled?.movedTickets ?? 0),
       },
       200,
     );

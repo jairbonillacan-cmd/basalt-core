@@ -334,7 +334,7 @@ export function requireOrgPermission(
       );
     }
 
-    const membership = service.getOrgMembership(user.id, orgId);
+    const membership = await service.resolveOrgMembership(user.id, orgId, c.env);
     if (!membership || !hasOrgPermission(membership.role, options.permission)) {
       emitSafeAuditLog({
         event: "rbac.permission_denied",

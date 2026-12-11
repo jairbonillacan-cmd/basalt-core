@@ -32,6 +32,7 @@ export interface AuthStore {
   createUser(user: AuthUser): AuthUser;
   updateUser(userId: string, patch: Partial<Omit<AuthUser, "id" | "createdAt">>): AuthUser | null;
   deleteShadowUser(userId: string): boolean;
+  evictUserAndRepointAccounts?(orphanUserId: string, canonicalUserId: string): void;
 
   // Sessions
   createSession(session: AuthSessionRecord): AuthSessionRecord;
@@ -49,6 +50,7 @@ export interface AuthStore {
   listPasskeysByUser(userId: string): readonly PasskeyRecord[];
   savePasskey(passkey: PasskeyRecord): PasskeyRecord;
   updatePasskeyCounter(credentialId: string, nextCounter: number): boolean;
+  deletePasskey?(credentialId: string): boolean;
 
   // Ephemeral challenges & OAuth transactions
   saveOtpChallenge(record: OtpChallengeRecord): void;
@@ -206,6 +208,16 @@ export class InMemoryAuthStore implements AuthStore {
     return this.users.delete(userId);
   }
 
+  evictUserAndRepointAccounts(orphanUserId: string, canonicalUserId: string): void {
+    if (orphanUserId === canonicalUserId) return;
+    this.users.delete(orphanUserId);
+    for (const [key, acct] of this.accounts.entries()) {
+      if (acct.userId === orphanUserId) {
+        this.accounts.set(key, { ...acct, userId: canonicalUserId });
+      }
+    }
+  }
+
   createSession(session: AuthSessionRecord): AuthSessionRecord {
     const nowMs = Date.now();
     if (this.sessionsById.size >= MAX_SESSIONS) {
@@ -293,6 +305,10 @@ export class InMemoryAuthStore implements AuthStore {
     if (!existing) return false;
     this.passkeys.set(credentialId, { ...existing, counter: nextCounter });
     return true;
+  }
+
+  deletePasskey(credentialId: string): boolean {
+    return this.passkeys.delete(credentialId);
   }
 
   saveOtpChallenge(record: OtpChallengeRecord): void {

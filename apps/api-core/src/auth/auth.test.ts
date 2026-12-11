@@ -16,6 +16,7 @@ import {
 import { Hono } from "hono";
 import { requireOrgPermission } from "../middleware/rbac";
 import { describe, expect, it } from "vitest";
+import type { AuthPgBridge } from "./service";
 import {
   InMemoryAuthStore,
   SESSION_COOKIE_NAME,
@@ -1799,5 +1800,135 @@ describe("F1-003 Auth - Passkeys WebAuthn (WebCrypto ES256 & Ed25519), Signal AP
     expect(apiErrorEnvelopeSchema.parse(await otpFailClosed.json()).error.code).toBe(
       "OTP_DELIVERY_UNAVAILABLE",
     );
+  });
+
+  it("RE-AUD-M1: rejects concurrent Passkey signCount race with 403 PASSKEY_CLONE_DETECTED (no Set-Cookie) and evicts deleted PG17 passkeys from warm RAM", async () => {
+    const edPair = (await crypto.subtle.generateKey(
+      { name: "Ed25519" },
+      true,
+      ["sign", "verify"],
+    )) as CryptoKeyPair;
+    const spkiB64 = encodeBase64Url(new Uint8Array(await crypto.subtle.exportKey("spki", edPair.publicKey)));
+    const credId = encodeBase64Url(new Uint8Array(32).fill(42));
+    const userId = generateUuidV7();
+    const nowIso = "2027-06-01T12:00:00.000Z";
+    const pgUser = {
+      id: userId,
+      email: "passkey.race@eventos.now",
+      emailVerified: true,
+      phoneE164: null,
+      phoneVerified: false,
+      fullName: "Diego Race",
+      avatarUrl: null,
+      isShadowGuest: false,
+      locale: "es-MX",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const pgPasskey = {
+      id: generateUuidV7(),
+      userId,
+      credentialId: credId,
+      publicKeySpkiB64Url: spkiB64,
+      algorithm: "EdDSA" as const,
+      counter: 5,
+      deviceType: "singleDevice" as const,
+      backedUp: false,
+      transports: ["internal"],
+      name: "YubiKey 5C",
+      createdAt: nowIso,
+    };
+
+    let passkeyExistsInPg = true;
+    const pgBridge: AuthPgBridge = {
+      isActive: () => true,
+      upsertVerifiedUserAndAccount: async () => ({ user: pgUser, movedOrders: 0, movedTickets: 0 }),
+      persistSession: async () => true,
+      resolveSessionByTokenHash: async () => null,
+      revokeSession: async () => true,
+      savePasskey: async () => true,
+      lookupPasskeyWithUser: async () => (passkeyExistsInPg ? { passkey: pgPasskey, user: pgUser } : null),
+      // Simulates Isolate B losing the atomic PG17 monotonic signCount race (PG already advanced counter to 6)
+      updatePasskeyCounter: async () => false,
+      reconcileShadowGuest: async () => ({ movedOrders: 0, movedTickets: 0 }),
+      listUserMemberships: async () => [],
+      countActiveTicketsByUser: async () => 0,
+    };
+
+    const store = new InMemoryAuthStore();
+    const service = createAuthService({
+      store,
+      pgBridge,
+      authSecretOverride: TEST_AUTH_SECRET,
+      environmentOverride: "production",
+    });
+    const app = new Hono<AuthAppEnv>();
+    app.route("/api/v1/auth", createAuthRoutes(service));
+
+    // 1. Challenge -> signed assertion with signCount = 6 (> stale hydrated 5) -> PG rejects -> 403 + NO cookie!
+    const opts1 = (await (
+      await app.request("https://api.eventos.now/api/v1/auth/passkey/login/options", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: TEST_ORIGIN },
+        body: JSON.stringify({ mode: "modal" }),
+      })
+    ).json()) as { challenge: string };
+
+    const assertion1 = await buildSignedPasskeyAssertion({
+      challenge: opts1.challenge,
+      rpId: "eventos.now",
+      origin: TEST_ORIGIN,
+      credentialId: credId,
+      privateKey: edPair.privateKey,
+      algorithm: "EdDSA",
+      flags: 0x05, // UP | UV
+      signCount: 6,
+    });
+
+    const raceRes = await app.request("https://api.eventos.now/api/v1/auth/passkey/login/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: TEST_ORIGIN },
+      body: JSON.stringify(assertion1),
+    });
+    expect(raceRes.status).toBe(403);
+    expect(raceRes.headers.get("Set-Cookie")).toBeNull();
+    expect(apiErrorEnvelopeSchema.parse(await raceRes.json()).error.code).toBe(
+      "PASSKEY_CLONE_DETECTED",
+    );
+    // Warm RAM now holds the passkey from step 1
+    expect(store.getPasskeyByCredentialId(credId)).not.toBeNull();
+
+    // 2. Delete passkey in PG17 -> next verify evicts warm RAM cache and returns 404 PASSKEY_CREDENTIAL_NOT_FOUND
+    passkeyExistsInPg = false;
+    const opts2 = (await (
+      await app.request("https://api.eventos.now/api/v1/auth/passkey/login/options", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: TEST_ORIGIN },
+        body: JSON.stringify({ mode: "modal" }),
+      })
+    ).json()) as { challenge: string };
+
+    const assertion2 = await buildSignedPasskeyAssertion({
+      challenge: opts2.challenge,
+      rpId: "eventos.now",
+      origin: TEST_ORIGIN,
+      credentialId: credId,
+      privateKey: edPair.privateKey,
+      algorithm: "EdDSA",
+      flags: 0x05,
+      signCount: 7,
+    });
+
+    const deletedRes = await app.request("https://api.eventos.now/api/v1/auth/passkey/login/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: TEST_ORIGIN },
+      body: JSON.stringify(assertion2),
+    });
+    expect(deletedRes.status).toBe(404);
+    expect(deletedRes.headers.get("Set-Cookie")).toBeNull();
+    expect(apiErrorEnvelopeSchema.parse(await deletedRes.json()).error.code).toBe(
+      "PASSKEY_CREDENTIAL_NOT_FOUND",
+    );
+    expect(store.getPasskeyByCredentialId(credId)).toBeNull();
   });
 });

@@ -221,6 +221,12 @@ importers:
       '@cloudflare/vitest-pool-workers':
         specifier: 0.12.21
         version: 0.12.21(@vitest/runner@3.2.7)(@vitest/snapshot@3.2.7)(vitest@3.2.7(@types/node@22.20.7)(jiti@2.7.0)(jsdom@26.1.0(supports-color@7.2.0))(lightningcss@1.33.0)(supports-color@7.2.0)(tsx@4.23.15)(yaml@2.9.1))
+      '@electric-sql/pglite':
+        specifier: ^0.3.14
+        version: 0.3.16
+      drizzle-orm:
+        specifier: ^0.44.2
+        version: 0.44.7(@cloudflare/workers-types@5.20261207.1)(@electric-sql/pglite@0.3.16)(postgres@3.4.11)
       wrangler:
         specifier: ^4.172.1
         version: 4.172.1(@types/node@22.20.7)(vitest@3.2.7(@types/node@22.20.7)(jiti@2.7.0)(jsdom@26.1.0(supports-color@7.2.0))(lightningcss@1.33.0)(supports-color@7.2.0)(tsx@4.23.15)(yaml@2.9.1))
@@ -338,6 +344,9 @@ importers:
 
   apps/workflows-worker:
     dependencies:
+      '@eventos/db':
+        specifier: workspace:*
+        version: link:../../packages/db
       '@eventos/ticketing-domain':
         specifier: workspace:*
         version: link:../../packages/ticketing-domain

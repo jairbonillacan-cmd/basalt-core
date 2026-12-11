@@ -1223,7 +1223,7 @@ export function createCatalogRoutes(options: CatalogRoutesOptions = {}): Hono<Ca
             "CSRF_ORIGIN_FORBIDDEN",
           );
         }
-        const memberships = options.authService.store.listMembershipsByUser(auth.user.id);
+        const memberships = await options.authService.resolveUserMemberships(auth.user.id, c.env);
         const privilegedMemberships = memberships.filter(
           (m) => m.role === "owner" || m.role === "admin",
         );

@@ -8,7 +8,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:auth": "vitest run src/auth/auth.test.ts src/middleware/rbac.test.ts",
-    "test:invariants": "vitest run",
+    "test:invariants": "vitest run && vitest run --config vitest.pg.config.ts",
     "cf-typegen": "wrangler types"
   },
   "dependencies": {
@@ -18,6 +18,8 @@
   },
   "devDependencies": {
     "@cloudflare/vitest-pool-workers": "0.12.21",
+    "@electric-sql/pglite": "^0.3.14",
+    "drizzle-orm": "^0.44.2",
     "wrangler": "^4.172.1"
   }
 }

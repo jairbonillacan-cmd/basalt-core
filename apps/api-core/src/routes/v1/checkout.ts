@@ -440,6 +440,16 @@ interface ExtendHoldResult {
   readonly reason?: string | undefined;
 }
 
+interface OrderCreatedHookInput {
+  readonly order: CheckoutOrderRecord;
+  readonly holdItems: readonly CheckoutHoldItem[];
+  readonly env?: Env | undefined;
+}
+
+interface OrderCreatedHookResult {
+  readonly buyerUserId?: string | null | undefined;
+}
+
 export interface CreateCheckoutRoutesOptions {
   readonly store?: CheckoutStore | undefined;
   readonly onboardingStore?: OnboardingStore | undefined;
@@ -452,6 +462,9 @@ export interface CreateCheckoutRoutesOptions {
   readonly stripeFetchImpl?: StripeFetchLike | undefined;
   readonly mpFetchImpl?: MercadoPagoFetchLike | undefined;
   readonly mpNotificationUrl?: string | undefined;
+  readonly onOrderCreated?:
+    | ((input: OrderCreatedHookInput) => void | OrderCreatedHookResult | Promise<void | OrderCreatedHookResult>)
+    | undefined;
   readonly onOrderPaid?: OnOrderPaidCallback | undefined;
   readonly enforceTurnstile?: boolean | undefined;
   readonly turnstileReplayStore?: TurnstileReplayStore | undefined;
@@ -1717,7 +1730,18 @@ export function createCheckoutRoutes(
           externalPaymentTxId: `free:${orderId}`,
         };
 
-        store.createOrder(freeOrder);
+        const freeOrderCreated = await options.onOrderCreated?.({
+          order: freeOrder,
+          holdItems: hold.items,
+          env: c.env,
+        });
+        const resolvedFreeBuyerUserId = freeOrderCreated?.buyerUserId ?? buyerUserId;
+        const persistedFreeOrder: CheckoutOrderRecord =
+          resolvedFreeBuyerUserId !== freeOrder.buyerUserId
+            ? { ...freeOrder, buyerUserId: resolvedFreeBuyerUserId }
+            : freeOrder;
+
+        store.createOrder(persistedFreeOrder);
         store.markHoldStatus(hold.holdId, "converted", orderId);
         holdCommittedOrMaterializing = true;
 
@@ -1728,24 +1752,24 @@ export function createCheckoutRoutes(
             holdTokenHash,
             sessionIdHash,
             payloadHash,
-            order: freeOrder,
+            order: persistedFreeOrder,
             orderAccessToken,
           });
           await options.onOrderPaid({
-            orderId: freeOrder.id,
-            orderCode: freeOrder.orderCode,
-            holdId: freeOrder.holdId,
-            eventId: freeOrder.eventId,
-            organizationId: freeOrder.organizationId,
+            orderId: persistedFreeOrder.id,
+            orderCode: persistedFreeOrder.orderCode,
+            holdId: persistedFreeOrder.holdId,
+            eventId: persistedFreeOrder.eventId,
+            organizationId: persistedFreeOrder.organizationId,
             gateway: "free",
             externalTxId: `free:${orderId}`,
             buyerTotalCents: ZERO_CENTS,
             applicationFeeCents: ZERO_CENTS,
             organizerNetCents: ZERO_CENTS,
-            rpCode: freeOrder.rpCode,
-            buyerUserId,
-            buyerEmail: freeOrder.buyerEmail,
-            buyerName: freeOrder.buyerName,
+            rpCode: persistedFreeOrder.rpCode,
+            buyerUserId: resolvedFreeBuyerUserId,
+            buyerEmail: persistedFreeOrder.buyerEmail,
+            buyerName: persistedFreeOrder.buyerName,
             paidAt: nowIso,
           }, c.env);
           pendingFreeRetries.delete(rawIdemKey);
@@ -1938,7 +1962,17 @@ export function createCheckoutRoutes(
           externalPaymentTxId: null,
         };
 
-        store.createOrder(createdOrder);
+        const orderCreatedRes = await options.onOrderCreated?.({
+          order: createdOrder,
+          holdItems: hold.items,
+          env: c.env,
+        });
+        const persistedOrder: CheckoutOrderRecord =
+          orderCreatedRes?.buyerUserId && orderCreatedRes.buyerUserId !== createdOrder.buyerUserId
+            ? { ...createdOrder, buyerUserId: orderCreatedRes.buyerUserId }
+            : createdOrder;
+
+        store.createOrder(persistedOrder);
         store.markHoldStatus(hold.holdId, "converted", orderId);
         holdCommittedOrMaterializing = true;
 
@@ -2096,7 +2130,17 @@ export function createCheckoutRoutes(
           externalPaymentTxId: null,
         };
 
-        store.createOrder(createdOrder);
+        const orderCreatedRes = await options.onOrderCreated?.({
+          order: createdOrder,
+          holdItems: hold.items,
+          env: c.env,
+        });
+        const persistedOrder: CheckoutOrderRecord =
+          orderCreatedRes?.buyerUserId && orderCreatedRes.buyerUserId !== createdOrder.buyerUserId
+            ? { ...createdOrder, buyerUserId: orderCreatedRes.buyerUserId }
+            : createdOrder;
+
+        store.createOrder(persistedOrder);
         store.markHoldStatus(hold.holdId, "converted", orderId);
         holdCommittedOrMaterializing = true;
 

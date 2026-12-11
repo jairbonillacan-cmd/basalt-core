@@ -182,6 +182,7 @@ export type CompleteOAuthResult =
       readonly ok: true;
       readonly user: AuthUser;
       readonly provider: OAuthProvider;
+      readonly providerAccountId: string;
       readonly redirectTo: string;
       readonly reconciledOrdersCount: number;
       readonly reconciledTicketsCount: number;
@@ -343,6 +344,7 @@ export async function completeOAuthCallback(input: {
     ok: true,
     user: reconciled.user,
     provider: input.provider,
+    providerAccountId: profile.providerAccountId,
     redirectTo: tx.redirectTo,
     reconciledOrdersCount: reconciled.reconciledOrdersCount,
     reconciledTicketsCount: reconciled.reconciledTicketsCount,

@@ -5,6 +5,7 @@
  * <-> RPS <-> Studio Events <-> Studio Finance <-> Staff Door <-> Catalog/Search/OG.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { AnyEventosPgDb } from "@eventos/db";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { createProductionOAuthAdapter } from "./adapters/oauth-providers";
@@ -13,12 +14,27 @@ import {
   createProductionPaymentOnboardingAdapter,
 } from "./adapters/onboarding-providers";
 import { publishToQueueIfBound } from "./adapters/queues-dispatcher";
+import type { StripeFetchLike } from "./adapters/stripe";
 import {
+  createAuthPgBridge,
+  deletePaymentAccountFromPg,
   isLocalDevOrTestEnv,
+  persistCheckoutOrderToPg,
+  persistFreeOrderSettlementToPg,
+  persistIssuedTicketForPaidOrderToPg,
+  persistOrganizationCreatedToPg,
+  persistOrganizationProfileToPg,
+  persistPaymentAccountToPg,
+  persistRpLinkToPg,
+  persistStudioEventToPg,
   persistWebhookClaimAndSettleToPg,
+  persistWebhookRevocationToPg,
+  readPaidOrderItemsFromPg,
   readPublicCatalogFromPg,
   readUserTicketsFromPg,
   resolvePersistenceMode,
+  resolvePublicOrgBySlugFromPg,
+  resolvePublicRpCodeFromPg,
   type InjectedPgHandles,
 } from "./persistence/pg-runtime";
 import {
@@ -51,7 +67,9 @@ import {
   createMeSummaryHandler,
   createWellKnownWebAuthnHandler,
 } from "./auth";
+import type { OtpDeliveryAdapter } from "./auth/otp";
 import type { AuthService } from "./auth/service";
+import type { TurnstileVerifier } from "./auth/turnstile";
 import { readOptionalEnvValue, type TrustTier } from "./auth/types";
 import { requireAuth } from "./middleware/rbac";
 import { InMemoryTurnstileReplayStore } from "./middleware/turnstile";
@@ -90,10 +108,16 @@ import { createOgRoutes } from "./routes/v1/og";
 import {
   createOnboardingStore,
   createOrgsOnboardingRoutes,
+  type KycVerifierAdapter,
   type OnboardingOrganizationRecord,
   type OnboardingStore,
+  type OrgChangedHookContext,
+  type PaymentAccountChangedHookContext,
+  type PaymentOnboardingProviderAdapter,
 } from "./routes/v1/orgs-onboarding";
 import {
+  RP_ATTRIBUTION_MAX_AGE_SECONDS,
+  RP_COOKIE_NAME,
   createRpsRoutes,
   createRpsStore,
   resolveRpOrderAttribution,
@@ -115,6 +139,7 @@ import {
   createStudioEventsRoutes,
   createStudioEventsStore,
   type StudioEventRecord,
+  type StudioEventSyncedContext,
   type StudioEventsStore,
 } from "./routes/v1/studio-events";
 import {
@@ -197,10 +222,14 @@ const ED25519_SPKI_PREFIX = new Uint8Array([
   0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
 ]);
 
+interface ResolvedSigningKeyMaterial extends EventSigningKeyMaterial {
+  readonly privateKeyPkcs8Bytes: Uint8Array;
+}
+
 async function deriveEd25519KeyMaterialFromPkcs8(
   pkcs8B64Url: string,
   explicitPublicKeySpkiB64Url?: string,
-): Promise<EventSigningKeyMaterial | null> {
+): Promise<ResolvedSigningKeyMaterial | null> {
   const pkcs8Bytes = decodeBase64UrlStrict(pkcs8B64Url);
   if (!pkcs8Bytes || pkcs8Bytes.byteLength < 32) return null;
   try {
@@ -212,6 +241,7 @@ async function deriveEd25519KeyMaterialFromPkcs8(
         privateKey,
         publicKey,
         publicKeySpkiB64Url: explicitPublicKeySpkiB64Url,
+        privateKeyPkcs8Bytes: pkcs8Bytes,
       };
     }
     const extractablePrivate = await globalThis.crypto.subtle.importKey(
@@ -235,6 +265,7 @@ async function deriveEd25519KeyMaterialFromPkcs8(
       privateKey,
       publicKey,
       publicKeySpkiB64Url,
+      privateKeyPkcs8Bytes: pkcs8Bytes,
     };
   } catch {
     return null;
@@ -560,6 +591,11 @@ export interface CreateApiCoreAppOptions {
   readonly pgWriteDb?: AnyEventosPgDb | undefined;
   readonly pgReadDb?: AnyEventosPgDb | undefined;
   readonly boundEnv?: Env | undefined;
+  readonly otpDelivery?: OtpDeliveryAdapter | undefined;
+  readonly turnstileVerifier?: TurnstileVerifier | undefined;
+  readonly paymentAdapter?: PaymentOnboardingProviderAdapter | undefined;
+  readonly kycAdapter?: KycVerifierAdapter | undefined;
+  readonly stripeFetchImpl?: StripeFetchLike | undefined;
 }
 
 export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCoreAppBundle {
@@ -569,19 +605,24 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
     options.pgWriteDb || options.pgReadDb
       ? { writeDb: options.pgWriteDb, readDb: options.pgReadDb }
       : undefined;
-  const resolveBoundEnv = (): Env | undefined => options.boundEnv;
+  const requestEnvStorage = new AsyncLocalStorage<Env>();
+  const resolveBoundEnv = (): Env | undefined => requestEnvStorage.getStore() ?? options.boundEnv;
+  const orderItemIdsByOrder = new Map<string, ReadonlyMap<string, string>>();
 
   const apiApp = new Hono<AppEnv>();
   const turnstileReplayStore = new InMemoryTurnstileReplayStore();
   const authService = createAuthService({
+    pgBridge: createAuthPgBridge(injectedPg),
     turnstileReplayStore,
     oauthAdapter: createProductionOAuthAdapter(resolveBoundEnv),
+    ...(options.otpDelivery ? { otpDelivery: options.otpDelivery } : {}),
+    ...(options.turnstileVerifier ? { turnstileVerifier: options.turnstileVerifier } : {}),
   });
   const onboardingStore = createOnboardingStore();
   const checkoutStore = createCheckoutStore();
   const crmStore = createCrmStore({ seedDemoData });
   const customDomainsStore = createCustomDomainsStore();
-  const rpsStore = createRpsStore();
+  const rpsStore = createRpsStore({ seedDemoData });
   const seatLocksStore = createSeatLocksStore({ seedDemoData });
   const studioEventsStore = createStudioEventsStore({ seedDemoData });
   const studioFinanceStore = createStudioFinanceStore({ seedDemoData });
@@ -595,12 +636,12 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
   // AUD1-05 / AUD2-03: Resolución de llave Ed25519 REAL (cero llave dummy 0x11).
   // En prod/staging/unset exige ED25519_SIGNING_PRIVATE_KEY_B64URL (fail-closed); en dev/test genera par efímero real.
   let cachedEnvKeySource: string | null = null;
-  let cachedEnvKeyMaterial: EventSigningKeyMaterial | null = null;
+  let cachedEnvKeyMaterial: ResolvedSigningKeyMaterial | null = null;
   let devEphemeralKeyPair: EventSigningKeyPair | null = null;
 
   const resolveEventSigningKeyMaterial = async (
     env: Env | undefined,
-  ): Promise<EventSigningKeyMaterial | null> => {
+  ): Promise<ResolvedSigningKeyMaterial | null> => {
     const privB64 = readOptionalEnvValue(env, "ED25519_SIGNING_PRIVATE_KEY_B64URL");
     const pubB64 = readOptionalEnvValue(env, "ED25519_SIGNING_PUBLIC_KEY_B64URL");
     if (privB64) {
@@ -628,6 +669,7 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
       privateKey: devEphemeralKeyPair.privateKey,
       publicKey: devEphemeralKeyPair.publicKey,
       publicKeySpkiB64Url: devEphemeralKeyPair.publicKeySpkiB64Url,
+      privateKeyPkcs8Bytes: devEphemeralKeyPair.privateKeyPkcs8Bytes,
     };
   };
 
@@ -754,7 +796,10 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
   });
   } // end if (seedDemoData)
 
-  const syncOrgCrossSlice = (org: OnboardingOrganizationRecord): void => {
+  const syncOrgCrossSlice = async (
+    org: OnboardingOrganizationRecord,
+    ctx?: OrgChangedHookContext,
+  ): Promise<void> => {
     checkoutStore.upsertOrganization(org);
     const existingPublic = rpsStore.getPublicOrgById(org.id);
     rpsStore.upsertPublicOrg({
@@ -770,9 +815,36 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
       upcomingEvents: existingPublic?.upcomingEvents ?? [],
       pastEventsCount: existingPublic?.pastEventsCount ?? 0,
     });
+    if (ctx?.actorUserId) {
+      if (ctx.isNew && ctx.memberId) {
+        await persistOrganizationCreatedToPg(ctx.env ?? resolveBoundEnv(), injectedPg, {
+          userId: ctx.actorUserId,
+          organizationId: org.id,
+          memberId: ctx.memberId,
+          slug: org.slug,
+          displayName: org.displayName,
+          bio: org.bio,
+          supportWhatsapp: org.supportWhatsapp,
+        });
+      } else {
+        await persistOrganizationProfileToPg(ctx.env ?? resolveBoundEnv(), injectedPg, {
+          userId: ctx.actorUserId,
+          orgId: org.id,
+          displayName: org.displayName,
+          bio: org.bio,
+          supportWhatsapp: org.supportWhatsapp,
+          legalName: org.legalName,
+          rfc: org.rfc,
+          taxRegimeCode: org.taxRegimeCode,
+        });
+      }
+    }
   };
 
-  const syncStudioEventCrossSlice = (event: StudioEventRecord): void => {
+  const syncStudioEventCrossSlice = async (
+    event: StudioEventRecord,
+    ctx?: StudioEventSyncedContext,
+  ): Promise<void> => {
     const org =
       onboardingStore.getOrganizationById(event.organizationId) ??
       authService.store.getOrganizationById(event.organizationId);
@@ -827,6 +899,61 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
         allowTransfer: true,
         keyVersion: 1,
       });
+    }
+
+    const effectiveEnv = ctx?.env ?? resolveBoundEnv();
+    const mode = resolvePersistenceMode(effectiveEnv, injectedPg);
+    if (ctx?.actorUserId && (mode === "hyperdrive_pg17" || mode === "injected_pg17")) {
+      const keyMaterial = await resolveEventSigningKeyMaterial(effectiveEnv);
+      if (!keyMaterial) {
+        throw new Error("SIGNING_KEY_UNAVAILABLE");
+      }
+      await persistStudioEventToPg(effectiveEnv, injectedPg, {
+        userId: ctx.actorUserId,
+        isNew: ctx.isNew === true,
+        eventId: event.id,
+        organizationId: event.organizationId,
+        slug: event.slug,
+        title: event.title,
+        subtitle: event.description.slice(0, 120) || null,
+        category: event.category,
+        city: event.city,
+        venueName: event.venueName,
+        startsAtIso: event.startsAt,
+        status: event.status,
+        qrPublicKeyB64: keyMaterial.publicKeySpkiB64Url,
+        qrPrivateKeyPkcs8Bytes: keyMaterial.privateKeyPkcs8Bytes,
+        tiers: event.tiers.map((tier) => ({
+          id: tier.id,
+          kind:
+            tier.kind === "table"
+              ? "table"
+              : tier.kind === "seated"
+                ? "seated"
+                : tier.kind === "cortesia"
+                  ? "cortesia"
+                  : tier.kind === "addon"
+                    ? "addon"
+                    : "general",
+          name: tier.name,
+          priceCents: tier.priceCents,
+          capacity: tier.capacity,
+          status:
+            tier.status === "paused"
+              ? "paused"
+              : tier.status === "scheduled"
+                ? "scheduled"
+                : "active",
+        })),
+      });
+    }
+
+    if (event.status === "published") {
+      await publishToQueueIfBound(effectiveEnv, "SEARCH_INDEX_QUEUE", {
+        action: "upsert",
+        eventId: event.id,
+        slug: event.slug,
+      }).catch(() => undefined);
     }
   };
 
@@ -900,7 +1027,24 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
       studioEventsStore.getEventById(event.eventId);
     const eventTitle = hold?.eventTitle ?? eventInfo?.title ?? "Evento eventos.now";
 
-    if (event.gateway === "stripe_connect" || event.gateway === "mercadopago") {
+    if (event.gateway === "free") {
+      try {
+        const freePg = await persistFreeOrderSettlementToPg(
+          env,
+          injectedPg,
+          event.orderId,
+          event.paidAt,
+        );
+        // HIGH-1 / HIGH-5: If PG17 rejected or already settled this free order, never mint tickets
+        if (freePg.persisted && !freePg.settled) {
+          return;
+        }
+      } catch (err) {
+        if (!isLocalDev) {
+          throw err;
+        }
+      }
+    } else if (event.gateway === "stripe_connect" || event.gateway === "mercadopago") {
       const pgProvider = event.gateway === "stripe_connect" ? "stripe" : "mercadopago";
       try {
         const pgOutcome = await persistWebhookClaimAndSettleToPg(env, injectedPg, {
@@ -911,8 +1055,9 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
           gatewayIntentId: event.externalTxId,
           paidAtIso: event.paidAt,
         });
-        // HIGH-4: Multi-isolate idempotency short-circuit — if already claimed in PG17, never mint duplicate tickets
-        if (pgOutcome.persisted && !pgOutcome.newlyClaimed) {
+        // HIGH-4 / HIGH-5: Multi-isolate idempotency + authoritative state check:
+        // If already claimed OR PG17 did not settle (e.g. already expired/paid/wrong gateway), never mint tickets
+        if (pgOutcome.persisted && (!pgOutcome.newlyClaimed || !pgOutcome.settled)) {
           return;
         }
       } catch (err) {
@@ -969,26 +1114,72 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
         }
       }
 
+      const persistenceMode = resolvePersistenceMode(env, injectedPg);
+      const pgActive =
+        persistenceMode === "hyperdrive_pg17" || persistenceMode === "injected_pg17";
+      let orderItemsMap = orderItemIdsByOrder.get(event.orderId);
+      let pgFulfillmentItems:
+        | readonly {
+            readonly orderItemId: string;
+            readonly ticketTypeId: string;
+            readonly ticketReleaseId: string;
+            readonly inventoryUnitId: string | null;
+            readonly quantity: number;
+          }[]
+        | null = null;
+      if (pgActive && (!orderItemsMap || !hold || hold.items.length === 0)) {
+        pgFulfillmentItems = await readPaidOrderItemsFromPg(env, injectedPg, event.orderId);
+        if (pgFulfillmentItems && pgFulfillmentItems.length > 0) {
+          const rebuilt = new Map<string, string>();
+          for (const row of pgFulfillmentItems) {
+            rebuilt.set(row.ticketReleaseId, row.orderItemId);
+          }
+          orderItemsMap = rebuilt;
+          orderItemIdsByOrder.set(event.orderId, rebuilt);
+        }
+      }
+
       const ticketsToIssue: Array<{
         readonly releaseId: string;
+        readonly ticketTypeId: string;
         readonly ticketTypeName: string;
         readonly kind: LineItemKind;
         readonly unitPriceCents: Cents;
+        readonly inventoryUnitId?: string | null;
       }> = [];
       if (hold && hold.items.length > 0) {
         for (const item of hold.items) {
           for (let i = 0; i < item.qty; i += 1) {
             ticketsToIssue.push({
               releaseId: item.releaseId,
+              ticketTypeId: item.ticketTypeId,
               ticketTypeName: item.name,
               kind: item.kind,
               unitPriceCents: item.unitPriceCents,
             });
           }
         }
+      } else if (pgFulfillmentItems && pgFulfillmentItems.length > 0) {
+        for (const row of pgFulfillmentItems) {
+          for (let i = 0; i < row.quantity; i += 1) {
+            ticketsToIssue.push({
+              releaseId: row.ticketReleaseId,
+              ticketTypeId: row.ticketTypeId,
+              ticketTypeName: "Acceso General",
+              kind: "general",
+              unitPriceCents: event.buyerTotalCents,
+              inventoryUnitId: row.inventoryUnitId,
+            });
+          }
+        }
       } else {
+        if (pgActive && !isLocalDev) {
+          throw new Error("ORDER_ITEMS_NOT_FOUND_IN_PG");
+        }
+        const fallbackId = generateUuidV7();
         ticketsToIssue.push({
-          releaseId: generateUuidV7(),
+          releaseId: fallbackId,
+          ticketTypeId: fallbackId,
           ticketTypeName: "Acceso General",
           kind: "general",
           unitPriceCents: event.buyerTotalCents,
@@ -1071,7 +1262,8 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
       const financeTickets: FinanceTicketRecord[] = [];
       const canonicalAllocated: AllocatedOrderTicketRecord[] = [];
 
-      for (const unit of ticketsToIssue) {
+      for (let ticketIdx = 0; ticketIdx < ticketsToIssue.length; ticketIdx += 1) {
+        const unit = ticketsToIssue[ticketIdx]!;
         const ticketId = generateUuidV7();
         const nonceBytes = generateQrNonce();
         const signedQr = await signTicketQr({
@@ -1082,6 +1274,38 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
           nonceBytes,
         });
         const qrNonceB64Url = signedQr.nonceB64Url;
+        const pgOrderItemId = orderItemsMap?.get(unit.releaseId);
+        if (pgActive && !pgOrderItemId && !isLocalDev) {
+          throw new Error("ORDER_ITEMS_NOT_FOUND_IN_PG");
+        }
+        if (pgOrderItemId) {
+          try {
+            const issuedInPg = await persistIssuedTicketForPaidOrderToPg(env, injectedPg, {
+              id: ticketId,
+              orderId: event.orderId,
+              orderItemId: pgOrderItemId,
+              eventId: event.eventId,
+              organizationId: event.organizationId,
+              ticketTypeId: unit.ticketTypeId,
+              ownerUserId,
+              ...(unit.inventoryUnitId !== undefined
+                ? { inventoryUnitId: unit.inventoryUnitId }
+                : {}),
+              serialCode: `${event.orderCode}-${String(ticketIdx + 1).padStart(2, "0")}`,
+              holderName: buyerName,
+              qrKeyVersion: keyMaterial.keyVersion,
+              qrNonce: signedQr.nonceBytes,
+              qrSignature: signedQr.signatureBytes,
+            });
+            if (!issuedInPg && !isLocalDev) {
+              throw new Error("TICKET_ISSUANCE_REJECTED_IN_PG");
+            }
+          } catch (err) {
+            if (!isLocalDev) {
+              throw err;
+            }
+          }
+        }
         const staffKind =
           unit.kind === "table"
             ? "table"
@@ -1266,11 +1490,30 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
       readonly orderId: string;
       readonly eventId: string;
       readonly organizationId: string;
+      readonly provider: "stripe" | "mercadopago";
+      readonly externalEventId: string;
       readonly status: "disputed" | "refunded";
       readonly reason: "chargeback_dispute" | "refund";
       readonly occurredAtIso: string;
     },
+    env?: Env,
   ): Promise<void> => {
+    const effectiveEnv = env ?? resolveBoundEnv();
+    const isLocalDev = isLocalDevOrTestEnv(resolveEnvironmentName(effectiveEnv));
+    try {
+      await persistWebhookRevocationToPg(effectiveEnv, injectedPg, {
+        provider: input.provider,
+        externalEventId: `order_revoke:${input.orderId}:${input.externalEventId}`,
+        eventType: input.status === "disputed" ? "order.disputed" : "order.refunded",
+        orderId: input.orderId,
+        targetStatus: input.status,
+        occurredAtIso: input.occurredAtIso,
+      });
+    } catch (err) {
+      if (!isLocalDev) {
+        throw err;
+      }
+    }
     const revoked = studioFinanceStore.revokeOrderNonces({
       orgId: input.organizationId,
       orderId: input.orderId,
@@ -1303,26 +1546,36 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
     );
   };
 
-  const handleOrderDisputed = async (event: OrderDisputedEvent): Promise<void> => {
-    await handleWebhookDisputeOrRefund({
-      orderId: event.orderId,
-      eventId: event.eventId,
-      organizationId: event.organizationId,
-      status: "disputed",
-      reason: "chargeback_dispute",
-      occurredAtIso: event.disputedAt,
-    });
+  const handleOrderDisputed = async (event: OrderDisputedEvent, env?: Env): Promise<void> => {
+    await handleWebhookDisputeOrRefund(
+      {
+        orderId: event.orderId,
+        eventId: event.eventId,
+        organizationId: event.organizationId,
+        provider: event.provider,
+        externalEventId: event.externalEventId,
+        status: "disputed",
+        reason: "chargeback_dispute",
+        occurredAtIso: event.disputedAt,
+      },
+      env,
+    );
   };
 
-  const handleOrderRefunded = async (event: OrderRefundedEvent): Promise<void> => {
-    await handleWebhookDisputeOrRefund({
-      orderId: event.orderId,
-      eventId: event.eventId,
-      organizationId: event.organizationId,
-      status: "refunded",
-      reason: "refund",
-      occurredAtIso: event.refundedAt,
-    });
+  const handleOrderRefunded = async (event: OrderRefundedEvent, env?: Env): Promise<void> => {
+    await handleWebhookDisputeOrRefund(
+      {
+        orderId: event.orderId,
+        eventId: event.eventId,
+        organizationId: event.organizationId,
+        provider: event.provider,
+        externalEventId: event.externalEventId,
+        status: "refunded",
+        reason: "refund",
+        occurredAtIso: event.refundedAt,
+      },
+      env,
+    );
   };
 
   apiApp.use("*", async (c, next) => {
@@ -1350,7 +1603,11 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
       return res;
     }
 
-    await next();
+    if (c.env) {
+      await requestEnvStorage.run(c.env, () => next());
+    } else {
+      await next();
+    }
 
     c.header("X-Request-Id", requestId);
     c.header("X-Content-Type-Options", "nosniff");
@@ -1402,12 +1659,61 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
 
   apiApp.get("/api/v1/me/summary", createMeSummaryHandler(authService));
 
-  // AUD1-07: GET /api/v1/me/tickets — Boletos canónicos emitidos al usuario autenticado (Cache-Control: private, no-store)
+  // AUD1-07 / HIGH-2: GET /api/v1/me/tickets — Boletos canónicos emitidos al usuario autenticado (Cache-Control: private, no-store)
   apiApp.get("/api/v1/me/tickets", requireAuth(authService), async (c) => {
     const user = c.get("authUser");
     if (!user) {
       return errorResponse(c, 401, "AUTH_REQUIRED", "Sesión autenticada requerida.", false);
     }
+    if (enforceDbBindingInProd && resolvePersistenceMode(c.env, injectedPg) === "unconfigured") {
+      return errorResponse(
+        c,
+        503,
+        "DB_BINDING_MISSING",
+        "Persistencia PostgreSQL (HYPERDRIVE_WRITE) no configurada para este entorno.",
+        true,
+      );
+    }
+
+    let pgTickets: Awaited<ReturnType<typeof readUserTicketsFromPg>> = null;
+    try {
+      pgTickets = await readUserTicketsFromPg(c.env, injectedPg, user.id);
+    } catch {
+      if (!isLocalDevOrTestEnv(resolveEnvironmentName(c.env))) {
+        return errorResponse(
+          c,
+          503,
+          "DB_TEMPORARILY_UNAVAILABLE",
+          "No se pudieron consultar tus boletos en este momento.",
+          true,
+        );
+      }
+    }
+
+    // HIGH-2: When PG17 is active, PG17 is the SOLE authoritative source (never merge stale warm RAM over PG17!)
+    if (pgTickets !== null) {
+      const tickets = pgTickets
+        .map((pgRec) => ({
+          ticketId: pgRec.ticketId,
+          orderId: pgRec.orderId,
+          orderCode: pgRec.serialCode,
+          eventId: pgRec.eventId,
+          eventTitle: pgRec.eventTitle,
+          tierName: pgRec.tierName,
+          seatLabel: null as string | null,
+          holderName: pgRec.holderName,
+          status: pgRec.status,
+          keyVersion: pgRec.qrKeyVersion,
+          qrNonce: pgRec.qrNonceB64Url,
+          qrPayload: pgRec.qrPayload,
+          issuedAtIso: pgRec.createdAtIso,
+          updatedAtIso: pgRec.updatedAtIso,
+        }))
+        .sort((a, b) => b.issuedAtIso.localeCompare(a.issuedAtIso));
+      c.header("Cache-Control", "private, no-store");
+      return c.json({ tickets, total: tickets.length }, 200);
+    }
+
     const normalizedEmail = user.emailVerified && user.email ? user.email.trim().toLowerCase() : null;
     const byId = new Map<
       string,
@@ -1428,28 +1734,6 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
         readonly updatedAtIso: string;
       }
     >();
-
-    const pgTickets = await readUserTicketsFromPg(c.env, injectedPg, user.id).catch(() => null);
-    if (pgTickets) {
-      for (const pgRec of pgTickets) {
-        byId.set(pgRec.ticketId, {
-          ticketId: pgRec.ticketId,
-          orderId: pgRec.orderId,
-          orderCode: pgRec.serialCode,
-          eventId: pgRec.eventId,
-          eventTitle: pgRec.eventTitle,
-          tierName: pgRec.tierName,
-          seatLabel: null,
-          holderName: pgRec.holderName,
-          status: pgRec.status,
-          keyVersion: pgRec.qrKeyVersion,
-          qrNonce: pgRec.serialCode,
-          qrPayload: `evn:v1:${pgRec.eventId}:${pgRec.ticketId}`,
-          issuedAtIso: pgRec.createdAtIso,
-          updatedAtIso: pgRec.createdAtIso,
-        });
-      }
-    }
 
     for (const rec of issuedTicketsById.values()) {
       if (
@@ -1515,6 +1799,50 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
     createRpsRoutes({
       authService,
       store: rpsStore,
+      isPersistenceActive: (env) => {
+        const mode = resolvePersistenceMode(env ?? resolveBoundEnv(), injectedPg);
+        return mode === "hyperdrive_pg17" || mode === "injected_pg17";
+      },
+      onRpCreated: async (rp, ctx) => {
+        await persistRpLinkToPg(ctx.env ?? resolveBoundEnv(), injectedPg, {
+          userId: ctx.actorUserId,
+          organizationId: rp.organizationId,
+          id: rp.id,
+          eventId: rp.eventId,
+          code: rp.code,
+          displayName: rp.displayName,
+          commissionBps: rp.commissionBps,
+        });
+      },
+      resolvePublicRpFromPersistence: async (code, env) => {
+        const pgRp = await resolvePublicRpCodeFromPg(env ?? resolveBoundEnv(), injectedPg, code);
+        if (!pgRp) return null;
+        return {
+          code: pgRp.code,
+          orgSlug: pgRp.organizationSlug,
+          eventSlug: pgRp.eventSlug,
+          redirectPath: pgRp.eventSlug ? `/e/${pgRp.eventSlug}` : `/o/${pgRp.organizationSlug}`,
+          cookieName: RP_COOKIE_NAME,
+          maxAgeSeconds: RP_ATTRIBUTION_MAX_AGE_SECONDS,
+        };
+      },
+      resolvePublicOrgFromPersistence: async (slug, env) => {
+        const pgOrg = await resolvePublicOrgBySlugFromPg(env ?? resolveBoundEnv(), injectedPg, slug);
+        if (!pgOrg) return null;
+        return {
+          id: pgOrg.id,
+          slug: pgOrg.slug,
+          name: pgOrg.displayName,
+          city: "MX",
+          citySlug: "cdmx",
+          bio: pgOrg.bio ?? `${pgOrg.displayName} en eventos.now`,
+          trustTier: pgOrg.trustTier === "tier_3" ? 3 : pgOrg.trustTier === "tier_2" ? 2 : 1,
+          verifiedBadge: pgOrg.trustTier === "tier_2" || pgOrg.trustTier === "tier_3",
+          socials: [],
+          upcomingEvents: [],
+          pastEventsCount: 0,
+        };
+      },
       resolveEventOwner: ({ eventId, eventSlug }) => {
         const fromStudioById = eventId ? studioEventsStore.getEventById(eventId) : null;
         const fromStudioBySlug = eventSlug ? studioEventsStore.getEventBySlug(eventSlug) : null;
@@ -1546,14 +1874,34 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
     createOrgsOnboardingRoutes({
       authService,
       store: onboardingStore,
-      paymentAdapter: createProductionPaymentOnboardingAdapter(resolveBoundEnv),
-      kycAdapter: createProductionKycVerifierAdapter(resolveBoundEnv),
+      paymentAdapter: options.paymentAdapter ?? createProductionPaymentOnboardingAdapter(resolveBoundEnv),
+      kycAdapter: options.kycAdapter ?? createProductionKycVerifierAdapter(resolveBoundEnv),
       onOrganizationChanged: syncOrgCrossSlice,
-      onPaymentAccountChanged: (acct) => {
+      onPaymentAccountChanged: async (acct, ctx?: PaymentAccountChangedHookContext) => {
         checkoutStore.upsertPaymentAccount(acct);
+        if (ctx?.actorUserId) {
+          await persistPaymentAccountToPg(ctx.env ?? resolveBoundEnv(), injectedPg, {
+            userId: ctx.actorUserId,
+            id: acct.id,
+            organizationId: acct.organizationId,
+            provider: acct.provider,
+            externalAccountId: acct.externalAccountId,
+            oauthTokensEnc: acct.oauthTokensEnc,
+            chargesEnabled: acct.chargesEnabled,
+            payoutsEnabled: acct.payoutsEnabled,
+            speiEnabled: acct.speiEnabled,
+          });
+        }
       },
-      onPaymentAccountDeleted: (orgId, provider) => {
+      onPaymentAccountDeleted: async (orgId, provider, ctx) => {
         checkoutStore.deletePaymentAccount(orgId, provider);
+        if (ctx?.actorUserId) {
+          await deletePaymentAccountFromPg(ctx.env ?? resolveBoundEnv(), injectedPg, {
+            userId: ctx.actorUserId,
+            orgId,
+            provider,
+          });
+        }
       },
     }),
   );
@@ -1573,11 +1921,57 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
       store: checkoutStore,
       onboardingStore,
       authService,
+      ...(options.stripeFetchImpl ? { stripeFetchImpl: options.stripeFetchImpl } : {}),
       extendHold: (holdId, newTtlSeconds, env) =>
         holdsController
           ? holdsController.extendHold(holdId, newTtlSeconds, env)
           : Promise.resolve({ extended: false, reason: "holds_unavailable" }),
       turnstileReplayStore,
+      onOrderCreated: async ({ order, holdItems, env }) => {
+        const effectiveEnv = env ?? resolveBoundEnv();
+        const mode = resolvePersistenceMode(effectiveEnv, injectedPg);
+        if (mode !== "hyperdrive_pg17" && mode !== "injected_pg17") return;
+        const pgMethod =
+          order.paymentMethod === "mercadopago"
+            ? "mp_wallet"
+            : order.paymentMethod;
+        const pgStatus = order.status === "pending_spei" ? "awaiting_spei" : "pending";
+        const pgRes = await persistCheckoutOrderToPg(effectiveEnv, injectedPg, {
+          id: order.id,
+          orderCode: order.orderCode,
+          eventId: order.eventId,
+          organizationId: order.organizationId,
+          buyerUserId: order.buyerUserId ?? null,
+          buyerName: order.buyerName,
+          buyerEmail: order.buyerEmail,
+          buyerPhoneE164: order.buyerPhoneE164,
+          holdToken: order.holdId,
+          status: pgStatus,
+          gateway: order.gateway,
+          paymentMethod: pgMethod,
+          gatewayIntentId: order.gatewayIntentId,
+          ticketSubtotalCents: BigInt(order.breakdown.subtotalCents),
+          discountCents: BigInt(order.breakdown.discountCents),
+          platformFeeCents: BigInt(order.breakdown.platformFeeCents),
+          platformVatCents: BigInt(order.breakdown.platformVatCents),
+          gatewayFeeCents: BigInt(order.breakdown.gatewayFeeCents),
+          gatewayVatCents: BigInt(order.breakdown.gatewayVatCents),
+          buyerTotalCents: order.buyerTotalCents,
+          organizerNetCents: order.organizerNetCents,
+          expiresAtIso: order.expiresAt,
+          items: holdItems.map((item) => ({
+            ticketTypeId: item.ticketTypeId,
+            ticketReleaseId: item.releaseId,
+            quantity: item.qty,
+            unitPriceCents: item.unitPriceCents,
+          })),
+        });
+        if (pgRes.persisted) {
+          orderItemIdsByOrder.set(order.id, pgRes.orderItemIdsByReleaseId);
+          return { buyerUserId: pgRes.buyerUserId };
+        }
+        return;
+      },
       onOrderPaid: handleOrderPaid,
     }),
   );
@@ -1870,7 +2264,9 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
     createCatalogRoutes({
       authService,
       resolveOrgSlug: (orgId) => {
-        const org = onboardingStore.getOrganizationById(orgId);
+        const org =
+          authService.store.getOrganizationById(orgId) ??
+          onboardingStore.getOrganizationById(orgId);
         if (!org || org.trustTier === "suspended") return null;
         return org.slug;
       },

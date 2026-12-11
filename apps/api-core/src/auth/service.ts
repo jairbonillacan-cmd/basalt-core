@@ -7,7 +7,7 @@
 
 import { createProductionOtpDelivery } from "../adapters/otp-delivery";
 import type { TurnstileReplayStore } from "../middleware/turnstile";
-import { emitSafeAuditLog, randomBase64Url } from "./crypto";
+import { emitSafeAuditLog, randomBase64Url, sha256Base64Url } from "./crypto";
 import {
   createFailClosedOAuthAdapter,
   type OAuthProviderAdapter,
@@ -15,7 +15,10 @@ import {
 import type { OtpDeliveryAdapter, OtpPolicyConfig } from "./otp";
 import {
   DEFAULT_SESSION_TTL_SECONDS,
+  SESSION_COOKIE_NAME,
   authenticateSessionCookie,
+  parseCookieHeader,
+  verifySessionTokenSignature,
   type SessionConfig,
 } from "./session";
 import { InMemoryAuthStore, type AuthStore } from "./store";
@@ -23,15 +26,88 @@ import { createCloudflareTurnstileVerifier, type TurnstileVerifier } from "./tur
 import {
   readOptionalEnvValue,
   toPublicUserDto,
+  type AuthProviderId,
   type AuthSessionRecord,
   type AuthUser,
   type MeSummaryDto,
   type MeSummaryOrganizationDto,
+  type OrgRole,
   type OrganizationMembership,
+  type PasskeyRecord,
+  type TrustTier,
 } from "./types";
+
+export interface AuthPgMembershipRow {
+  readonly membershipId: string;
+  readonly organizationId: string;
+  readonly slug: string;
+  readonly displayName: string;
+  readonly role: OrgRole;
+  readonly trustTier: TrustTier;
+}
+
+export interface AuthPgBridge {
+  isActive(env?: Env): boolean;
+  upsertVerifiedUserAndAccount(input: {
+    readonly env?: Env | undefined;
+    readonly user: AuthUser;
+    readonly providerId?: AuthProviderId | undefined;
+    readonly providerAccountId?: string | undefined;
+    readonly reconcileGuestEmail?: string | undefined;
+  }): Promise<{
+    readonly user: AuthUser;
+    readonly movedOrders: number;
+    readonly movedTickets: number;
+  } | null>;
+  persistSession(input: {
+    readonly env?: Env | undefined;
+    readonly session: AuthSessionRecord;
+  }): Promise<boolean>;
+  resolveSessionByTokenHash(input: {
+    readonly env?: Env | undefined;
+    readonly tokenHash: string;
+    readonly nowIso: string;
+  }): Promise<{
+    readonly sessionId: string;
+    readonly user: AuthUser;
+    readonly expiresAtIso: string;
+  } | null>;
+  revokeSession(input: {
+    readonly env?: Env | undefined;
+    readonly userId: string;
+    readonly sessionId: string;
+  }): Promise<boolean>;
+  savePasskey(input: {
+    readonly env?: Env | undefined;
+    readonly passkey: PasskeyRecord;
+  }): Promise<boolean>;
+  lookupPasskeyWithUser(input: {
+    readonly env?: Env | undefined;
+    readonly credentialId: string;
+  }): Promise<{ readonly passkey: PasskeyRecord; readonly user: AuthUser } | null>;
+  updatePasskeyCounter(input: {
+    readonly env?: Env | undefined;
+    readonly credentialId: string;
+    readonly nextCounter: number;
+  }): Promise<boolean>;
+  reconcileShadowGuest(input: {
+    readonly env?: Env | undefined;
+    readonly email: string;
+    readonly verifiedUserId: string;
+  }): Promise<{ readonly movedOrders: number; readonly movedTickets: number } | null>;
+  listUserMemberships(input: {
+    readonly env?: Env | undefined;
+    readonly userId: string;
+  }): Promise<readonly AuthPgMembershipRow[] | null>;
+  countActiveTicketsByUser(input: {
+    readonly env?: Env | undefined;
+    readonly userId: string;
+  }): Promise<number | null>;
+}
 
 export interface AuthServiceOptions {
   readonly store?: AuthStore | undefined;
+  readonly pgBridge?: AuthPgBridge | undefined;
   readonly turnstileVerifier?: TurnstileVerifier | undefined;
   readonly turnstileReplayStore?: TurnstileReplayStore | undefined;
   readonly otpDelivery?: OtpDeliveryAdapter | undefined;
@@ -81,6 +157,51 @@ export interface AuthService {
     | { readonly authenticated: false }
   >;
   getOrgMembership(userId: string, organizationId: string): OrganizationMembership | null;
+  resolveOrgMembership(
+    userId: string,
+    organizationId: string,
+    env?: Env,
+  ): Promise<OrganizationMembership | null>;
+  resolveUserMemberships(
+    userId: string,
+    env?: Env,
+  ): Promise<readonly OrganizationMembership[]>;
+  hydratePasskeyByCredentialId(credentialId: string, env?: Env): Promise<void>;
+  persistPasskeyCounterToPg(
+    credentialId: string,
+    nextCounter: number,
+    env?: Env,
+  ): Promise<boolean>;
+  syncVerifiedUserToPg(input: {
+    readonly env?: Env | undefined;
+    readonly user: AuthUser;
+    readonly providerId?: AuthProviderId | undefined;
+    readonly providerAccountId?: string | undefined;
+    readonly reconcileGuestEmail?: string | undefined;
+  }): Promise<{
+    readonly user: AuthUser;
+    readonly movedOrders: number;
+    readonly movedTickets: number;
+  }>;
+  persistSessionToPg(input: {
+    readonly env?: Env | undefined;
+    readonly session: AuthSessionRecord;
+  }): Promise<void>;
+  revokeSessionAcrossIsolates(input: {
+    readonly env?: Env | undefined;
+    readonly userId: string;
+    readonly sessionId: string;
+    readonly revokedAtIso: string;
+  }): Promise<void>;
+  persistPasskeyToPg(input: {
+    readonly env?: Env | undefined;
+    readonly passkey: PasskeyRecord;
+  }): Promise<void>;
+  reconcileShadowGuestInPg(input: {
+    readonly env?: Env | undefined;
+    readonly email: string;
+    readonly verifiedUserId: string;
+  }): Promise<{ readonly movedOrders: number; readonly movedTickets: number } | null>;
   getMeSummary(request: Request, env?: Env): Promise<MeSummaryDto>;
 }
 
@@ -209,6 +330,95 @@ export function createAuthService(options: AuthServiceOptions = {}): AuthService
     };
   };
 
+  const pgBridge = options.pgBridge;
+
+  const hydrateUserIntoStore = (user: AuthUser): AuthUser => {
+    const existing = store.getUserById(user.id);
+    if (existing) {
+      return (
+        store.updateUser(user.id, {
+          email: user.email,
+          emailVerified: user.emailVerified,
+          phoneE164: user.phoneE164,
+          fullName: user.fullName,
+          isShadowGuest: user.isShadowGuest,
+          locale: user.locale,
+          updatedAt: user.updatedAt,
+        }) ?? user
+      );
+    }
+    return store.createUser(user);
+  };
+
+  const syncVerifiedUserToPg: AuthService["syncVerifiedUserToPg"] = async (input) => {
+    if (!pgBridge || !pgBridge.isActive(input.env)) {
+      return { user: input.user, movedOrders: 0, movedTickets: 0 };
+    }
+    const synced = await pgBridge.upsertVerifiedUserAndAccount(input);
+    if (!synced) {
+      return { user: input.user, movedOrders: 0, movedTickets: 0 };
+    }
+    // MEDIUM-2: Prevent duplicate RAM verified users when cold isolate generated a temporary ID before PG resolved canonical ID
+    if (synced.user.id !== input.user.id) {
+      store.evictUserAndRepointAccounts?.(input.user.id, synced.user.id);
+    }
+    const hydrated = hydrateUserIntoStore(synced.user);
+    return {
+      user: hydrated,
+      movedOrders: synced.movedOrders,
+      movedTickets: synced.movedTickets,
+    };
+  };
+
+  const hydratePasskeyByCredentialId: AuthService["hydratePasskeyByCredentialId"] = async (
+    credentialId,
+    env,
+  ) => {
+    if (!pgBridge || !pgBridge.isActive(env)) return;
+    const found = await pgBridge.lookupPasskeyWithUser({ env, credentialId });
+    if (!found) {
+      store.deletePasskey?.(credentialId);
+      return;
+    }
+    hydrateUserIntoStore(found.user);
+    store.savePasskey(found.passkey);
+  };
+
+  const persistPasskeyCounterToPg: AuthService["persistPasskeyCounterToPg"] = async (
+    credentialId,
+    nextCounter,
+    env,
+  ) => {
+    if (!pgBridge || !pgBridge.isActive(env)) return true;
+    return pgBridge.updatePasskeyCounter({ env, credentialId, nextCounter });
+  };
+
+  const persistSessionToPg: AuthService["persistSessionToPg"] = async (input) => {
+    if (!pgBridge || !pgBridge.isActive(input.env)) return;
+    await pgBridge.persistSession(input);
+  };
+
+  const revokeSessionAcrossIsolates: AuthService["revokeSessionAcrossIsolates"] = async (input) => {
+    if (pgBridge && pgBridge.isActive(input.env)) {
+      await pgBridge.revokeSession({
+        env: input.env,
+        userId: input.userId,
+        sessionId: input.sessionId,
+      });
+    }
+    store.revokeSession(input.sessionId, input.revokedAtIso);
+  };
+
+  const persistPasskeyToPg: AuthService["persistPasskeyToPg"] = async (input) => {
+    if (!pgBridge || !pgBridge.isActive(input.env)) return;
+    await pgBridge.savePasskey(input);
+  };
+
+  const reconcileShadowGuestInPg: AuthService["reconcileShadowGuestInPg"] = async (input) => {
+    if (!pgBridge || !pgBridge.isActive(input.env)) return null;
+    return pgBridge.reconcileShadowGuest(input);
+  };
+
   const authenticateRequest = async (
     request: Request,
     env?: Env,
@@ -218,6 +428,55 @@ export function createAuthService(options: AuthServiceOptions = {}): AuthService
   > => {
     const cfg = resolveConfig(env);
     if (!cfg.authSecret) return { authenticated: false };
+
+    if (pgBridge && pgBridge.isActive(env)) {
+      const cookies = parseCookieHeader(request.headers.get("Cookie"));
+      const rawToken = cookies.get(SESSION_COOKIE_NAME);
+      if (!rawToken) return { authenticated: false };
+      const sig = await verifySessionTokenSignature(cfg.authSecret, rawToken);
+      if (!sig.valid) return { authenticated: false };
+
+      const tokenHash = await sha256Base64Url(rawToken);
+      const nowMs = nowFn();
+      const nowIso = new Date(nowMs).toISOString();
+      const resolved = await pgBridge.resolveSessionByTokenHash({ env, tokenHash, nowIso });
+      if (!resolved || resolved.sessionId !== sig.sessionId) {
+        const stale = store.getSessionByTokenHash(tokenHash);
+        if (stale && stale.revokedAt === null) {
+          store.revokeSession(stale.id, nowIso);
+        }
+        return { authenticated: false };
+      }
+      if (Date.parse(resolved.expiresAtIso) <= nowMs) {
+        return { authenticated: false };
+      }
+
+      const hydratedUser = hydrateUserIntoStore(resolved.user);
+      const warmSession = store.getSessionByTokenHash(tokenHash);
+      const session: AuthSessionRecord =
+        warmSession &&
+        warmSession.id === resolved.sessionId &&
+        warmSession.userId === hydratedUser.id &&
+        warmSession.revokedAt === null
+          ? warmSession
+          : store.createSession({
+              id: resolved.sessionId,
+              userId: hydratedUser.id,
+              tokenHash,
+              authMethod: "email_otp",
+              emailVerifiedAtAuth: hydratedUser.emailVerified,
+              // Fail-closed on cold isolate: stepUpAt is never fabricated across isolates
+              stepUpAt: null,
+              ipAddress: null,
+              userAgent: null,
+              expiresAt: resolved.expiresAtIso,
+              revokedAt: null,
+              createdAt: nowIso,
+            });
+
+      return { authenticated: true, session, user: hydratedUser };
+    }
+
     return authenticateSessionCookie({
       request,
       store,
@@ -226,10 +485,66 @@ export function createAuthService(options: AuthServiceOptions = {}): AuthService
     });
   };
 
+  const hydrateUserMembershipsFromPg = async (
+    userId: string,
+    env?: Env,
+  ): Promise<readonly AuthPgMembershipRow[] | null> => {
+    if (!pgBridge || !pgBridge.isActive(env)) return null;
+    const rows = await pgBridge.listUserMemberships({ env, userId });
+    if (!rows) return null;
+
+    const liveOrgIds = new Set<string>();
+    const nowIso = new Date(nowFn()).toISOString();
+    for (const row of rows) {
+      liveOrgIds.add(row.organizationId);
+      store.upsertOrganization({
+        id: row.organizationId,
+        slug: row.slug,
+        displayName: row.displayName,
+        trustTier: row.trustTier,
+      });
+      store.upsertMembership({
+        id: row.membershipId,
+        organizationId: row.organizationId,
+        userId,
+        role: row.role,
+        createdAt: nowIso,
+      });
+    }
+    // Evict stale warm memberships that were revoked on another isolate
+    for (const cached of store.listMembershipsByUser(userId)) {
+      if (!liveOrgIds.has(cached.organizationId)) {
+        store.removeMembership(userId, cached.organizationId);
+      }
+    }
+    return rows;
+  };
+
   const getOrgMembership = (
     userId: string,
     organizationId: string,
   ): OrganizationMembership | null => store.getMembership(userId, organizationId);
+
+  const resolveOrgMembership = async (
+    userId: string,
+    organizationId: string,
+    env?: Env,
+  ): Promise<OrganizationMembership | null> => {
+    if (pgBridge && pgBridge.isActive(env)) {
+      await hydrateUserMembershipsFromPg(userId, env);
+    }
+    return store.getMembership(userId, organizationId);
+  };
+
+  const resolveUserMemberships = async (
+    userId: string,
+    env?: Env,
+  ): Promise<readonly OrganizationMembership[]> => {
+    if (pgBridge && pgBridge.isActive(env)) {
+      await hydrateUserMembershipsFromPg(userId, env);
+    }
+    return store.listMembershipsByUser(userId);
+  };
 
   const getMeSummary = async (request: Request, env?: Env): Promise<MeSummaryDto> => {
     const auth = await authenticateRequest(request, env);
@@ -241,8 +556,17 @@ export function createAuthService(options: AuthServiceOptions = {}): AuthService
       };
     }
 
-    const tickets = store.listTicketsByOwner(auth.user.id);
-    const activeTicketsCount = tickets.filter((t) => t.status === "valid").length;
+    if (pgBridge && pgBridge.isActive(env)) {
+      await hydrateUserMembershipsFromPg(auth.user.id, env);
+    }
+
+    const pgTicketCount =
+      pgBridge && pgBridge.isActive(env)
+        ? await pgBridge.countActiveTicketsByUser({ env, userId: auth.user.id })
+        : null;
+    const localTickets = store.listTicketsByOwner(auth.user.id);
+    const localActiveCount = localTickets.filter((t) => t.status === "valid").length;
+    const activeTicketsCount = pgTicketCount !== null ? pgTicketCount : localActiveCount;
     const memberships = store.listMembershipsByUser(auth.user.id);
     const organizations: MeSummaryOrganizationDto[] = [];
 
@@ -278,6 +602,15 @@ export function createAuthService(options: AuthServiceOptions = {}): AuthService
     resolveSessionConfig,
     authenticateRequest,
     getOrgMembership,
+    resolveOrgMembership,
+    resolveUserMemberships,
+    hydratePasskeyByCredentialId,
+    persistPasskeyCounterToPg,
+    syncVerifiedUserToPg,
+    persistSessionToPg,
+    revokeSessionAcrossIsolates,
+    persistPasskeyToPg,
+    reconcileShadowGuestInPg,
     getMeSummary,
   };
 }

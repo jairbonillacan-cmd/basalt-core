@@ -183,6 +183,16 @@ interface RpsRoutesOptions {
   readonly resolveEventOwner?:
     | ((ref: { readonly eventId: string | null; readonly eventSlug: string | null }) => RpsEventOwnershipMatch | null)
     | undefined;
+  readonly onRpCreated?:
+    | ((rp: RpLinkRecord, ctx: { readonly actorUserId: string; readonly env?: Env | undefined }) => void | Promise<void>)
+    | undefined;
+  readonly isPersistenceActive?: ((env?: Env) => boolean) | undefined;
+  readonly resolvePublicRpFromPersistence?:
+    | ((code: string, env?: Env) => Promise<RpPublicResolutionDto | null>)
+    | undefined;
+  readonly resolvePublicOrgFromPersistence?:
+    | ((slug: string, env?: Env) => Promise<PublicOrganizationProfileDto | null>)
+    | undefined;
 }
 
 const CREATE_RP_ALLOWED_KEYS = new Set<string>([
@@ -650,12 +660,14 @@ class InMemoryRpsStore implements RpsStore {
   private readonly orgSlugById = new Map<string, string>();
   private readonly rpsByCode = new Map<string, RpLinkRecord>();
 
-  constructor() {
-    for (const org of buildSeedPublicOrgs()) {
-      this.upsertPublicOrg(org);
-    }
-    for (const rp of SEED_RP_LINKS) {
-      this.rpsByCode.set(rp.code.toLowerCase(), rp);
+  constructor(options: { readonly seedDemoData?: boolean | undefined } = {}) {
+    if (options.seedDemoData !== false) {
+      for (const org of buildSeedPublicOrgs()) {
+        this.upsertPublicOrg(org);
+      }
+      for (const rp of SEED_RP_LINKS) {
+        this.rpsByCode.set(rp.code.toLowerCase(), rp);
+      }
     }
   }
 
@@ -737,8 +749,8 @@ class InMemoryRpsStore implements RpsStore {
   }
 }
 
-export function createRpsStore(): RpsStore {
-  return new InMemoryRpsStore();
+export function createRpsStore(options: { readonly seedDemoData?: boolean | undefined } = {}): RpsStore {
+  return new InMemoryRpsStore(options);
 }
 
 function toRpLinkDto(record: RpLinkRecord): RpLinkDto {
@@ -847,7 +859,7 @@ export function createRpsRoutes(options: RpsRoutesOptions): Hono<AuthAppEnv> {
    * 1. GET /api/v1/orgs/:slug/public — Perfil público de organizador (RF-08 / ADR-008).
    * Los compradores normales (ej. `jairbonilla`) jamás tienen perfil público -> 404 ORG_NOT_FOUND.
    */
-  router.get("/orgs/:slug/public", (c) => {
+  router.get("/orgs/:slug/public", async (c) => {
     ensureRequestId(c);
     const rawSlug = c.req.param("slug").trim().toLowerCase();
 
@@ -867,11 +879,36 @@ export function createRpsRoutes(options: RpsRoutesOptions): Hono<AuthAppEnv> {
       );
     }
 
+    // LOW-2: When PG17 persistence is active, PG17 is the sole authoritative source (never serve stale warm RAM)
+    if (options.isPersistenceActive?.(c.env)) {
+      const fromPg = await options.resolvePublicOrgFromPersistence?.(rawSlug, c.env);
+      if (fromPg) {
+        c.header("Cache-Control", PUBLIC_ORG_CACHE_CONTROL);
+        c.header("Cache-Tag", `org:${fromPg.slug}`);
+        return c.json(fromPg, 200);
+      }
+      c.header("Cache-Control", "public, max-age=30");
+      return authErrorResponse(
+        c,
+        404,
+        "ORG_NOT_FOUND",
+        "Organización pública no encontrada.",
+        false,
+      );
+    }
+
     const fromRpsStore = store.getPublicOrgBySlug(rawSlug);
     if (fromRpsStore) {
       c.header("Cache-Control", PUBLIC_ORG_CACHE_CONTROL);
       c.header("Cache-Tag", `org:${fromRpsStore.slug}`);
       return c.json(fromRpsStore, 200);
+    }
+
+    const fromPg = await options.resolvePublicOrgFromPersistence?.(rawSlug, c.env);
+    if (fromPg) {
+      c.header("Cache-Control", PUBLIC_ORG_CACHE_CONTROL);
+      c.header("Cache-Tag", `org:${fromPg.slug}`);
+      return c.json(fromPg, 200);
     }
 
     c.header("Cache-Control", "public, max-age=30");
@@ -888,7 +925,7 @@ export function createRpsRoutes(options: RpsRoutesOptions): Hono<AuthAppEnv> {
    * 2. GET /api/v1/rps/:code — Resolución pública de enlace corto de promotor RP (RF-11).
    * Códigos inválidos, inactivos o inexistentes -> 404 RP_NOT_FOUND.
    */
-  router.get("/rps/:code", (c) => {
+  router.get("/rps/:code", async (c) => {
     ensureRequestId(c);
     c.header("Cache-Control", "private, no-store");
 
@@ -903,8 +940,12 @@ export function createRpsRoutes(options: RpsRoutesOptions): Hono<AuthAppEnv> {
       );
     }
 
-    const record = store.getRpByCode(normalizedCode);
-    if (!record || !record.isActive) {
+    // LOW-2: When PG17 persistence is active, PG17 is the sole authoritative source (enforces active & non-suspended org)
+    if (options.isPersistenceActive?.(c.env)) {
+      const fromPg = await options.resolvePublicRpFromPersistence?.(normalizedCode, c.env);
+      if (fromPg) {
+        return c.json(fromPg, 200);
+      }
       return authErrorResponse(
         c,
         404,
@@ -914,18 +955,32 @@ export function createRpsRoutes(options: RpsRoutesOptions): Hono<AuthAppEnv> {
       );
     }
 
-    store.recordClick(record.code);
+    const record = store.getRpByCode(normalizedCode);
+    if (record && record.isActive) {
+      store.recordClick(record.code);
+      const payload: RpPublicResolutionDto = {
+        code: record.code,
+        orgSlug: record.orgSlug,
+        eventSlug: record.eventSlug,
+        redirectPath: record.redirectPath,
+        cookieName: RP_COOKIE_NAME,
+        maxAgeSeconds: RP_ATTRIBUTION_MAX_AGE_SECONDS,
+      };
+      return c.json(payload, 200);
+    }
 
-    const payload: RpPublicResolutionDto = {
-      code: record.code,
-      orgSlug: record.orgSlug,
-      eventSlug: record.eventSlug,
-      redirectPath: record.redirectPath,
-      cookieName: RP_COOKIE_NAME,
-      maxAgeSeconds: RP_ATTRIBUTION_MAX_AGE_SECONDS,
-    };
+    const fromPg = await options.resolvePublicRpFromPersistence?.(normalizedCode, c.env);
+    if (fromPg) {
+      return c.json(fromPg, 200);
+    }
 
-    return c.json(payload, 200);
+    return authErrorResponse(
+      c,
+      404,
+      "RP_NOT_FOUND",
+      "Enlace de promotor RP no encontrado o inactivo.",
+      false,
+    );
   });
 
   /**
@@ -1099,6 +1154,7 @@ export function createRpsRoutes(options: RpsRoutesOptions): Hono<AuthAppEnv> {
         attributedCommissionCents: ZERO_CENTS,
         createdAt: nowIso,
       });
+      await options.onRpCreated?.(created, { actorUserId: actor.id, env: c.env });
 
       const cfg = authService.resolveConfig(c.env);
       const ipAddress = extractClientIp(c.req.raw, cfg.environment);

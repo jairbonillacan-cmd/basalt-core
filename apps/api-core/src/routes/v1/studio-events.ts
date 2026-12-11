@@ -354,11 +354,19 @@ export interface StudioEventsStore {
   ): readonly StudioAuditLogRecord[];
 }
 
+export interface StudioEventSyncedContext {
+  readonly actorUserId: string;
+  readonly isNew?: boolean | undefined;
+  readonly env?: Env | undefined;
+}
+
 export interface StudioEventsRoutesOptions {
   readonly authService: AuthService;
   readonly onboardingStore: OnboardingStore;
   readonly store?: StudioEventsStore | undefined;
-  readonly onEventSynced?: ((event: StudioEventRecord) => void) | undefined;
+  readonly onEventSynced?:
+    | ((event: StudioEventRecord, ctx?: StudioEventSyncedContext) => void | Promise<void>)
+    | undefined;
 }
 
 interface ParsedCsvCourtesyRow {
@@ -1510,6 +1518,11 @@ export function createStudioEventsRoutes(options: StudioEventsRoutesOptions): Ho
         createdAt: nowIso,
         updatedAt: nowIso,
       });
+      await options.onEventSynced?.(saved, {
+        actorUserId: authUser.id,
+        isNew: true,
+        env: c.env,
+      });
 
       const auditLog = recordStudioAudit({
         c,
@@ -1676,7 +1689,11 @@ export function createStudioEventsRoutes(options: StudioEventsRoutesOptions): Ho
         status: nextStatus,
         updatedAt: nowIso,
       });
-      options.onEventSynced?.(updated);
+      await options.onEventSynced?.(updated, {
+        actorUserId: authUser.id,
+        isNew: false,
+        env: c.env,
+      });
 
       const auditLog = recordStudioAudit({
         c,
@@ -1718,7 +1735,7 @@ export function createStudioEventsRoutes(options: StudioEventsRoutesOptions): Ho
   router.post(
     "/orgs/:orgId/events/:eventId/publish",
     requireOrgPermission(authService, { permission: "events:write" }),
-    (c) => {
+    async (c) => {
       const orgId = c.req.param("orgId");
       const eventId = c.req.param("eventId");
       const authUser = c.get("authUser")!;
@@ -1776,7 +1793,11 @@ export function createStudioEventsRoutes(options: StudioEventsRoutesOptions): Ho
         publishedAt: existing.publishedAt ?? nowIso,
         updatedAt: nowIso,
       });
-      options.onEventSynced?.(published);
+      await options.onEventSynced?.(published, {
+        actorUserId: authUser.id,
+        isNew: false,
+        env: c.env,
+      });
 
       const auditLog = recordStudioAudit({
         c,
@@ -1997,7 +2018,11 @@ export function createStudioEventsRoutes(options: StudioEventsRoutesOptions): Ho
         updatedAt: nowIso,
       });
       if (savedEvent.status === "published") {
-        options.onEventSynced?.(savedEvent);
+        await options.onEventSynced?.(savedEvent, {
+          actorUserId: authUser.id,
+          isNew: false,
+          env: c.env,
+        });
       }
 
       const priceChanged = updatedTier.priceCents !== existingTier.priceCents;

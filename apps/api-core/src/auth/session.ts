@@ -150,7 +150,7 @@ async function signSessionToken(
   return `${body}.${mac}`;
 }
 
-async function verifySessionTokenSignature(
+export async function verifySessionTokenSignature(
   authSecret: string,
   rawToken: string,
 ): Promise<{ readonly valid: true; readonly sessionId: string } | { readonly valid: false }> {
