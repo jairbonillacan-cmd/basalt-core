@@ -29,7 +29,7 @@ import type { StorefrontPaymentMethod } from "./event-pricing";
 
 export type CheckoutGatewayChoice = "spei" | "card" | "mercadopago";
 
-export interface CheckoutHoldSnapshot {
+interface CheckoutHoldSnapshot {
   readonly holdId: string;
   readonly holdToken: string;
   readonly sessionId: string;

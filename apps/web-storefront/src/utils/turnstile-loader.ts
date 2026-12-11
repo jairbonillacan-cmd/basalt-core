@@ -9,7 +9,7 @@
 
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 
-export interface TurnstileRenderOptions {
+interface TurnstileRenderOptions {
   readonly sitekey: string;
   readonly action: string;
   readonly theme?: "dark" | "light" | "auto";
@@ -18,7 +18,7 @@ export interface TurnstileRenderOptions {
   readonly "error-callback"?: () => void;
 }
 
-export interface TurnstileApi {
+interface TurnstileApi {
   readonly render: (container: HTMLElement, options: TurnstileRenderOptions) => string;
   readonly reset: (widgetId?: string) => void;
   readonly remove?: (widgetId?: string) => void;
@@ -30,7 +30,7 @@ declare global {
   }
 }
 
-export type TurnstileWidgetStatus =
+type TurnstileWidgetStatus =
   | "idle"
   | "unconfigured"
   | "loading"
@@ -45,7 +45,7 @@ const TURNSTILE_LOAD_TIMEOUT_MS = 5_000;
 let pendingLoad: Promise<TurnstileApi | null> | null = null;
 let pendingSiteKey: Promise<string | null> | null = null;
 
-export function readWindowTurnstile(): TurnstileApi | null {
+function readWindowTurnstile(): TurnstileApi | null {
   if (typeof window === "undefined") return null;
   const raw: unknown = Reflect.get(window, "turnstile");
   if (!raw || typeof raw !== "object") return null;
@@ -70,7 +70,7 @@ function detectTurnstileTheme(): "dark" | "light" {
   return document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
 }
 
-export function resolveTurnstileSiteKeyAsync(): Promise<string | null> {
+function resolveTurnstileSiteKeyAsync(): Promise<string | null> {
   const buildTimeRaw: unknown = import.meta.env.VITE_TURNSTILE_SITE_KEY;
   if (typeof buildTimeRaw === "string" && buildTimeRaw.trim().length > 0) {
     return Promise.resolve(buildTimeRaw.trim());
@@ -107,7 +107,7 @@ export function resolveTurnstileSiteKeyAsync(): Promise<string | null> {
   return pendingSiteKey;
 }
 
-export function loadTurnstileScript(): Promise<TurnstileApi | null> {
+function loadTurnstileScript(): Promise<TurnstileApi | null> {
   if (typeof window === "undefined" || typeof document === "undefined") {
     return Promise.resolve(null);
   }

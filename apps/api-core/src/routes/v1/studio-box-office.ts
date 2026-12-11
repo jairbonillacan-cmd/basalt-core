@@ -79,16 +79,16 @@ const CLOSE_SHIFT_BODY_KEYS = new Set<string>([
   "note",
 ]);
 
-export type BoxOfficeApiPaymentMethod = "cash" | "tap_to_pay";
-export type BoxOfficeApiTerminalProvider = "stripe_tap_to_pay" | "mercadopago_point";
+type BoxOfficeApiPaymentMethod = "cash" | "tap_to_pay";
+type BoxOfficeApiTerminalProvider = "stripe_tap_to_pay" | "mercadopago_point";
 
-export interface BoxOfficeSigningKeyMaterial {
+interface BoxOfficeSigningKeyMaterial {
   readonly keyVersion: number;
   readonly privateKey: CryptoKey;
   readonly publicKeySpkiB64Url: string;
 }
 
-export interface BoxOfficeServerTicketDto {
+interface BoxOfficeServerTicketDto {
   readonly ticketId: string;
   readonly eventId: string;
   readonly tierId: string;
@@ -103,7 +103,7 @@ export interface BoxOfficeServerTicketDto {
   readonly status: "valid" | "revoked";
 }
 
-export interface BoxOfficeServerOrderItemDto {
+interface BoxOfficeServerOrderItemDto {
   readonly tierId: string;
   readonly tierName: string;
   readonly kind: LineItemKind;
@@ -170,7 +170,7 @@ export interface BoxOfficeShiftReconciliationDto {
   readonly generatedAtIso: string;
 }
 
-export interface BoxOfficeAuditLogRecord {
+interface BoxOfficeAuditLogRecord {
   readonly id: string;
   readonly organizationId: string;
   readonly eventId: string;
@@ -183,7 +183,7 @@ export interface BoxOfficeAuditLogRecord {
   readonly occurredAtIso: string;
 }
 
-export interface BoxOfficeOrderIssuedHookEvent {
+interface BoxOfficeOrderIssuedHookEvent {
   readonly orderId: string;
   readonly orderCode: string;
   readonly organizationId: string;
@@ -200,7 +200,7 @@ export interface BoxOfficeOrderIssuedHookEvent {
   readonly tickets: readonly BoxOfficeServerTicketDto[];
 }
 
-export interface BoxOfficeOrderVoidedHookEvent {
+interface BoxOfficeOrderVoidedHookEvent {
   readonly orderId: string;
   readonly orderCode: string;
   readonly organizationId: string;

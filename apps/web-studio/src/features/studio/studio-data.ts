@@ -1264,7 +1264,7 @@ export function refundStudioOrderInState(
   };
 }
 
-export function cancelStudioEventInState(
+function cancelStudioEventInState(
   state: StudioWorkspaceState,
   input: { readonly eventId: string; readonly reason: string },
   nowIso = new Date().toISOString(),

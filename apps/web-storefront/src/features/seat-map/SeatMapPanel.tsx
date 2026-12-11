@@ -55,7 +55,7 @@ import {
   type WebGL2SeatRenderer,
 } from "./seat-map-engine";
 
-export interface SeatMapLockedSelection {
+interface SeatMapLockedSelection {
   readonly seatLabels: readonly string[];
   readonly seatIds: readonly string[];
   readonly sessionId: string;

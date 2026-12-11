@@ -9,7 +9,7 @@
  * - Drena siempre cuerpos de respuesta descartados para evitar conexiones abiertas.
  */
 
-export type StudioApiFailureKind =
+type StudioApiFailureKind =
   | "unauthenticated"
   | "step_up_required"
   | "offline"
@@ -25,7 +25,7 @@ export type StudioApiResult<T> =
       readonly message: string;
     };
 
-export interface MeSummaryMembershipDto {
+interface MeSummaryMembershipDto {
   readonly organizationId: string;
   readonly slug: string;
   readonly displayName: string;
@@ -178,7 +178,7 @@ export interface ApiCustomDomainsListDto {
   readonly domains: readonly ApiCustomDomainDto[];
 }
 
-export interface ApiCrmContactDto {
+interface ApiCrmContactDto {
   readonly contactId: string;
   readonly organizationId: string;
   readonly fullName: string;
@@ -233,7 +233,7 @@ export interface ApiCrmCampaignDto {
   readonly creditsRemaining?: number;
 }
 
-export interface ApiBoxOfficeTicketDto {
+interface ApiBoxOfficeTicketDto {
   readonly ticketId: string;
   readonly eventId: string;
   readonly tierId: string;
@@ -346,7 +346,7 @@ export function generateClientIdempotencyKey(prefix: string): string {
   return `${prefix}-${hex || "00000000"}`;
 }
 
-export async function studioApiFetch<T>(
+async function studioApiFetch<T>(
   path: string,
   init: {
     readonly method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | undefined;
