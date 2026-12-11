@@ -417,7 +417,7 @@ test.describe("@oleada1 — P0 Turnstile Runtime, Full Checkout, Free Event $0, 
     await expect(page.getByTestId("onboarding-login-cta")).toBeVisible();
 
     // Ir al Paso 3 sin organización: botones de pasarela y KYC deshabilitados
-    await page.getByRole("button", { name: /3\. Conectar pasarelas/i }).click();
+    await page.getByRole("button", { name: /3\.?\s+Conectar pasarelas/i }).click();
     await expect(page.getByRole("button", { name: /Conectar Stripe Connect Express/i })).toBeDisabled();
     await expect(page.getByRole("button", { name: /Conectar Mercado Pago OAuth/i })).toBeDisabled();
     await expect(page.getByRole("button", { name: /Guardar RFC y verificar KYC/i })).toBeDisabled();

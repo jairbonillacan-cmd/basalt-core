@@ -193,13 +193,22 @@ async function proxyToApiCore(request: Request, env?: StorefrontCacheEnv): Promi
     return hardenApiProxyResponse(upstreamRes);
   } catch {
     const incomingUrl = new URL(request.url);
-    const isDevSessionProbe =
-      envName === "development" &&
-      request.method.toUpperCase() === "GET" &&
-      incomingUrl.pathname === "/api/v1/auth/session";
-    if (isDevSessionProbe) {
+    const isDevGet = envName === "development" && request.method.toUpperCase() === "GET";
+    if (isDevGet && incomingUrl.pathname === "/api/v1/auth/session") {
       return Response.json(
         { authenticated: false, degraded: true },
+        {
+          status: 200,
+          headers: {
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+          },
+        },
+      );
+    }
+    if (isDevGet && /^\/api\/v1\/events\/[^/]+\/seat-map$/.test(incomingUrl.pathname)) {
+      return Response.json(
+        { available: false, degraded: true, sections: [], seats: [] },
         {
           status: 200,
           headers: {
