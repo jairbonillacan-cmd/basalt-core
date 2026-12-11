@@ -13,7 +13,8 @@
     "ENVIRONMENT": "development",
     "PUBLIC_APP_URL": "http://localhost:3000",
     "PUBLIC_API_URL": "http://127.0.0.1:8787",
-    "PUBLIC_RT_URL": "ws://127.0.0.1:8788"
+    "PUBLIC_RT_URL": "ws://127.0.0.1:8788",
+    "PUBLIC_TURNSTILE_SITE_KEY": "1x00000000000000000000AA"
   },
   "env": {
     "staging": {

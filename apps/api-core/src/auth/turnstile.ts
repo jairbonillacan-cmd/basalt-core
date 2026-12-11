@@ -14,6 +14,7 @@ import type { AuthStore } from "./store";
 const TURNSTILE_SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 const TURNSTILE_TIMEOUT_MS = 10_000;
 const TURNSTILE_REPLAY_TTL_MS = 5 * 60 * 1000; // 5 minutos (ventana estándar Turnstile)
+const CLOUDFLARE_DEV_DUMMY_PASS_TOKEN = "XXXX.DUMMY.TOKEN.XXXX";
 
 type TurnstileAction =
   | "auth_otp"
@@ -129,13 +130,32 @@ export function createCloudflareTurnstileVerifier(
         return fail("missing_or_malformed_token");
       }
 
-      if (!input.secret || input.secret.trim().length === 0) {
-        return fail("missing_turnstile_secret");
-      }
-
       const allowedHosts = parseAllowedHostnames(input.allowedHostnamesRaw, input.environment);
       if (allowedHosts.size === 0) {
         return fail("empty_hostname_allowlist");
+      }
+
+      const trimmedSecret = input.secret?.trim() ?? "";
+      // Desarrollo local exclusivamente (`ENVIRONMENT === "development"` sin `TURNSTILE_SECRET`):
+      // acepta únicamente el token oficial Always-Pass del widget de prueba `1x00000000000000000000AA`.
+      if (
+        input.environment === "development" &&
+        trimmedSecret.length === 0 &&
+        rawToken === CLOUDFLARE_DEV_DUMMY_PASS_TOKEN &&
+        (allowedHosts.has("localhost") || allowedHosts.has("127.0.0.1"))
+      ) {
+        emitSafeAuditLog({
+          event: "turnstile.verify",
+          outcome: "allow",
+          code: "DEV_CLOUDFLARE_DUMMY_TOKEN",
+          requestId: input.requestId,
+          timestamp: new Date(nowMs).toISOString(),
+        });
+        return { ok: true, hostname: "localhost", action: input.expectedAction };
+      }
+
+      if (trimmedSecret.length === 0) {
+        return fail("missing_turnstile_secret");
       }
 
       // 1. Protección anti-replay single-use ANTES de aceptar el token (compartida con middleware/turnstile)
@@ -160,7 +180,7 @@ export function createCloudflareTurnstileVerifier(
       let response: Response;
       try {
         const body = new URLSearchParams({
-          secret: input.secret,
+          secret: trimmedSecret,
           response: rawToken,
           remoteip: input.remoteIp,
         });

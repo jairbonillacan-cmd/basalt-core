@@ -645,5 +645,12 @@ describe("apps/web-storefront - Track D security remediations (AUD3-07, AUD3-08,
     } finally {
       globalThis.fetch = originalFetch;
     }
+
+    // Producción fail-closed: sin Service Binding API_CORE jamás cae a HTTP público PUBLIC_API_URL
+    const prodNoBindingRes = await storefrontServer.fetch(
+      new Request("https://eventos.now/api/v1/auth/session"),
+      { ENVIRONMENT: "production", PUBLIC_API_URL: "https://api.eventos.now" },
+    );
+    expect(prodNoBindingRes.status).toBe(503);
   });
 });

@@ -1,5 +1,8 @@
 import { defineConfig, devices } from "@playwright/test";
 
+const storefrontPort = process.env.E2E_STOREFRONT_PORT ?? "3000";
+const studioPort = process.env.E2E_STUDIO_PORT ?? "3001";
+
 export default defineConfig({
   testDir: "./tests/e2e",
   timeout: 30_000,
@@ -8,7 +11,7 @@ export default defineConfig({
   retries: 0,
   reporter: [["list"]],
   use: {
-    baseURL: "http://localhost:3000",
+    baseURL: `http://localhost:${storefrontPort}`,
     trace: "retain-on-failure",
   },
   projects: [
@@ -19,14 +22,14 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command: "pnpm --filter @eventos/web-storefront exec vite preview --port 3000 --strictPort",
-      url: "http://localhost:3000/fees",
+      command: `pnpm --filter @eventos/web-storefront exec vite preview --port ${storefrontPort} --strictPort`,
+      url: `http://localhost:${storefrontPort}/fees`,
       reuseExistingServer: !process.env.CI,
       timeout: 30_000,
     },
     {
-      command: "pnpm --filter @eventos/web-studio exec vite preview --port 3001 --strictPort",
-      url: "http://localhost:3001/",
+      command: `pnpm --filter @eventos/web-studio exec vite preview --port ${studioPort} --strictPort`,
+      url: `http://localhost:${studioPort}/`,
       reuseExistingServer: !process.env.CI,
       timeout: 30_000,
     },

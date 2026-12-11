@@ -78,7 +78,7 @@ describe("Multi-Isolate Cloudflare Workers <-> PostgreSQL 17 Persistence & Red-T
         BETTER_AUTH_URL: "https://api-staging.eventos.now",
         PUBLIC_APP_URL: "https://staging.eventos.now",
         PUBLIC_STUDIO_URL: "https://studio-staging.eventos.now",
-        TURNSTILE_ALLOWED_HOSTNAMES: "staging.eventos.now,studio-staging.eventos.now,localhost,127.0.0.1",
+        TURNSTILE_ALLOWED_HOSTNAMES: "staging.eventos.now,studio-staging.eventos.now",
         EMAIL_FROM_TRANSACTIONAL: "tickets@eventos.now",
         WORKFLOWS_SVC: Object.assign({}, TEST_UNBOUND_FETCHER, {
           async triggerOrderFulfillment(payload: { readonly orderId: string }) {

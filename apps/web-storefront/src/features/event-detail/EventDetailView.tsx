@@ -23,6 +23,8 @@ import {
   type StorefrontPaymentMethod,
 } from "./event-pricing";
 
+import type { LockedSeatsSync } from "./EventPurchasePanel";
+
 const EventLightbox = lazy(() => import("./EventLightbox"));
 const EventOrganizerSection = lazy(() => import("./EventOrganizerSection"));
 const EventPurchasePanel = lazy(() => import("./EventPurchasePanel"));
@@ -45,6 +47,7 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [lightboxOrigin, setLightboxOrigin] = useState<HTMLElement | null>(null);
   const [seatMapOpen, setSeatMapOpen] = useState(false);
+  const [lockedSeats, setLockedSeats] = useState<LockedSeatsSync | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState("");
 
   useEffect(() => {
@@ -53,6 +56,7 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
     setAppliedPromoCode(null);
     setCartRevision(0);
     setSeatMapOpen(false);
+    setLockedSeats(null);
   }, [event.slug]);
 
   const pricing = useMemo(
@@ -88,6 +92,29 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
       );
     },
     [detail.maxTicketsPerOrder],
+  );
+
+  const handleLockedSeatsChange = useCallback(
+    (nextLock: LockedSeatsSync | null) => {
+      setLockedSeats(nextLock);
+      const preferredType = detail.ticketTypes.find((tt) => tt.activeReleaseId);
+      const targetPhaseId = preferredType?.activeReleaseId;
+      if (!targetPhaseId) return;
+
+      setQuantities((prev) => {
+        if (!nextLock || nextLock.seatLabels.length === 0) {
+          const updated = { ...prev };
+          delete updated[targetPhaseId];
+          return updated;
+        }
+        return {
+          ...prev,
+          [targetPhaseId]: Math.min(nextLock.seatLabels.length, detail.maxTicketsPerOrder),
+        };
+      });
+      setCartRevision((rev) => rev + 1);
+    },
+    [detail.maxTicketsPerOrder, detail.ticketTypes],
   );
 
   const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
@@ -281,6 +308,7 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
                     setLiveAnnouncement("Mapa de asientos cerrado.");
                   }}
                   onAnnounce={setLiveAnnouncement}
+                  onLockedSeatsChange={handleLockedSeatsChange}
                 />
               </Suspense>
             ) : null}
@@ -431,6 +459,7 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
               appliedPromoCode={appliedPromoCode}
               onAppliedPromoChange={setAppliedPromoCode}
               cartRevision={cartRevision}
+              lockedSeats={lockedSeats}
               onAnnounce={setLiveAnnouncement}
             />
           </Suspense>

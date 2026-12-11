@@ -26,7 +26,7 @@
   "vars": {
     "ENVIRONMENT": "development",
     "BETTER_AUTH_URL": "http://127.0.0.1:8787",
-    "TURNSTILE_ALLOWED_HOSTNAMES": "eventos.now,studio.eventos.now",
+    "TURNSTILE_ALLOWED_HOSTNAMES": "eventos.now,studio.eventos.now,localhost,127.0.0.1",
     "EMAIL_FROM_TRANSACTIONAL": "tickets@eventos.now"
   },
   "env": {
@@ -95,7 +95,7 @@
         "PUBLIC_APP_URL": "https://staging.eventos.now",
         "PUBLIC_STUDIO_URL": "https://studio-staging.eventos.now",
         "PUBLIC_TURNSTILE_SITE_KEY": "0x4AAAAAAGp-nsZ0m_8FQTBh",
-        "TURNSTILE_ALLOWED_HOSTNAMES": "staging.eventos.now,studio-staging.eventos.now,localhost,127.0.0.1",
+        "TURNSTILE_ALLOWED_HOSTNAMES": "staging.eventos.now,studio-staging.eventos.now",
         "EMAIL_FROM_TRANSACTIONAL": "tickets@eventos.now"
       }
     },

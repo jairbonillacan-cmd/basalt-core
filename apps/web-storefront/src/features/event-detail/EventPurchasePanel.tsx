@@ -5,7 +5,11 @@
  */
 
 import { generateUuidV7 } from "@eventos/ticketing-domain/ids";
-import { addCents, formatMxnCents } from "@eventos/ticketing-domain/money";
+import {
+  addCents,
+  formatMxnCents,
+  toSafeNumber,
+} from "@eventos/ticketing-domain/money";
 import {
   Banner,
   Button,
@@ -21,13 +25,31 @@ import {
   type FeeLineItem,
 } from "@eventos/ui";
 import { ShieldCheck, Ticket } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { loadTurnstileScript } from "../../utils/turnstile-loader";
+import {
+  Suspense,
+  lazy,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
+import { useTurnstileWidget } from "../../utils/turnstile-loader";
 import type {
   CartPricingSummary,
   StorefrontEventDetail,
   StorefrontPaymentMethod,
 } from "./event-pricing";
+
+const EventCheckoutStep = lazy(() => import("./EventCheckoutStep"));
+
+export interface LockedSeatsSync {
+  readonly seatLabels: readonly string[];
+  readonly seatIds: readonly string[];
+  readonly sessionId: string;
+  readonly totalCents: number;
+  readonly expiresAtIso: string;
+}
 
 interface ActiveHoldState {
   readonly holdId: string;
@@ -37,50 +59,7 @@ interface ActiveHoldState {
   readonly expiresAtMs: number;
 }
 
-interface TurnstileRenderOptions {
-  readonly sitekey: string;
-  readonly action: string;
-  readonly theme?: "auto" | "dark" | "light";
-  readonly callback: (token: string) => void;
-  readonly "expired-callback": () => void;
-  readonly "error-callback": () => void;
-}
-
-interface TurnstileGlobalApi {
-  readonly render?: (container: HTMLElement | string, options: TurnstileRenderOptions) => string;
-  readonly reset?: (widgetId?: string) => void;
-  readonly remove?: (widgetId?: string) => void;
-}
-
-function readWindowTurnstile(): TurnstileGlobalApi | null {
-  if (typeof window === "undefined") return null;
-  const raw: unknown = Reflect.get(window, "turnstile");
-  if (!raw || typeof raw !== "object") return null;
-  const renderFn: unknown = Reflect.get(raw, "render");
-  const resetFn: unknown = Reflect.get(raw, "reset");
-  const removeFn: unknown = Reflect.get(raw, "remove");
-  return {
-    ...(typeof renderFn === "function"
-      ? {
-          render: (container: HTMLElement | string, options: TurnstileRenderOptions) =>
-            String(renderFn.call(raw, container, options)),
-        }
-      : {}),
-    ...(typeof resetFn === "function"
-      ? { reset: (widgetId?: string) => void resetFn.call(raw, widgetId) }
-      : {}),
-    ...(typeof removeFn === "function"
-      ? { remove: (widgetId?: string) => void removeFn.call(raw, widgetId) }
-      : {}),
-  };
-}
-
-function resolveTurnstileSiteKey(): string | null {
-  const raw: unknown = import.meta.env.VITE_TURNSTILE_SITE_KEY;
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
+const UUID_LIKE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function resolveHoldsApiUrl(): string {
   const configured: unknown = import.meta.env.VITE_API_CORE_URL;
@@ -140,6 +119,7 @@ interface EventPurchasePanelProps {
   readonly appliedPromoCode: string | null;
   readonly onAppliedPromoChange: (code: string | null) => void;
   readonly cartRevision: number;
+  readonly lockedSeats?: LockedSeatsSync | null | undefined;
   readonly onAnnounce: (msg: string) => void;
 }
 
@@ -152,17 +132,19 @@ export default function EventPurchasePanel({
   appliedPromoCode,
   onAppliedPromoChange,
   cartRevision,
+  lockedSeats,
   onAnnounce,
 }: EventPurchasePanelProps) {
   const { event } = detail;
   const hasSelection = Boolean(pricing);
+  const isFreeOrder = Boolean(pricing && pricing.activeBreakdown.buyerTotalCents === 0n);
 
   const [promoInput, setPromoInput] = useState(appliedPromoCode ?? "");
   const [promoSubmitError, setPromoSubmitError] = useState<string | undefined>(undefined);
-  const [turnstileToken, setTurnstileToken] = useState("");
   const [holdSubmitState, setHoldSubmitState] = useState<ButtonAsyncState>("idle");
   const [activeHold, setActiveHold] = useState<ActiveHoldState | null>(null);
   const [holdSecondsLeft, setHoldSecondsLeft] = useState<number>(0);
+  const [orderCompletedCode, setOrderCompletedCode] = useState<string | null>(null);
   const [holdFeedback, setHoldFeedback] = useState<{
     readonly tone: "info" | "success" | "warning" | "danger";
     readonly title: string;
@@ -171,18 +153,20 @@ export default function EventPurchasePanel({
   const [releasingHold, setReleasingHold] = useState(false);
 
   const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
-  const turnstileWidgetIdRef = useRef<string | undefined>(undefined);
   const promoInputRef = useRef<HTMLInputElement | null>(null);
   const holdPanelRef = useRef<HTMLDivElement | null>(null);
 
-  const resetTurnstileWidget = useCallback(() => {
-    readWindowTurnstile()?.reset?.(turnstileWidgetIdRef.current);
-    setTurnstileToken("");
-  }, []);
+  const holdTurnstile = useTurnstileWidget({
+    containerRef: turnstileContainerRef,
+    action: "hold_create",
+    enabled: !isPast && hasSelection && !activeHold,
+  });
+  const resetTurnstileWidget = holdTurnstile.reset;
 
   // Limpiar estado de hold si cambia el carrito o el slug del evento
   useEffect(() => {
     setActiveHold(null);
+    setOrderCompletedCode(null);
     setHoldSecondsLeft(0);
     setHoldSubmitState("idle");
     setHoldFeedback(null);
@@ -201,57 +185,9 @@ export default function EventPurchasePanel({
     }
   }, [activeHold]);
 
-  // Montar widget Turnstile (`action="hold_create"`, alineado a api-contracts.md) cargando api.js bajo demanda
-  useEffect(() => {
-    if (isPast || !hasSelection) {
-      setTurnstileToken("");
-      return;
-    }
-    const sitekey = resolveTurnstileSiteKey();
-    const container = turnstileContainerRef.current;
-    if (!sitekey || !container) return;
-
-    let cancelled = false;
-    let mountedWidgetId: string | undefined;
-
-    const mount = (api: TurnstileGlobalApi | null) => {
-      if (cancelled || !api?.render) return;
-      const widgetId = api.render(container, {
-        sitekey,
-        action: "hold_create",
-        theme: "auto",
-        callback: (token) => setTurnstileToken(token),
-        "expired-callback": () => setTurnstileToken(""),
-        "error-callback": () => setTurnstileToken(""),
-      });
-      mountedWidgetId = widgetId;
-      turnstileWidgetIdRef.current = widgetId;
-    };
-
-    const existingApi = readWindowTurnstile();
-    if (existingApi?.render) {
-      mount(existingApi);
-    } else {
-      void loadTurnstileScript().then(() => {
-        mount(readWindowTurnstile());
-      });
-    }
-
-    return () => {
-      cancelled = true;
-      if (mountedWidgetId !== undefined) {
-        readWindowTurnstile()?.remove?.(mountedWidgetId);
-        if (turnstileWidgetIdRef.current === mountedWidgetId) {
-          turnstileWidgetIdRef.current = undefined;
-        }
-      }
-      setTurnstileToken("");
-    };
-  }, [isPast, hasSelection]);
-
   // Cuenta regresiva exacta de 10 minutos (`600 s`) para el hold activo
   useEffect(() => {
-    if (!activeHold) return;
+    if (!activeHold || orderCompletedCode) return;
     const syncRemaining = () => {
       const rem = Math.max(0, Math.ceil((activeHold.expiresAtMs - Date.now()) / 1_000));
       setHoldSecondsLeft(rem);
@@ -272,7 +208,7 @@ export default function EventPurchasePanel({
     syncRemaining();
     const intervalId = window.setInterval(syncRemaining, 1_000);
     return () => window.clearInterval(intervalId);
-  }, [activeHold, onAnnounce, resetTurnstileWidget]);
+  }, [activeHold, orderCompletedCode, onAnnounce, resetTurnstileWidget]);
 
   const handleApplyPromo = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -325,9 +261,16 @@ export default function EventPurchasePanel({
         "Content-Type": "application/json",
         "Idempotency-Key": generateUuidV7(),
       };
-      if (turnstileToken.trim().length > 0) {
-        headers["X-Turnstile-Token"] = turnstileToken.trim();
+      if (holdTurnstile.token.trim().length > 0) {
+        headers["X-Turnstile-Token"] = holdTurnstile.token.trim();
       }
+      if (lockedSeats?.sessionId) {
+        headers["X-Session-Id"] = lockedSeats.sessionId;
+      }
+
+      const validLockedSeatIds =
+        lockedSeats?.seatIds.filter((id) => UUID_LIKE_RE.test(id)) ?? [];
+      let attachedLockedIds = false;
 
       const res = await fetch(resolveHoldsApiUrl(), {
         method: "POST",
@@ -335,12 +278,20 @@ export default function EventPurchasePanel({
         headers,
         body: JSON.stringify({
           eventId: event.id,
-          items: pricing.lines.map((line) => ({
-            releaseId: line.phase.id,
-            qty: line.qty,
-          })),
+          items: pricing.lines.map((line) => {
+            const shouldAttachUnits =
+              !attachedLockedIds &&
+              validLockedSeatIds.length > 0 &&
+              validLockedSeatIds.length === line.qty;
+            if (shouldAttachUnits) attachedLockedIds = true;
+            return {
+              releaseId: line.phase.id,
+              qty: line.qty,
+              ...(shouldAttachUnits ? { inventoryUnitIds: validLockedSeatIds } : {}),
+            };
+          }),
           ...(pricing.promoCodeApplied ? { promoCode: pricing.promoCodeApplied.code } : {}),
-          method,
+          method: isFreeOrder ? "free" : method,
         }),
       });
 
@@ -458,6 +409,10 @@ export default function EventPurchasePanel({
       });
     }
 
+    if (isFreeOrder) {
+      return rows;
+    }
+
     rows.push({
       id: "platform-fee",
       label: pricing.isMixedCart
@@ -467,7 +422,7 @@ export default function EventPurchasePanel({
           : "Servicio eventos.now (5% + $5/u)",
       amount: formatMxnCents(pricing.activeBreakdown.platformFeeCents),
       tooltip:
-        "Comisión tecnológica transparente (CFDI 4.0) que cubre infraestructura edge, antifraude y QR Ed25519.",
+        "Comisión tecnológica transparente (CFDI 4.0) que cubre infraestructura, antifraude y emisión segura.",
     });
 
     rows.push({
@@ -493,7 +448,7 @@ export default function EventPurchasePanel({
     });
 
     return rows;
-  }, [method, pricing]);
+  }, [isFreeOrder, method, pricing]);
 
   const effectivePromoError = promoSubmitError ?? pricing?.promoValidationError ?? undefined;
 
@@ -532,28 +487,52 @@ export default function EventPurchasePanel({
               </p>
             </div>
 
-            <Countdown
-              remainingSeconds={holdSecondsLeft}
-              showDays={false}
-              label="Tiempo restante de reserva"
-              tone="primary"
-            />
+            {!orderCompletedCode ? (
+              <Countdown
+                remainingSeconds={holdSecondsLeft}
+                showDays={false}
+                label="Tiempo restante de reserva"
+                tone="primary"
+              />
+            ) : null}
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <span className="ev-tabular text-xs text-[var(--ev-secondary)] [overflow-wrap:anywhere]">
-                ID: {activeHold.holdId.slice(0, 18)}…
-              </span>
-              <Button
-                size="sm"
-                variant="surface"
-                shape="pill"
-                loading={releasingHold}
-                loadingText="Liberando…"
-                onClick={handleReleaseHold}
-              >
-                Liberar reserva
-              </Button>
-            </div>
+            <Suspense
+              fallback={
+                <div className="space-y-2 border-t border-[var(--ev-outline-variant)] pt-3 text-xs text-[var(--ev-secondary)]">
+                  Preparando formulario de pago seguro…
+                </div>
+              }
+            >
+              <EventCheckoutStep
+                activeHold={activeHold}
+                eventTitle={event.title}
+                initialMethod={method}
+                isFreeOrder={isFreeOrder}
+                expectedTotalCents={
+                  pricing ? toSafeNumber(pricing.activeBreakdown.buyerTotalCents) : 0
+                }
+                onAnnounce={onAnnounce}
+                onOrderPaid={(code) => setOrderCompletedCode(code)}
+              />
+            </Suspense>
+
+            {!orderCompletedCode ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span className="ev-tabular text-xs text-[var(--ev-secondary)] [overflow-wrap:anywhere]">
+                  Reserva: {activeHold.orderCode}
+                </span>
+                <Button
+                  size="sm"
+                  variant="surface"
+                  shape="pill"
+                  loading={releasingHold}
+                  loadingText="Liberando…"
+                  onClick={handleReleaseHold}
+                >
+                  Liberar reserva
+                </Button>
+              </div>
+            ) : null}
           </div>
         ) : null}
 
@@ -621,22 +600,50 @@ export default function EventPurchasePanel({
               </form>
             ) : null}
 
-            <div className="space-y-2">
-              <span className="block text-[0.8125rem] font-medium text-[var(--ev-on-bg)]">
-                Método de pago
-              </span>
-              <ChoiceGroup<StorefrontPaymentMethod>
-                label="Método de pago"
-                value={method}
-                onChange={onMethodChange}
-                options={[
-                  { value: "spei", label: "SPEI", badge: "$7 fijo" },
-                  { value: "card", label: "Tarjeta / Apple Pay", badge: "3.6% + $3" },
-                ]}
-              />
-            </div>
+            {lockedSeats && lockedSeats.seatLabels.length > 0 ? (
+              <div
+                data-testid="purchase-panel-locked-seats"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--ev-radius-sm)] border border-[var(--ev-success-bd)] bg-[var(--ev-success-bg)] px-3 py-2 text-xs text-[var(--ev-on-bg)]"
+              >
+                <span>
+                  Asientos apartados en plano:{" "}
+                  <strong className="font-mono font-semibold">
+                    {lockedSeats.seatLabels.join(", ")}
+                  </strong>
+                </span>
+                <Chip tone="success">10 min</Chip>
+              </div>
+            ) : null}
 
-            {pricing.potentialSpeiSavingsCents > 0n || pricing.promo2x1DiscountCents > 0n ? (
+            {!isFreeOrder ? (
+              <div className="space-y-2">
+                <span className="block text-[0.8125rem] font-medium text-[var(--ev-on-bg)]">
+                  Método de pago
+                </span>
+                <ChoiceGroup<StorefrontPaymentMethod>
+                  label="Método de pago"
+                  value={method}
+                  onChange={onMethodChange}
+                  options={[
+                    { value: "spei", label: "SPEI", badge: "$7 fijo" },
+                    { value: "card", label: "Tarjeta / Apple Pay", badge: "3.6% + $3" },
+                  ]}
+                />
+              </div>
+            ) : (
+              <div
+                data-testid="free-event-badge"
+                className="rounded-[var(--ev-radius-sm)] border border-[var(--ev-success-bd)] bg-[var(--ev-success-bg)] px-3 py-2 text-xs text-[var(--ev-on-bg)]"
+              >
+                <strong className="font-semibold text-[var(--ev-success)]">
+                  Registro gratuito ($0.00 MXN)
+                </strong>{" "}
+                — Sin cargo de tarjeta ni comisiones de servicio.
+              </div>
+            )}
+
+            {!isFreeOrder &&
+            (pricing.potentialSpeiSavingsCents > 0n || pricing.promo2x1DiscountCents > 0n) ? (
               <div className="flex flex-wrap items-center justify-between gap-2">
                 {pricing.potentialSpeiSavingsCents > 0n ? (
                   method === "spei" ? (
@@ -664,16 +671,41 @@ export default function EventPurchasePanel({
             <FeeBreakdown
               items={feeItems}
               totalLabel="Total transparente"
-              totalAmount={formatMxnCents(pricing.activeBreakdown.buyerTotalCents)}
-              footnote="Cobro directo al organizador · IVA 16% explícito · QR Ed25519 sin internet."
+              totalAmount={
+                isFreeOrder
+                  ? "Gratis ($0.00 MXN)"
+                  : formatMxnCents(pricing.activeBreakdown.buyerTotalCents)
+              }
+              footnote={
+                isFreeOrder
+                  ? "Acceso gratuito · Confirmación inmediata · Boleto QR verificable sin conexión."
+                  : "Cobro directo al organizador · IVA 16% explícito · Boleto QR sin internet."
+              }
             />
 
-            <div
-              ref={turnstileContainerRef}
-              id="turnstile-hold-create"
-              data-turnstile-action="hold_create"
-              className="min-h-0"
-            />
+            {!activeHold ? (
+              <>
+                <div
+                  ref={turnstileContainerRef}
+                  id="turnstile-hold-create"
+                  data-turnstile-action="hold_create"
+                  data-turnstile-status={holdTurnstile.status}
+                  className="min-h-0"
+                />
+                {holdTurnstile.status === "error" ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--ev-radius-sm)] border border-[var(--ev-warning-bd)] bg-[var(--ev-warning-bg)] px-3 py-2 text-xs text-[var(--ev-on-bg)]">
+                    <span>No pudimos cargar la verificación de seguridad.</span>
+                    <button
+                      type="button"
+                      onClick={holdTurnstile.retry}
+                      className="min-h-9 cursor-pointer rounded-full border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-3 py-1 text-xs font-semibold text-[var(--ev-on-bg)]"
+                    >
+                      Reintentar
+                    </button>
+                  </div>
+                ) : null}
+              </>
+            ) : null}
 
             <Button
               type="button"
@@ -684,11 +716,15 @@ export default function EventPurchasePanel({
               loadingText="Apartando lugares…"
               successText="Reserva activa (10 min)"
               onClick={handleReserveHold}
-              disabled={Boolean(activeHold)}
+              disabled={
+                Boolean(activeHold) ||
+                holdTurnstile.status === "loading" ||
+                holdTurnstile.status === "ready"
+              }
               leftIcon={<ShieldCheck className="size-4" aria-hidden="true" />}
               className="w-full"
             >
-              Reservar lugares (10 min)
+              {isFreeOrder ? "Reservar acceso gratuito (10 min)" : "Reservar lugares (10 min)"}
             </Button>
           </div>
         )}
@@ -725,10 +761,15 @@ export default function EventPurchasePanel({
               asyncState={holdSubmitState}
               loadingText="Apartando…"
               successText="10 min activos"
-              disabled={!pricing || Boolean(activeHold)}
+              disabled={
+                !pricing ||
+                Boolean(activeHold) ||
+                holdTurnstile.status === "loading" ||
+                holdTurnstile.status === "ready"
+              }
               onClick={handleReserveHold}
             >
-              Reservar (10 min)
+              {isFreeOrder ? "Reservar gratis" : "Reservar (10 min)"}
             </Button>
           }
           footnote={

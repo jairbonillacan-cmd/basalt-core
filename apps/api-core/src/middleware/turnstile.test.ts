@@ -371,6 +371,48 @@ describe("apps/api-core/src/middleware/turnstile - @rf02-holds Turnstile fail-cl
       expect(apiErrorEnvelopeSchema.parse(await noSecretRes.json()).error.code).toBe(
         "TURNSTILE_VERIFICATION_FAILED",
       );
+
+      // G. Token dummy oficial de Cloudflare (`XXXX.DUMMY.TOKEN.XXXX`) SOLO se acepta en `development` sin secreto;
+      //    en `production`, `staging`, `test` o cuando existe `TURNSTILE_SECRET` siempre es 403 fail-closed.
+      const dummyToken = "XXXX.DUMMY.TOKEN.XXXX";
+      const devDummyOk = await verifyTurnstileAssertion({
+        token: dummyToken,
+        expectedAction: "hold_create",
+        secret: undefined,
+        allowedHostnamesRaw: "eventos.now,localhost,127.0.0.1",
+        environment: "development",
+        replayStore: new InMemoryTurnstileReplayStore(),
+      });
+      expect(devDummyOk.ok).toBe(true);
+
+      for (const blockedEnv of ["production", "staging", "test", undefined] as const) {
+        const blockedRes = await verifyTurnstileAssertion({
+          token: dummyToken,
+          expectedAction: "hold_create",
+          secret: undefined,
+          allowedHostnamesRaw: "eventos.now,localhost",
+          environment: blockedEnv,
+          replayStore: new InMemoryTurnstileReplayStore(),
+        });
+        expect(blockedRes.ok).toBe(false);
+      }
+
+      // Incluso en `development`, si `TURNSTILE_SECRET` está configurado, NO salta `siteverify`
+      let devWithSecretCalledSiteverify = false;
+      const devWithSecretRes = await verifyTurnstileAssertion({
+        token: dummyToken,
+        expectedAction: "hold_create",
+        secret: TEST_TURNSTILE_SECRET,
+        allowedHostnamesRaw: "eventos.now,localhost",
+        environment: "development",
+        replayStore: new InMemoryTurnstileReplayStore(),
+        fetchImpl: async () => {
+          devWithSecretCalledSiteverify = true;
+          return Response.json({ success: false, action: "", hostname: "example.com" });
+        },
+      });
+      expect(devWithSecretCalledSiteverify).toBe(true);
+      expect(devWithSecretRes.ok).toBe(false);
     } finally {
       infoSpy.mockRestore();
     }

@@ -1,8 +1,33 @@
 import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-router";
-import { BrandCoreLogo, SiteFooter, TopNavbar } from "@eventos/ui";
-import { useState } from "react";
+import { BrandCoreLogo, SiteFooter, TopNavbar, type NavMenuSection } from "@eventos/ui";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import appCss from "../styles/app.css?url";
 import { resolveStudioBaseUrl } from "../utils/external-urls";
+
+interface ClientSessionUser {
+  readonly id: string;
+  readonly fullName: string;
+  readonly email: string | null;
+  readonly avatarUrl: string | null;
+}
+
+function parseSessionUser(payload: unknown): ClientSessionUser | null {
+  if (!payload || typeof payload !== "object") return null;
+  if (Reflect.get(payload, "authenticated") !== true) return null;
+  const user: unknown = Reflect.get(payload, "user");
+  if (!user || typeof user !== "object") return null;
+  const id: unknown = Reflect.get(user, "id");
+  const fullName: unknown = Reflect.get(user, "fullName");
+  const email: unknown = Reflect.get(user, "email");
+  const avatarUrl: unknown = Reflect.get(user, "avatarUrl");
+  if (typeof id !== "string" || typeof fullName !== "string") return null;
+  return {
+    id,
+    fullName,
+    email: typeof email === "string" ? email : null,
+    avatarUrl: typeof avatarUrl === "string" ? avatarUrl : null,
+  };
+}
 
 // Canonical El Timbre Mark v2.2.0 favicon — centro hueco limpio (cero caja verde interior) + punto .now
 const FAVICON_DATA_URI =
@@ -97,6 +122,79 @@ export const Route = createRootRoute({
 function StorefrontRootLayout() {
   const [locale, setLocale] = useState("es-MX");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [sessionUser, setSessionUser] = useState<ClientSessionUser | null>(null);
+
+  const refreshSession = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const res = await fetch("/api/v1/auth/session", {
+        method: "GET",
+        credentials: "include",
+        headers: { Accept: "application/json" },
+        ...(signal ? { signal } : {}),
+      });
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        setSessionUser(null);
+        return;
+      }
+      const data: unknown = await res.json().catch(() => null);
+      setSessionUser(parseSessionUser(data));
+    } catch {
+      // Silencioso en caso de aborto o red intermitente
+    }
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void refreshSession(controller.signal);
+    const onAuthChanged = () => {
+      void refreshSession();
+    };
+    window.addEventListener("ev:auth-changed", onAuthChanged);
+    return () => {
+      controller.abort();
+      window.removeEventListener("ev:auth-changed", onAuthChanged);
+    };
+  }, [refreshSession]);
+
+  const handleLogout = useCallback(() => {
+    void fetch("/api/v1/auth/logout", {
+      method: "POST",
+      credentials: "include",
+    })
+      .then((res) => res.body?.cancel().catch(() => undefined))
+      .catch(() => undefined)
+      .finally(() => {
+        setSessionUser(null);
+        window.dispatchEvent(new CustomEvent("ev:auth-changed"));
+      });
+  }, []);
+
+  const navSections = useMemo<readonly NavMenuSection[]>(() => {
+    if (!sessionUser) return NAV_SECTIONS;
+    return [
+      NAV_SECTIONS[0],
+      {
+        id: "cuenta",
+        title: "Mi cuenta",
+        links: [
+          {
+            id: "studio",
+            label: "Promoter Studio",
+            description: "Panel operativo para organizadores",
+            href: STUDIO_URL,
+            external: true,
+          },
+          {
+            id: "logout",
+            label: "Cerrar sesión",
+            description: sessionUser.email ?? sessionUser.fullName,
+            onClick: handleLogout,
+          },
+        ],
+      },
+    ];
+  }, [handleLogout, sessionUser]);
 
   return (
     <html lang={locale} data-theme={theme}>
@@ -113,8 +211,17 @@ function StorefrontRootLayout() {
             stickyFold
             brandHref="/"
             loginHref="/login"
+            user={
+              sessionUser
+                ? {
+                    name: sessionUser.fullName,
+                    ...(sessionUser.email ? { email: sessionUser.email } : {}),
+                    ...(sessionUser.avatarUrl ? { avatarSrc: sessionUser.avatarUrl } : {}),
+                  }
+                : null
+            }
             brand={<BrandCoreLogo variant="horizontal" size="sm" decorative />}
-            sections={NAV_SECTIONS}
+            sections={navSections}
             trailingSlot={
               <button
                 type="button"

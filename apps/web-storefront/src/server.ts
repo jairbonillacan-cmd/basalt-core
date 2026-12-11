@@ -51,6 +51,33 @@ const customHostRegistry = createCustomHostRegistry({
 const PUBLIC_FEED_CACHE = "public, max-age=60, s-maxage=300, stale-while-revalidate=3600";
 const STATIC_EDGE_CACHE = "public, max-age=300, s-maxage=3600, stale-while-revalidate=7200";
 const NO_QUERY_ALLOWLIST: ReadonlySet<string> = new Set();
+const CLOUDFLARE_DEV_TURNSTILE_SITE_KEY = "1x00000000000000000000AA";
+
+function buildPublicRuntimeConfigResponse(
+  isHead: boolean,
+  env?: StorefrontCacheEnv,
+): Response {
+  const environment = (env?.ENVIRONMENT ?? "production").trim() || "production";
+  const configuredKey = env?.PUBLIC_TURNSTILE_SITE_KEY?.trim() ?? "";
+  const turnstileSiteKey =
+    configuredKey.length > 0
+      ? configuredKey
+      : environment === "development"
+        ? CLOUDFLARE_DEV_TURNSTILE_SITE_KEY
+        : null;
+  const body = JSON.stringify({
+    environment,
+    turnstileSiteKey,
+  });
+  return new Response(isHead ? null : body, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "public, max-age=300",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
 
 function isStaticAssetPath(pathname: string): boolean {
   return (
@@ -62,14 +89,83 @@ function isStaticAssetPath(pathname: string): boolean {
 }
 
 function isApiProxyPath(pathname: string): boolean {
-  return pathname.startsWith("/api/") || pathname === "/.well-known/webauthn";
+  if (pathname === "/.well-known/webauthn") return true;
+  if (!pathname.startsWith("/api/v1/")) return false;
+  if (pathname === "/api/v1/catalog/cache/purge") return false;
+  return true;
+}
+
+const HOP_BY_HOP_AND_SENSITIVE_HEADERS = [
+  "x-internal-purge-secret",
+  "x-forwarded-for",
+  "x-real-ip",
+  "connection",
+  "keep-alive",
+  "transfer-encoding",
+  "te",
+  "trailer",
+  "upgrade",
+] as const;
+
+function buildSanitizedProxyHeaders(source: Headers, isHttpFallback: boolean): Headers {
+  const headers = new Headers(source);
+  for (const name of HOP_BY_HOP_AND_SENSITIVE_HEADERS) {
+    headers.delete(name);
+  }
+  if (isHttpFallback) {
+    headers.delete("host");
+    headers.delete("cf-connecting-ip");
+  }
+  return headers;
+}
+
+function hardenApiProxyResponse(upstreamRes: Response): Response {
+  const resHeaders = new Headers(upstreamRes.headers);
+  resHeaders.set("X-Content-Type-Options", "nosniff");
+  if (!resHeaders.has("Cache-Control")) {
+    resHeaders.set("Cache-Control", "private, no-store");
+  }
+  return new Response(upstreamRes.body, {
+    status: upstreamRes.status,
+    statusText: upstreamRes.statusText,
+    headers: resHeaders,
+  });
 }
 
 async function proxyToApiCore(request: Request, env?: StorefrontCacheEnv): Promise<Response> {
+  const envName = (env?.ENVIRONMENT ?? "production").trim() || "production";
+  const isProduction = envName === "production";
+
   try {
+    const method = request.method.toUpperCase();
+    const hasBody = method !== "GET" && method !== "HEAD";
+
     if (env?.API_CORE && typeof env.API_CORE.fetch === "function") {
-      return await env.API_CORE.fetch(request);
+      const sanitizedHeaders = buildSanitizedProxyHeaders(request.headers, false);
+      const bodyBuffer = hasBody ? await request.arrayBuffer() : undefined;
+      const upstreamReq = new Request(request.url, {
+        method,
+        headers: sanitizedHeaders,
+        redirect: "manual",
+        ...(bodyBuffer !== undefined ? { body: bodyBuffer } : {}),
+      });
+      const upstreamRes = await env.API_CORE.fetch(upstreamReq);
+      return hardenApiProxyResponse(upstreamRes);
     }
+
+    if (isProduction) {
+      return Response.json(
+        {
+          error: {
+            code: "API_CORE_UNAVAILABLE",
+            message: "Binding interno API_CORE no configurado en producción.",
+            retryable: true,
+          },
+        },
+        { status: 503, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } },
+      );
+    }
+
     const baseUrl = env?.PUBLIC_API_URL?.trim();
     if (!baseUrl) {
       return Response.json(
@@ -85,29 +181,34 @@ async function proxyToApiCore(request: Request, env?: StorefrontCacheEnv): Promi
     }
     const incomingUrl = new URL(request.url);
     const upstreamUrl = `${baseUrl.replace(/\/+$/, "")}${incomingUrl.pathname}${incomingUrl.search}`;
-    const headers = new Headers(request.headers);
-    headers.delete("host");
-    headers.delete("x-internal-purge-secret");
-    const method = request.method.toUpperCase();
-    const hasBody = method !== "GET" && method !== "HEAD";
+    const headers = buildSanitizedProxyHeaders(request.headers, true);
+    const bodyBuffer = hasBody ? await request.arrayBuffer() : undefined;
     const upstreamRes = await fetch(upstreamUrl, {
       method,
       headers,
       redirect: "manual",
-      ...(hasBody ? { body: request.body } : {}),
-      signal: AbortSignal.timeout(8_000),
+      ...(bodyBuffer !== undefined ? { body: bodyBuffer } : {}),
+      signal: AbortSignal.timeout(3_000),
     });
-    const resHeaders = new Headers(upstreamRes.headers);
-    resHeaders.set("X-Content-Type-Options", "nosniff");
-    if (!resHeaders.has("Cache-Control")) {
-      resHeaders.set("Cache-Control", "private, no-store");
-    }
-    return new Response(upstreamRes.body, {
-      status: upstreamRes.status,
-      statusText: upstreamRes.statusText,
-      headers: resHeaders,
-    });
+    return hardenApiProxyResponse(upstreamRes);
   } catch {
+    const incomingUrl = new URL(request.url);
+    const isDevSessionProbe =
+      envName === "development" &&
+      request.method.toUpperCase() === "GET" &&
+      incomingUrl.pathname === "/api/v1/auth/session";
+    if (isDevSessionProbe) {
+      return Response.json(
+        { authenticated: false, degraded: true },
+        {
+          status: 200,
+          headers: {
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+          },
+        },
+      );
+    }
     return Response.json(
       {
         error: {
@@ -152,6 +253,10 @@ export default {
           "X-Content-Type-Options": "nosniff",
         },
       });
+    }
+    // 1b1. Configuración pública no secreta de runtime (`PUBLIC_TURNSTILE_SITE_KEY`, zero-cookie, platform + custom hosts)
+    if (pathname === "/_public/config.json" && (request.method === "GET" || isHead)) {
+      return buildPublicRuntimeConfigResponse(isHead, env);
     }
     if (hostRoute.kind === "not_found") {
       const nfHeaders = new Headers({

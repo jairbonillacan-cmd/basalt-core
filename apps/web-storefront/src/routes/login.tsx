@@ -16,9 +16,10 @@ import {
   runConditionalPasskeyAutofill,
   runExplicitModalPasskeySignIn,
   sanitizeClientRedirectPath,
+  sanitizePostLoginDestination,
   type AuthSessionSuccessPayload,
 } from "../features/auth/webauthn-client";
-import { loadTurnstileScript } from "../utils/turnstile-loader";
+import { useTurnstileWidget } from "../utils/turnstile-loader";
 
 type LoginStep = "email" | "otp" | "authenticated";
 
@@ -26,51 +27,6 @@ interface FeedbackBanner {
   readonly tone: "info" | "success" | "warning" | "danger";
   readonly title: string;
   readonly description: string;
-}
-
-interface TurnstileRenderOptions {
-  readonly sitekey: string;
-  readonly action: string;
-  readonly theme?: "auto" | "dark" | "light";
-  readonly callback: (token: string) => void;
-  readonly "expired-callback": () => void;
-  readonly "error-callback": () => void;
-}
-
-interface TurnstileGlobalApi {
-  readonly render?: (container: HTMLElement | string, options: TurnstileRenderOptions) => string;
-  readonly reset?: (widgetId?: string) => void;
-  readonly remove?: (widgetId?: string) => void;
-}
-
-function readWindowTurnstile(): TurnstileGlobalApi | null {
-  if (typeof window === "undefined") return null;
-  const raw: unknown = Reflect.get(window, "turnstile");
-  if (!raw || typeof raw !== "object") return null;
-  const renderFn: unknown = Reflect.get(raw, "render");
-  const resetFn: unknown = Reflect.get(raw, "reset");
-  const removeFn: unknown = Reflect.get(raw, "remove");
-  return {
-    ...(typeof renderFn === "function"
-      ? {
-          render: (container: HTMLElement | string, options: TurnstileRenderOptions) =>
-            String(renderFn.call(raw, container, options)),
-        }
-      : {}),
-    ...(typeof resetFn === "function"
-      ? { reset: (widgetId?: string) => void resetFn.call(raw, widgetId) }
-      : {}),
-    ...(typeof removeFn === "function"
-      ? { remove: (widgetId?: string) => void removeFn.call(raw, widgetId) }
-      : {}),
-  };
-}
-
-function resolveTurnstileSiteKey(): string | null {
-  const raw: unknown = import.meta.env.VITE_TURNSTILE_SITE_KEY;
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  return trimmed.length > 0 ? trimmed : null;
 }
 
 function resolveAuthApiBase(): string {
@@ -124,7 +80,6 @@ function LoginPage() {
   const [otpCode, setOtpCode] = useState("");
   const [emailError, setEmailError] = useState<string | undefined>(undefined);
   const [otpError, setOtpError] = useState<string | undefined>(undefined);
-  const [turnstileToken, setTurnstileToken] = useState("");
   const [passkeyLoading, setPasskeyLoading] = useState(false);
   const [oauthLoading, setOauthLoading] = useState<"apple" | "google" | null>(null);
   const [submitState, setSubmitState] = useState<ButtonAsyncState>("idle");
@@ -137,7 +92,12 @@ function LoginPage() {
   const otpFormRef = useRef<HTMLFormElement | null>(null);
   const otpInputRef = useRef<HTMLInputElement | null>(null);
   const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
-  const turnstileWidgetIdRef = useRef<string | undefined>(undefined);
+
+  const authTurnstile = useTurnstileWidget({
+    containerRef: turnstileContainerRef,
+    action: "auth_otp",
+    enabled: step === "email",
+  });
 
   const stopConditionalAutofill = useCallback(() => {
     if (conditionalAbortRef.current) {
@@ -160,6 +120,9 @@ function LoginPage() {
       setAuthenticatedPayload(payload);
       setStep("authenticated");
       setSubmitState("success");
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("ev:auth-changed"));
+      }
 
       const movedTickets = payload.reconciledTicketsCount ?? 0;
       setBanner({
@@ -208,50 +171,6 @@ function LoginPage() {
       stopConditionalAutofill();
     };
   }, [step, armConditionalAutofill, stopConditionalAutofill]);
-
-  // Montar widget Cloudflare Turnstile (`action="auth_otp"`) cargando `api.js?render=explicit` bajo demanda
-  useEffect(() => {
-    if (step !== "email") return;
-    const sitekey = resolveTurnstileSiteKey();
-    const container = turnstileContainerRef.current;
-    if (!sitekey || !container) return;
-
-    let cancelled = false;
-    let mountedWidgetId: string | undefined;
-
-    const mount = (api: TurnstileGlobalApi | null) => {
-      if (cancelled || !api?.render) return;
-      const widgetId = api.render(container, {
-        sitekey,
-        action: "auth_otp",
-        theme: "auto",
-        callback: (token) => setTurnstileToken(token),
-        "expired-callback": () => setTurnstileToken(""),
-        "error-callback": () => setTurnstileToken(""),
-      });
-      mountedWidgetId = widgetId;
-      turnstileWidgetIdRef.current = widgetId;
-    };
-
-    const existingApi = readWindowTurnstile();
-    if (existingApi?.render) {
-      mount(existingApi);
-    } else {
-      void loadTurnstileScript().then(() => {
-        mount(readWindowTurnstile());
-      });
-    }
-
-    return () => {
-      cancelled = true;
-      if (mountedWidgetId !== undefined) {
-        readWindowTurnstile()?.remove?.(mountedWidgetId);
-        if (turnstileWidgetIdRef.current === mountedWidgetId) {
-          turnstileWidgetIdRef.current = undefined;
-        }
-      }
-    };
-  }, [step]);
 
   // Activar WebOTP (`OTPCredential` + `form.requestSubmit()`) al montar paso OTP
   useEffect(() => {
@@ -346,8 +265,9 @@ function LoginPage() {
 
     try {
       const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (turnstileToken.trim().length > 0) {
-        headers["X-Turnstile-Token"] = turnstileToken.trim();
+      const currentToken = authTurnstile.token.trim();
+      if (currentToken.length > 0) {
+        headers["X-Turnstile-Token"] = currentToken;
       }
 
       const res = await fetch(`${apiBaseUrl}/otp/request`, {
@@ -356,15 +276,14 @@ function LoginPage() {
         headers,
         body: JSON.stringify({
           email: normalized,
-          ...(turnstileToken.trim().length > 0 ? { turnstileToken: turnstileToken.trim() } : {}),
+          ...(currentToken.length > 0 ? { turnstileToken: currentToken } : {}),
         }),
       });
 
       const payload: unknown = await res.json().catch(() => null);
       if (!res.ok) {
         // Reiniciar widget Turnstile tras rechazo (ADR-010: tokens single-use)
-        readWindowTurnstile()?.reset?.(turnstileWidgetIdRef.current);
-        setTurnstileToken("");
+        authTurnstile.reset();
         setSubmitState("idle");
         setBanner({
           tone: res.status === 429 ? "warning" : "danger",
@@ -567,8 +486,21 @@ function LoginPage() {
                 ref={turnstileContainerRef}
                 id="turnstile-auth-otp"
                 data-turnstile-action="auth_otp"
+                data-turnstile-status={authTurnstile.status}
                 className="min-h-0"
               />
+              {authTurnstile.status === "error" ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--ev-radius-sm)] border border-[var(--ev-warning-bd)] bg-[var(--ev-warning-bg)] px-3 py-2 text-xs text-[var(--ev-on-bg)]">
+                  <span>No pudimos cargar la verificación de seguridad.</span>
+                  <button
+                    type="button"
+                    onClick={authTurnstile.retry}
+                    className="min-h-9 cursor-pointer rounded-full border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-3 py-1 text-xs font-semibold text-[var(--ev-on-bg)]"
+                  >
+                    Reintentar
+                  </button>
+                </div>
+              ) : null}
 
               <Button
                 type="submit"
@@ -578,7 +510,12 @@ function LoginPage() {
                 asyncState={submitState}
                 loadingText="Enviando código…"
                 successText="Código enviado"
-                disabled={passkeyLoading || oauthLoading !== null}
+                disabled={
+                  passkeyLoading ||
+                  oauthLoading !== null ||
+                  authTurnstile.status === "loading" ||
+                  authTurnstile.status === "ready"
+                }
                 className="w-full"
               >
                 Enviar código de 6 dígitos
@@ -693,8 +630,9 @@ function LoginPage() {
             <a
               href={
                 typeof window !== "undefined"
-                  ? sanitizeClientRedirectPath(
-                      new URLSearchParams(window.location.search).get("redirectTo"),
+                  ? sanitizePostLoginDestination(
+                      new URLSearchParams(window.location.search).get("redirectTo") ??
+                        new URLSearchParams(window.location.search).get("returnTo"),
                     )
                   : "/tickets"
               }

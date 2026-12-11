@@ -37,10 +37,13 @@ import {
   type SelectedTierGoal,
 } from "../features/onboarding/onboarding-model";
 
+import { resolveStorefrontBaseUrl } from "../utils/external-urls";
+
 interface FeedbackBannerState {
   readonly tone: "info" | "success" | "warning" | "danger";
   readonly title: string;
   readonly description: string;
+  readonly requiresLogin?: boolean | undefined;
 }
 
 const TIER_GOAL_CHOICES: readonly ChoiceOption<SelectedTierGoal>[] = [
@@ -54,6 +57,7 @@ function isTrustedGatewayAuthorizeUrl(raw: unknown, provider: GatewayProvider): 
   try {
     const parsed = new URL(raw);
     if (parsed.protocol !== "https:") return false;
+    if (parsed.username !== "" || parsed.password !== "" || parsed.port !== "") return false;
     if (provider === "stripe_connect") {
       return parsed.hostname === "connect.stripe.com";
     }
@@ -267,6 +271,7 @@ function StudioOnboardingPage() {
                 ? "Verificación de cuenta requerida"
                 : "No pudimos crear tu organización",
           description: apiErr.message,
+          ...(res.status === 401 ? { requiresLogin: true } : {}),
         });
         return;
       }
@@ -571,6 +576,19 @@ function StudioOnboardingPage() {
           tone={banner.tone}
           title={banner.title}
           description={banner.description}
+          action={
+            banner.requiresLogin ? (
+              <a
+                href={`${resolveStorefrontBaseUrl()}/login?returnTo=${encodeURIComponent(
+                  typeof window !== "undefined" ? window.location.href : "",
+                )}`}
+                data-testid="onboarding-login-cta"
+                className="ev-btn inline-flex min-h-11 items-center rounded-full bg-[var(--ev-primary)] px-4 py-2 text-xs font-semibold text-[var(--ev-on-primary)] no-underline"
+              >
+                Iniciar sesión en eventos.now
+              </a>
+            ) : undefined
+          }
           onDismiss={() => setBanner(null)}
         />
       ) : null}
@@ -1002,6 +1020,7 @@ function StudioOnboardingPage() {
                     size="md"
                     ripple={false}
                     motion="none"
+                    disabled={!organization}
                     loading={connectingProvider === "stripe_connect"}
                     loadingText="Firmando estado OAuth…"
                     onClick={() => void handleConnectGateway("stripe_connect")}
@@ -1065,6 +1084,7 @@ function StudioOnboardingPage() {
                     size="md"
                     ripple={false}
                     motion="none"
+                    disabled={!organization}
                     loading={connectingProvider === "mercadopago"}
                     loadingText="Firmando estado OAuth…"
                     onClick={() => void handleConnectGateway("mercadopago")}
@@ -1227,6 +1247,7 @@ function StudioOnboardingPage() {
                     size="md"
                     ripple={false}
                     motion="none"
+                    disabled={!organization}
                     asyncState={kycSubmitState}
                     loadingText="Verificando KYC…"
                     successText="KYC registrado"

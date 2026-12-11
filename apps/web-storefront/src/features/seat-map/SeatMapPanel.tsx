@@ -31,7 +31,6 @@ import {
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
-  type WheelEvent as ReactWheelEvent,
 } from "react";
 import {
   applySeatMapDelta,
@@ -56,6 +55,14 @@ import {
   type WebGL2SeatRenderer,
 } from "./seat-map-engine";
 
+export interface SeatMapLockedSelection {
+  readonly seatLabels: readonly string[];
+  readonly seatIds: readonly string[];
+  readonly sessionId: string;
+  readonly totalCents: number;
+  readonly expiresAtIso: string;
+}
+
 export interface SeatMapPanelProps {
   readonly eventId: string;
   readonly eventTitle: string;
@@ -63,6 +70,37 @@ export interface SeatMapPanelProps {
   readonly maxSelectableSeats?: number;
   readonly onClose: () => void;
   readonly onAnnounce?: (message: string) => void;
+  readonly onLockedSeatsChange?: (lock: SeatMapLockedSelection | null) => void;
+}
+
+const SEAT_SESSION_STORAGE_KEY = "ev_seat_session_id";
+let memoryFallbackSeatSessionId: string | null = null;
+
+function getOrCreateSeatSessionId(): string {
+  const buildFresh = (): string => {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return `sess_${crypto.randomUUID().replace(/-/g, "")}`;
+    }
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return `sess_${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+  };
+  if (typeof window === "undefined") {
+    memoryFallbackSeatSessionId ??= buildFresh();
+    return memoryFallbackSeatSessionId;
+  }
+  try {
+    const existing = window.sessionStorage.getItem(SEAT_SESSION_STORAGE_KEY);
+    if (existing && /^[A-Za-z0-9_.:-]{12,128}$/.test(existing)) {
+      return existing;
+    }
+    const created = buildFresh();
+    window.sessionStorage.setItem(SEAT_SESSION_STORAGE_KEY, created);
+    return created;
+  } catch {
+    memoryFallbackSeatSessionId ??= buildFresh();
+    return memoryFallbackSeatSessionId;
+  }
 }
 
 type SeatMapViewMode = "canvas" | "aria";
@@ -129,6 +167,7 @@ export default function SeatMapPanel({
   maxSelectableSeats = 8,
   onClose,
   onAnnounce,
+  onLockedSeatsChange,
 }: SeatMapPanelProps) {
   const [viewMode, setViewMode] = useState<SeatMapViewMode>("canvas");
   const [datasetMode, setDatasetMode] = useState<SeatMapDatasetMode>("event");
@@ -200,6 +239,7 @@ export default function SeatMapPanel({
       setSelectedSectionId(nextScene.sections[0]?.id ?? "");
       setSelectedSeatLabels([]);
       setActiveLock(null);
+      onLockedSeatsChange?.(null);
       setFeedback(null);
       setBenchmark(null);
       const canvas = canvasRef.current;
@@ -508,11 +548,21 @@ export default function SeatMapPanel({
     }
   };
 
-  const handleWheel = (e: ReactWheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.18 : 0.85;
-    handleZoomBy(factor);
-  };
+  // Listener nativo non-passive para wheel (evita error de consola en Chromium y bloquea scroll al hacer zoom)
+  useEffect(() => {
+    if (viewMode !== "canvas") return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onNativeWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.18 : 0.85;
+      handleZoomBy(factor);
+    };
+    canvas.addEventListener("wheel", onNativeWheel, { passive: false });
+    return () => {
+      canvas.removeEventListener("wheel", onNativeWheel);
+    };
+  }, [handleZoomBy, viewMode]);
 
   const handleConfirmSeatLock = async () => {
     if (selectedSeatLabels.length === 0 || lockSubmitting) return;
@@ -521,11 +571,13 @@ export default function SeatMapPanel({
 
     try {
       const apiBase = resolveSeatApiBaseUrl();
+      const clientSessionId = getOrCreateSeatSessionId();
       const res = await fetch(`${apiBase}/api/v1/events/${encodeURIComponent(eventId)}/seats/lock`, {
         method: "POST",
+        credentials: "include",
         headers: {
           "Content-Type": "application/json",
-          "X-Session-Id": `sess_web_${eventId.slice(0, 8)}`,
+          "X-Session-Id": clientSessionId,
         },
         body: JSON.stringify({ seatIds: selectedSeatLabels }),
       });
@@ -534,13 +586,24 @@ export default function SeatMapPanel({
       if (res.status === 201 && payload && typeof payload === "object") {
         const seatLockId = String(Reflect.get(payload, "seatLockId") ?? "");
         const lockToken = String(Reflect.get(payload, "lockToken") ?? "");
-        const sessionId = String(Reflect.get(payload, "sessionId") ?? "");
+        const sessionId = String(Reflect.get(payload, "sessionId") ?? clientSessionId);
         const expiresAtIso = String(Reflect.get(payload, "expiresAtIso") ?? "");
+        const rawSeatIds: unknown = Reflect.get(payload, "seatIds");
+        const parsedSeatIds = Array.isArray(rawSeatIds)
+          ? rawSeatIds.filter((v): v is string => typeof v === "string")
+          : [];
         setActiveLock({
           seatLockId,
           lockToken,
           sessionId,
           seatLabels: [...selectedSeatLabels],
+          expiresAtIso,
+        });
+        onLockedSeatsChange?.({
+          seatLabels: [...selectedSeatLabels],
+          seatIds: parsedSeatIds,
+          sessionId,
+          totalCents: totalSelectedCents,
           expiresAtIso,
         });
         setFeedback({
@@ -584,6 +647,7 @@ export default function SeatMapPanel({
           `${apiBase}/api/v1/events/${encodeURIComponent(eventId)}/seats/lock/${encodeURIComponent(label)}`,
           {
             method: "DELETE",
+            credentials: "include",
             headers: {
               "X-Lock-Token": activeLock.lockToken,
               "X-Session-Id": activeLock.sessionId,
@@ -594,6 +658,7 @@ export default function SeatMapPanel({
       }
       setActiveLock(null);
       setSelectedSeatLabels([]);
+      onLockedSeatsChange?.(null);
       setSceneRevision((r) => r + 1);
       setFeedback({
         tone: "info",
@@ -801,7 +866,6 @@ export default function SeatMapPanel({
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerUp}
-              onWheel={handleWheel}
               className="block h-[22rem] w-full max-w-full cursor-grab touch-none select-none active:cursor-grabbing sm:h-[26rem]"
             />
           </div>

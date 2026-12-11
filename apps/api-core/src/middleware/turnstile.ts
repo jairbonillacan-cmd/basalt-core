@@ -23,6 +23,7 @@ const TURNSTILE_REPLAY_TTL_MS = 5 * 60 * 1000; // 5 minutos (ventana estándar d
 const TURNSTILE_MIN_TOKEN_LEN = 10;
 const TURNSTILE_MAX_TOKEN_LEN = 2048;
 const DEFAULT_MAX_REPLAY_ENTRIES = 10_000;
+const CLOUDFLARE_DEV_DUMMY_PASS_TOKEN = "XXXX.DUMMY.TOKEN.XXXX";
 
 const EXPECTED_ACTION_RE = /^[a-z0-9_-]{2,64}$/;
 const STRICT_HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
@@ -263,13 +264,37 @@ export async function verifyTurnstileAssertion(
   }
 
   const secret = input.secret?.trim() ?? "";
-  if (secret.length === 0) {
-    return deny("TURNSTILE_VERIFICATION_FAILED", "missing_turnstile_secret");
-  }
-
   const allowedHostnames = parseAllowedHostnames(input.allowedHostnamesRaw, input.environment);
   if (allowedHostnames.size === 0) {
     return deny("TURNSTILE_VERIFICATION_FAILED", "empty_hostname_allowlist");
+  }
+
+  // Desarrollo local exclusivamente (`ENVIRONMENT === "development"` sin `TURNSTILE_SECRET`):
+  // acepta únicamente el token oficial Always-Pass emitido por el widget de prueba `1x00000000000000000000AA`.
+  // En `production`, `staging`, `test` o cuando `TURNSTILE_SECRET` está presente permanece 100 % fail-closed.
+  if (
+    input.environment === "development" &&
+    secret.length === 0 &&
+    rawToken === CLOUDFLARE_DEV_DUMMY_PASS_TOKEN &&
+    (allowedHostnames.has("localhost") || allowedHostnames.has("127.0.0.1"))
+  ) {
+    emitTurnstileAuditLog({
+      outcome: "allow",
+      reason: "dev_cloudflare_dummy_token",
+      expectedAction,
+      requestId: input.requestId,
+      timestamp,
+    });
+    return {
+      ok: true,
+      hostname: "localhost",
+      action: expectedAction,
+      verifiedAt: timestamp,
+    };
+  }
+
+  if (secret.length === 0) {
+    return deny("TURNSTILE_VERIFICATION_FAILED", "missing_turnstile_secret");
   }
 
   // Anti-replay single-use por SHA-256 ANTES de aceptar el token (evita carreras concurrentes)

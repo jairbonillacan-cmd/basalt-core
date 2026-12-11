@@ -19,7 +19,7 @@ function makeEnv(overrides: Record<string, unknown>): Env {
   const base: Env = {
     ENVIRONMENT: "staging",
     BETTER_AUTH_URL: "https://api-staging.eventos.now",
-    TURNSTILE_ALLOWED_HOSTNAMES: "staging.eventos.now,studio-staging.eventos.now,localhost,127.0.0.1",
+    TURNSTILE_ALLOWED_HOSTNAMES: "staging.eventos.now,studio-staging.eventos.now",
     EMAIL_FROM_TRANSACTIONAL: "tickets@eventos.now",
     WORKFLOWS_SVC: TEST_UNBOUND_FETCHER,
     REALTIME: TEST_UNBOUND_FETCHER,

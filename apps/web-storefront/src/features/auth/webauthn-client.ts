@@ -132,6 +132,50 @@ export function sanitizeClientRedirectPath(raw: string | null | undefined): stri
   return trimmed;
 }
 
+function resolveAllowedStudioOriginForCurrentHost(): string | null {
+  if (typeof window === "undefined") return "https://studio.eventos.now";
+  const host = window.location.hostname.toLowerCase();
+  if (host === "staging.eventos.now") return "https://studio-staging.eventos.now";
+  if (host === "eventos.now" || host === "www.eventos.now") return "https://studio.eventos.now";
+  return null;
+}
+
+/**
+ * Permite redirigir únicamente a rutas relativas del Storefront o al origen
+ * de Promoter Studio del MISMO entorno (jamás cruzar prod -> staging ni aceptar
+ * userinfo `user:pass@host`, `javascript:`, `data:` o CRLF).
+ */
+export function sanitizePostLoginDestination(raw: string | null | undefined): string {
+  if (!raw) return "/tickets";
+  const trimmed = raw.trim();
+  if (/[\r\n\t]/.test(trimmed)) return "/tickets";
+  if (trimmed.startsWith("/")) {
+    return sanitizeClientRedirectPath(trimmed);
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username !== "" || parsed.password !== "") {
+      return "/tickets";
+    }
+    const allowedOrigin = resolveAllowedStudioOriginForCurrentHost();
+    const isSameEnvStudio =
+      allowedOrigin !== null && parsed.protocol === "https:" && parsed.origin === allowedOrigin;
+    const isDevLocalStudio =
+      Boolean(import.meta.env.DEV) &&
+      typeof window !== "undefined" &&
+      (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") &&
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") &&
+      (parsed.port === "3001" || parsed.port === "3011" || parsed.port === "13011");
+    if (isSameEnvStudio || isDevLocalStudio) {
+      return `${parsed.origin}${parsed.pathname}${parsed.search}${parsed.hash}`;
+    }
+  } catch {
+    // URL inválida: degradar de forma segura a /tickets
+  }
+  return "/tickets";
+}
+
 export async function getPasskeyClientCapabilities(): Promise<PasskeyClientCapabilities> {
   const pkc = getPublicKeyCredentialApi();
   if (!pkc || typeof navigator === "undefined" || !navigator.credentials) {

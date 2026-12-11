@@ -13,6 +13,7 @@ export interface StorefrontCacheEnv {
   readonly ENVIRONMENT?: string | undefined;
   readonly CACHE_PURGE_SECRET?: string | undefined;
   readonly PUBLIC_API_URL?: string | undefined;
+  readonly PUBLIC_TURNSTILE_SITE_KEY?: string | undefined;
   readonly API_CORE?: { fetch(request: Request): Promise<Response> } | undefined;
 }
 
