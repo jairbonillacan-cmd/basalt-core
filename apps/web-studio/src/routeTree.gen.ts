@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as DomainsRouteImport } from './routes/domains'
 import { Route as OnboardingRouteImport } from './routes/onboarding'
 import { Route as BoxOfficeIndexRouteImport } from './routes/box-office/index'
 import { Route as CrmIndexRouteImport } from './routes/crm/index'
@@ -22,6 +23,11 @@ import { Route as EventsVenueMapRouteImport } from './routes/events/venue-map'
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DomainsRoute = DomainsRouteImport.update({
+  id: '/domains',
+  path: '/domains',
   getParentRoute: () => rootRouteImport,
 } as any)
 const OnboardingRoute = OnboardingRouteImport.update({
@@ -67,6 +73,7 @@ const EventsVenueMapRoute = EventsVenueMapRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/domains': typeof DomainsRoute
   '/onboarding': typeof OnboardingRoute
   '/events/$eventId': typeof EventsEventIdRoute
   '/events/flyer-copilot': typeof EventsFlyerCopilotRoute
@@ -78,6 +85,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/domains': typeof DomainsRoute
   '/onboarding': typeof OnboardingRoute
   '/events/$eventId': typeof EventsEventIdRoute
   '/events/flyer-copilot': typeof EventsFlyerCopilotRoute
@@ -90,6 +98,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/domains': typeof DomainsRoute
   '/onboarding': typeof OnboardingRoute
   '/events/$eventId': typeof EventsEventIdRoute
   '/events/flyer-copilot': typeof EventsFlyerCopilotRoute
@@ -103,6 +112,7 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/domains'
     | '/onboarding'
     | '/events/$eventId'
     | '/events/flyer-copilot'
@@ -114,6 +124,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/domains'
     | '/onboarding'
     | '/events/$eventId'
     | '/events/flyer-copilot'
@@ -125,6 +136,7 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/domains'
     | '/onboarding'
     | '/events/$eventId'
     | '/events/flyer-copilot'
@@ -137,6 +149,7 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  DomainsRoute: typeof DomainsRoute
   OnboardingRoute: typeof OnboardingRoute
   EventsEventIdRoute: typeof EventsEventIdRoute
   EventsFlyerCopilotRoute: typeof EventsFlyerCopilotRoute
@@ -154,6 +167,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/domains': {
+      id: '/domains'
+      path: '/domains'
+      fullPath: '/domains'
+      preLoaderRoute: typeof DomainsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/onboarding': {
@@ -217,6 +237,7 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  DomainsRoute: DomainsRoute,
   OnboardingRoute: OnboardingRoute,
   EventsEventIdRoute: EventsEventIdRoute,
   EventsFlyerCopilotRoute: EventsFlyerCopilotRoute,

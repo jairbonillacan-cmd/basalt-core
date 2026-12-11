@@ -6,6 +6,7 @@ import {
   Chip,
   CopyButton,
   DataTable,
+  Dialog,
   EmptyState,
   HoldConfirmButton,
   Input,
@@ -20,6 +21,7 @@ import {
 } from "@eventos/ui";
 import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
 import { parseStudioCourtesiesCsv } from "../../features/studio/csv-courtesies";
+import { apiCreateExport } from "../../features/studio/studio-api";
 import {
   formatBpsPercent,
   formatCentsForPesosInput,
@@ -130,11 +132,13 @@ function StudioEventWorkspacePage() {
   const { eventId } = Route.useParams();
   const {
     workspace,
+    syncMode,
     updateTier,
     issueSingleCourtesy,
     issueCsvCourtesies,
     createRpLink,
     refundOrder,
+    cancelEvent,
     recordExport,
   } = useStudioWorkspace();
 
@@ -146,6 +150,7 @@ function StudioEventWorkspacePage() {
   const [activeTab, setActiveTab] = useState<EventWorkspaceTab>("tiers");
   const [feedback, setFeedback] = useState<FeedbackState | null>(null);
   const [liveStatus, setLiveStatus] = useState("");
+  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
 
   // Estado edición de fase seleccionada
   const [selectedTierId, setSelectedTierId] = useState<string>(() => event?.tiers[0]?.id ?? "");
@@ -321,7 +326,7 @@ function StudioEventWorkspacePage() {
   const selectedTier: StudioTierItem | undefined =
     event.tiers.find((t) => t.id === selectedTierId) ?? event.tiers[0];
 
-  const handleSaveTier = (e: FormEvent<HTMLFormElement>) => {
+  const handleSaveTier = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!selectedTier) return;
     setFeedback(null);
@@ -341,7 +346,7 @@ function StudioEventWorkspacePage() {
       return;
     }
 
-    const res = updateTier({
+    const res = await updateTier({
       eventId: event.id,
       tierId: selectedTier.id,
       priceCents: parsedCents,
@@ -362,7 +367,7 @@ function StudioEventWorkspacePage() {
     });
   };
 
-  const handleSingleCourtesySubmit = (e: FormEvent<HTMLFormElement>) => {
+  const handleSingleCourtesySubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setFeedback(null);
 
@@ -373,7 +378,7 @@ function StudioEventWorkspacePage() {
       return;
     }
 
-    const res = issueSingleCourtesy({
+    const res = await issueSingleCourtesy({
       eventId: event.id,
       tierId: singleTierId || event.tiers[0]!.id,
       recipientName: singleName,
@@ -413,11 +418,11 @@ function StudioEventWorkspacePage() {
     setLiveStatus(`Archivo CSV "${file.name}" cargado para validación.`);
   };
 
-  const handleCsvSubmit = (e: FormEvent<HTMLFormElement>) => {
+  const handleCsvSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setFeedback(null);
 
-    const res = issueCsvCourtesies({
+    const res = await issueCsvCourtesies({
       eventId: event.id,
       rawCsv: csvText,
       defaultTierId: csvDefaultTierId || event.tiers[0]?.id,
@@ -440,7 +445,7 @@ function StudioEventWorkspacePage() {
     });
   };
 
-  const handleCreateRpSubmit = (e: FormEvent<HTMLFormElement>) => {
+  const handleCreateRpSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setFeedback(null);
 
@@ -457,7 +462,7 @@ function StudioEventWorkspacePage() {
       return;
     }
 
-    const res = createRpLink({
+    const res = await createRpLink({
       eventId: event.id,
       code: rpCodeInput,
       displayName: rpNameInput,
@@ -479,16 +484,22 @@ function StudioEventWorkspacePage() {
     });
   };
 
-  const handleRefundAndRevokeOrder = (order: StudioOrderItem) => {
+  const handleRefundAndRevokeOrder = async (order: StudioOrderItem) => {
     if (order.status !== "paid") return;
 
     const revocationRef = `REV-${nextCryptoHexToken(4).toUpperCase()}`;
-    const res = refundOrder({
+    const res = await refundOrder({
       orderId: order.id,
       revocationRef,
     });
     if (!res.ok) {
-      setFeedback({ tone: "danger", title: "No se pudo reembolsar", description: res.error });
+      setFeedback({
+        tone: "danger",
+        title: "stepUpRequired" in res && res.stepUpRequired
+          ? "Verificación Step-Up requerida (<= 10 min)"
+          : "No se pudo reembolsar",
+        description: res.error,
+      });
       return;
     }
 
@@ -499,12 +510,77 @@ function StudioEventWorkspacePage() {
     });
   };
 
+  const handleConfirmCancelEvent = async () => {
+    setCancelDialogOpen(false);
+    const res = await cancelEvent({
+      eventId: event.id,
+      reason: "Cancelación confirmada por operador en Studio",
+    });
+    if (!res.ok) {
+      setFeedback({
+        tone: "danger",
+        title: "stepUpRequired" in res && res.stepUpRequired
+          ? "Verificación Step-Up requerida (<= 10 min)"
+          : "No se pudo cancelar el evento",
+        description: res.error,
+      });
+      return;
+    }
+    setFeedback({
+      tone: "warning",
+      title: "Evento cancelado y boletos revocados",
+      description: `${formatIntegerCount(res.refundedOrdersCount)} orden(es) reembolsada(s) y ${formatIntegerCount(res.revokedTicketsCount)} boleto(s) QR revocado(s) en Auditoría.`,
+    });
+  };
+
   const handleMassiveCsvExport = async () => {
     if (exportingCsv) return;
     setExportingCsv(true);
     setFeedback(null);
 
     try {
+      if (syncMode === "api") {
+        const apiRes = await apiCreateExport(workspace.organization.id, {
+          kind: "orders_csv",
+          eventId: event.id,
+          statusFilter: orderStatusFilter,
+        });
+        if (!apiRes.ok) {
+          setFeedback({
+            tone: "danger",
+            title: "No se pudo generar la exportación en servidor",
+            description: apiRes.message,
+          });
+          return;
+        }
+        const job = apiRes.data.job;
+        const filename = `eventos-${event.slug}-ordenes-${job.rowCount}.csv`;
+        setExportSummary({
+          jobId: job.jobId,
+          rowCount: job.rowCount,
+          byteLength: job.byteLength,
+          sha256Hex: job.sha256Hex,
+          engine: job.engine,
+          generatedAtIso: job.completedAtIso,
+          filename,
+          downloadHref: job.downloadUrl,
+        });
+        recordExport({
+          eventId: event.id,
+          jobId: job.jobId,
+          rowCount: job.rowCount,
+          byteLength: job.byteLength,
+          sha256Hex: job.sha256Hex,
+          engine: job.engine,
+        });
+        setFeedback({
+          tone: "info",
+          title: `Exportación lista en servidor (${formatIntegerCount(job.rowCount)} filas)`,
+          description: `Enlace efímero firmado listo con checksum SHA-256 (${job.sha256Hex.slice(0, 16)}…).`,
+        });
+        return;
+      }
+
       const generatedAtIso = new Date().toISOString();
       const jobId = `exp-${nextCryptoHexToken(6)}`;
       const baseOrders = filteredOrders.length > 0 ? filteredOrders : eventOrders;
@@ -788,7 +864,9 @@ function StudioEventWorkspacePage() {
                 ariaLabel={`Mantén para reembolsar y revocar QR · ${row.orderCode}`}
                 confirmedLabel="QR revocado"
                 holdMs={750}
-                onConfirm={() => handleRefundAndRevokeOrder(row)}
+                onConfirm={() => {
+                  void handleRefundAndRevokeOrder(row);
+                }}
                 className="whitespace-nowrap px-3.5 py-2 text-xs"
               />
             </div>
@@ -920,6 +998,19 @@ function StudioEventWorkspacePage() {
           >
             Mapa de asientos
           </Link>
+          {event.status !== "ended" ? (
+            <Button
+              type="button"
+              variant="danger"
+              size="md"
+              ripple={false}
+              motion="none"
+              data-testid="event-cancel-trigger"
+              onClick={() => setCancelDialogOpen(true)}
+            >
+              Cancelar evento
+            </Button>
+          ) : null}
           <Link
             to="/events"
             className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-4 text-sm font-medium whitespace-nowrap text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)] sm:min-h-10"
@@ -928,6 +1019,45 @@ function StudioEventWorkspacePage() {
           </Link>
         </div>
       </div>
+
+      <Dialog
+        open={cancelDialogOpen}
+        onClose={() => setCancelDialogOpen(false)}
+        variant="danger"
+        animation="instant-kbd"
+        title="Cancelar evento y revocar boletos"
+        description={`Esta acción cancelará "${event.title}", reembolsará órdenes pagadas y revocará todos los códigos QR activos de forma inmediata.`}
+        footer={
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              ripple={false}
+              motion="none"
+              onClick={() => setCancelDialogOpen(false)}
+            >
+              Volver
+            </Button>
+            <div data-testid="event-cancel-hold-confirm">
+              <HoldConfirmButton
+                label="Mantén para cancelar evento"
+                ariaLabel={`Mantén para confirmar la cancelación definitiva de ${event.title}`}
+                confirmedLabel="Evento cancelado"
+                holdMs={850}
+                onConfirm={() => {
+                  void handleConfirmCancelEvent();
+                }}
+              />
+            </div>
+          </div>
+        }
+      >
+        <p className="m-0 text-sm text-[var(--ev-secondary)]">
+          En modo conectado al servidor se requiere verificación reciente (Step-Up &lt;= 10 min) y
+          se genera un registro inmutable en la bitácora de auditoría.
+        </p>
+      </Dialog>
 
       {feedback ? (
         <Banner

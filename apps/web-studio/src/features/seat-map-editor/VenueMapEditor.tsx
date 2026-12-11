@@ -29,11 +29,13 @@ import {
   type FormEvent,
   type MouseEvent as ReactMouseEvent,
 } from "react";
+import { apiSaveVenueMap } from "../studio/studio-api";
 import {
   formatCentsForPesosInput,
   formatIntegerCount,
   formatMxnCents,
   parsePesosInputToCents,
+  useStudioWorkspace,
 } from "../studio/studio-data";
 import {
   VENUE_COLOR_OPTIONS,
@@ -63,7 +65,32 @@ function detectStudioTheme(): "dark" | "light" {
 }
 
 export function VenueMapEditor() {
+  const { workspace, syncMode, syncError, waitUntilSynced } = useStudioWorkspace();
   const [draft, setDraft] = useState<VenueMapDraft>(() => createInitialVenueDraft());
+  const [savingToServer, setSavingToServer] = useState(false);
+
+  // MEDIUM-4: Vincular el plano al evento activo de la organización (o ?eventId=) en lugar de UUID fijo
+  useEffect(() => {
+    const params =
+      typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+    const requestedEventId = params?.get("eventId")?.trim() ?? "";
+    const matchedEvent =
+      (requestedEventId
+        ? workspace.events.find((ev) => ev.id === requestedEventId)
+        : undefined) ?? workspace.events[0];
+    if (!matchedEvent) return;
+    if (syncMode !== "api" && !requestedEventId) return;
+    setDraft((prev) =>
+      prev.eventId === matchedEvent.id
+        ? prev
+        : {
+            ...prev,
+            eventId: matchedEvent.id,
+            eventTitle: matchedEvent.title,
+            venueName: matchedEvent.venueName,
+          },
+    );
+  }, [syncMode, workspace.events]);
   const [previewTab, setPreviewTab] = useState<PreviewTab>("canvas");
   const [activeAriaSectionId, setActiveAriaSectionId] = useState<string>(
     () => draft.sections[0]?.id ?? "",
@@ -327,6 +354,65 @@ export function VenueMapEditor() {
     }
   };
 
+  const handleSaveToServer = async () => {
+    if (savingToServer) return;
+    if (!validation.valid) {
+      handleValidatePlan();
+      return;
+    }
+    setSavingToServer(true);
+    try {
+      const resolved = await waitUntilSynced();
+      if (resolved.mode === "error") {
+        setBanner({
+          tone: "danger",
+          title: "Sincronización requerida para guardar el plano",
+          description:
+            resolved.error ??
+            syncError ??
+            "Verifica tu sesión antes de guardar el plano en el servidor.",
+        });
+        return;
+      }
+      // NEW-MEDIUM-2: Preservar el evento seleccionado (`draft.eventId` / `?eventId=`) si pertenece a la org
+      const selectedEvent =
+        resolved.workspace.events.find((ev) => ev.id === draft.eventId) ??
+        resolved.workspace.events[0];
+      if (!selectedEvent) {
+        setBanner({
+          tone: "danger",
+          title: "No hay evento activo en tu organización",
+          description: "Crea o selecciona un evento antes de guardar un plano de asientos.",
+        });
+        return;
+      }
+      const targetEventId = selectedEvent.id;
+      const payload = exportVenueMapPayload({
+        ...draft,
+        eventId: targetEventId,
+      });
+      const res = await apiSaveVenueMap(resolved.workspace.organization.id, targetEventId, payload);
+      if (!res.ok) {
+        setBanner({
+          tone: res.kind === "unauthenticated" ? "warning" : "danger",
+          title:
+            res.kind === "unauthenticated"
+              ? "Inicia sesión para guardar el plano en servidor"
+              : "No se pudo guardar el plano en servidor",
+          description: res.message,
+        });
+        return;
+      }
+      setBanner({
+        tone: "success",
+        title: `Plano guardado en servidor (rev. #${res.data.seq})`,
+        description: `Se sincronizaron ${formatIntegerCount(res.data.seatsCount)} localidades en el recinto y se propagó la actualización al mapa público.`,
+      });
+    } finally {
+      setSavingToServer(false);
+    }
+  };
+
   const handleDownloadJson = () => {
     const blob = new Blob([exportedJson], { type: "application/json;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -379,16 +465,31 @@ export function VenueMapEditor() {
           </p>
         </div>
 
-        <Button
-          variant="primary"
-          size="md"
-          ripple={false}
-          motion="none"
-          data-testid="venue-validate-btn"
-          onClick={handleValidatePlan}
-        >
-          Validar plano
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="surface"
+            size="md"
+            ripple={false}
+            motion="none"
+            data-testid="venue-validate-btn"
+            onClick={handleValidatePlan}
+          >
+            Validar plano
+          </Button>
+          <Button
+            variant="primary"
+            size="md"
+            ripple={false}
+            motion="none"
+            disabled={savingToServer}
+            data-testid="venue-save-server-btn"
+            onClick={() => {
+              void handleSaveToServer();
+            }}
+          >
+            {savingToServer ? "Guardando…" : "Guardar plano en servidor"}
+          </Button>
+        </div>
       </div>
 
       {/* KPI Strip */}

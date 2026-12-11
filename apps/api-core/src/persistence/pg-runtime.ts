@@ -11,6 +11,7 @@ import {
   createAuthSessionPg,
   createEventWithCatalogPg,
   createOrganizationWithOwnerPg,
+  createPaidBoxOfficeOrderPg,
   createPendingOrderWithItemsPg,
   createReadDb,
   createRpLinkPg,
@@ -37,6 +38,7 @@ import {
   upsertAuthAccountPg,
   upsertPaymentAccountPg,
   upsertUserAccountPg,
+  voidBoxOfficeOrderPg,
   type AnyEventosPgDb,
   type PgPublicCatalogRow,
 } from "@eventos/db";
@@ -45,6 +47,7 @@ import {
   encodeBase64Url,
   formatTicketQrPayload,
   generateUuidV7,
+  parseTicketQrPayload,
 } from "@eventos/ticketing-domain";
 import type { AuthPgBridge, AuthPgMembershipRow } from "../auth/service";
 import {
@@ -552,6 +555,7 @@ export interface PgWalletTicketDto {
   readonly serialCode: string;
   readonly holderName: string;
   readonly tierName: string;
+  readonly subtotalCents: number;
   readonly status: string;
   readonly qrKeyVersion: number;
   readonly qrNonceB64Url: string;
@@ -577,6 +581,7 @@ export async function readUserTicketsFromPg(
       serialCode: row.serialCode,
       holderName: row.holderName,
       tierName: row.tierName,
+      subtotalCents: Number(row.unitPriceCents),
       status: row.status,
       qrKeyVersion: row.qrKeyVersion,
       qrNonceB64Url: encodeBase64Url(row.qrNonce),
@@ -1109,4 +1114,126 @@ export async function persistWebhookRevocationToPg(
       revokedTicketsCount: 0,
     }
   );
+}
+
+export async function persistBoxOfficeOrderToPg(
+  env: Env | undefined,
+  injected: InjectedPgHandles | undefined,
+  input: {
+    readonly actorUserId: string;
+    readonly organizationId: string;
+    readonly orderId: string;
+    readonly orderCode: string;
+    readonly eventId: string;
+    readonly buyerDisplayName: string;
+    readonly paymentMethod: "cash" | "tap_to_pay";
+    readonly totalCents: bigint;
+    readonly issuedAtIso: string;
+    readonly tickets: readonly {
+      readonly ticketId: string;
+      readonly tierId: string;
+      readonly holderName: string;
+      readonly keyVersion: number;
+      readonly qrPayload: string;
+      readonly unitPriceCents: bigint;
+    }[];
+  },
+): Promise<boolean> {
+  const res = await withPgWrite(env, injected, async (db) => {
+    const walkupEmail = `walkup-${input.orderId}@boxoffice.invalid`;
+    const shadow = await upsertUserAccountPg(db, {
+      id: generateUuidV7(),
+      email: walkupEmail,
+      fullName: input.buyerDisplayName,
+      emailVerified: false,
+      isShadowGuest: true,
+    });
+
+    const grouped = new Map<string, { quantity: number; unitPriceCents: bigint; orderItemId: string }>();
+    for (const t of input.tickets) {
+      const existing = grouped.get(t.tierId);
+      if (existing) {
+        existing.quantity += 1;
+      } else {
+        grouped.set(t.tierId, {
+          quantity: 1,
+          unitPriceCents: t.unitPriceCents,
+          orderItemId: generateUuidV7(),
+        });
+      }
+    }
+
+    const dbItems = [...grouped.entries()].map(([tierId, entry]) => ({
+      id: entry.orderItemId,
+      ticketTypeId: tierId,
+      ticketReleaseId: tierId,
+      quantity: entry.quantity,
+      unitPriceCents: entry.unitPriceCents,
+      lineSubtotalCents: entry.unitPriceCents * BigInt(entry.quantity),
+    }));
+
+    const dbTickets = input.tickets.map((t, idx) => {
+      const parsed = parseTicketQrPayload(t.qrPayload);
+      if (!parsed) {
+        throw new Error(`Invalid Ed25519 QR payload for box office ticket ${t.ticketId}`);
+      }
+      const nonceBytes = decodeBase64UrlStrict(parsed.nonceB64Url);
+      if (!nonceBytes || nonceBytes.byteLength !== 8) {
+        throw new Error(`Invalid Ed25519 QR nonce for box office ticket ${t.ticketId}`);
+      }
+      const entry = grouped.get(t.tierId)!;
+      return {
+        id: t.ticketId,
+        orderItemId: entry.orderItemId,
+        ticketTypeId: t.tierId,
+        serialCode: `${input.orderCode}-${String(idx + 1).padStart(2, "0")}`,
+        holderName: t.holderName,
+        qrKeyVersion: t.keyVersion,
+        qrNonce: nonceBytes,
+        qrSignature: parsed.signatureBytes,
+      };
+    });
+
+    await createPaidBoxOfficeOrderPg(
+      db,
+      { userId: input.actorUserId, orgId: input.organizationId },
+      {
+        orderId: input.orderId,
+        orderCode: input.orderCode,
+        eventId: input.eventId,
+        walkupBuyerUserId: shadow.id,
+        buyerName: input.buyerDisplayName,
+        buyerEmail: walkupEmail,
+        paymentMethod: input.paymentMethod === "cash" ? "cash" : "card",
+        totalCents: input.totalCents,
+        analyticsEventId: generateUuidV7(),
+        issuedAt: new Date(input.issuedAtIso),
+        items: dbItems,
+        tickets: dbTickets,
+      },
+    );
+    return true;
+  });
+  return res === true;
+}
+
+export async function persistBoxOfficeVoidToPg(
+  env: Env | undefined,
+  injected: InjectedPgHandles | undefined,
+  input: {
+    readonly actorUserId: string;
+    readonly organizationId: string;
+    readonly orderId: string;
+    readonly voidedAtIso: string;
+  },
+): Promise<boolean> {
+  const res = await withPgWrite(env, injected, async (db) => {
+    await voidBoxOfficeOrderPg(
+      db,
+      { userId: input.actorUserId, orgId: input.organizationId },
+      { orderId: input.orderId, voidedAt: new Date(input.voidedAtIso) },
+    );
+    return true;
+  });
+  return res === true;
 }

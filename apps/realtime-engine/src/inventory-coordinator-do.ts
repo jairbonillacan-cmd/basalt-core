@@ -655,6 +655,55 @@ export class InventoryCoordinatorDO extends DurableObject<Env> {
   }
 
   /**
+   * Restaura atómicamente unidades vendidas (ej. anulación/reembolso de Taquilla Presencial)
+   * dentro de una única transacción síncrona SQLite (`NEW-HIGH-2`).
+   */
+  async restoreSoldUnits(
+    items: readonly { readonly releaseId: string; readonly qty: number }[],
+  ): Promise<{ readonly restored: boolean; readonly seq: number }> {
+    if (!Array.isArray(items) || items.length === 0 || items.length > MAX_HOLD_ITEMS) {
+      return { restored: false, seq: this.getCurrentSeqSync() };
+    }
+    const nowMs = Date.now();
+    return this.ctx.storage.transactionSync(() => {
+      const releaseChanges: Array<readonly [string, number, string]> = [];
+      let changed = false;
+      for (const item of items) {
+        if (
+          typeof item.releaseId !== "string" ||
+          item.releaseId.length === 0 ||
+          !Number.isSafeInteger(item.qty) ||
+          item.qty < 1 ||
+          item.qty > 50
+        ) {
+          continue;
+        }
+        const updated = this.ctx.storage.sql
+          .exec<{ capacity: number; sold_count: number; held_count: number }>(
+            `UPDATE releases
+             SET sold_count = MAX(0, sold_count - ?)
+             WHERE release_id = ?
+             RETURNING capacity, sold_count, held_count`,
+            item.qty,
+            item.releaseId,
+          )
+          .toArray();
+        if (updated.length > 0) {
+          const u = updated[0]!;
+          const remaining = Number(u.capacity) - Number(u.sold_count) - Number(u.held_count);
+          releaseChanges.push([item.releaseId, remaining, remaining === 0 ? "sold_out" : "active"]);
+          changed = true;
+        }
+      }
+      if (!changed) {
+        return { restored: false, seq: this.getCurrentSeqSync() };
+      }
+      const seq = this.appendDelta([], releaseChanges, nowMs);
+      return { restored: true, seq };
+    });
+  }
+
+  /**
    * DO Alarm: libera en lote todos los holds expirados sin usar Workflows (ADR-004).
    */
   override async alarm(): Promise<void> {

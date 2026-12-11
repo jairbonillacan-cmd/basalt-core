@@ -301,6 +301,9 @@ importers:
 
   apps/web-studio:
     dependencies:
+      '@eventos/ticketing-domain':
+        specifier: workspace:*
+        version: link:../../packages/ticketing-domain
       '@eventos/ui':
         specifier: workspace:*
         version: link:../../packages/ui

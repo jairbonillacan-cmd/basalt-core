@@ -8,7 +8,25 @@
  */
 
 import type { SelectOption, TrustTierLevel } from "@eventos/ui";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  apiCancelEvent,
+  apiCreateRpLink,
+  apiCreateStudioEvent,
+  apiIssueCourtesy,
+  apiRefundOrder,
+  apiUpdateStudioTier,
+  fetchMeSummary,
+  fetchStudioAuditLogs,
+  fetchStudioEvents,
+  fetchStudioOrders,
+  fetchStudioRps,
+  generateClientIdempotencyKey,
+  type ApiStudioAuditLogDto,
+  type ApiStudioEventDto,
+  type ApiStudioOrderDto,
+  type ApiStudioRpDto,
+} from "./studio-api";
 import {
   buildRecipientAuditTag,
   hasCsvFormulaInjectionPrefix,
@@ -98,6 +116,7 @@ type StudioOrderStatus = "paid" | "pending" | "refunded" | "cancelled";
 type StudioAuditAction =
   | "event.created"
   | "event.published"
+  | "event.cancelled_and_revoked"
   | "tier.price_updated"
   | "tier.updated"
   | "courtesy.issued"
@@ -356,8 +375,8 @@ export function createInitialStudioWorkspace(): StudioWorkspaceState {
             kind: "general",
             priceCents: 95_000,
             capacity: 400,
-            soldCount: 286,
-            courtesiesCount: 14,
+            soldCount: 2,
+            courtesiesCount: 2,
             autoAdvance: true,
             twoForOne: true,
             status: "active",
@@ -368,8 +387,8 @@ export function createInitialStudioWorkspace(): StudioWorkspaceState {
             kind: "table",
             priceCents: 1_000_000,
             capacity: 24,
-            soldCount: 18,
-            courtesiesCount: 2,
+            soldCount: 1,
+            courtesiesCount: 0,
             autoAdvance: false,
             twoForOne: false,
             status: "active",
@@ -397,8 +416,8 @@ export function createInitialStudioWorkspace(): StudioWorkspaceState {
             kind: "general",
             priceCents: 35_000,
             capacity: 180,
-            soldCount: 162,
-            courtesiesCount: 6,
+            soldCount: 3,
+            courtesiesCount: 0,
             autoAdvance: true,
             twoForOne: true,
             status: "active",
@@ -409,7 +428,7 @@ export function createInitialStudioWorkspace(): StudioWorkspaceState {
             kind: "general",
             priceCents: 48_000,
             capacity: 220,
-            soldCount: 64,
+            soldCount: 0,
             courtesiesCount: 0,
             autoAdvance: true,
             twoForOne: false,
@@ -471,8 +490,8 @@ export function createInitialStudioWorkspace(): StudioWorkspaceState {
         commissionBps: 1000,
         courtesyQuota: 12,
         clicks: 68,
-        attributedOrders: 11,
-        attributedRevenueCents: 1_045_000,
+        attributedOrders: 1,
+        attributedRevenueCents: 190_000,
         isActive: true,
       },
       {
@@ -483,8 +502,8 @@ export function createInitialStudioWorkspace(): StudioWorkspaceState {
         commissionBps: 800,
         courtesyQuota: 10,
         clicks: 42,
-        attributedOrders: 7,
-        attributedRevenueCents: 245_000,
+        attributedOrders: 1,
+        attributedRevenueCents: 105_000,
         isActive: true,
       },
     ],
@@ -1245,6 +1264,73 @@ export function refundStudioOrderInState(
   };
 }
 
+export function cancelStudioEventInState(
+  state: StudioWorkspaceState,
+  input: { readonly eventId: string; readonly reason: string },
+  nowIso = new Date().toISOString(),
+):
+  | {
+      readonly ok: true;
+      readonly state: StudioWorkspaceState;
+      readonly refundedOrdersCount: number;
+      readonly revokedTicketsCount: number;
+      readonly auditLog: StudioAuditLogItem;
+    }
+  | { readonly ok: false; readonly error: string } {
+  const target = state.events.find((ev) => ev.id === input.eventId);
+  if (!target) return { ok: false, error: "Evento no encontrado en la organización." };
+  if (target.status === "ended") {
+    return { ok: false, error: "El evento ya está finalizado o cancelado." };
+  }
+
+  let refundedOrdersCount = 0;
+  let revokedTicketsCount = 0;
+  const nextOrders = state.orders.map((order) => {
+    if (order.eventId !== target.id || order.status !== "paid") return order;
+    refundedOrdersCount += 1;
+    revokedTicketsCount += order.ticketsCount;
+    return {
+      ...order,
+      status: "refunded" as const,
+      rpCommissionCents: 0,
+      revocationRef: "REV-EVENT-CANCEL",
+      refundedAtIso: nowIso,
+    };
+  });
+
+  const nextEvents = state.events.map((ev) =>
+    ev.id === target.id ? { ...ev, status: "ended" as const } : ev,
+  );
+
+  const auditLog: StudioAuditLogItem = {
+    id: nextStudioId("al-can"),
+    orgId: state.organization.id,
+    actorUserId: state.organization.actorUserId,
+    actorLabel: state.organization.actorLabel,
+    action: "event.cancelled_and_revoked",
+    entityType: "event",
+    entityId: target.id,
+    eventId: target.id,
+    summary: `Canceló "${target.title}": ${formatIntegerCount(refundedOrdersCount)} orden(es) reembolsada(s) y ${formatIntegerCount(revokedTicketsCount)} boleto(s) QR revocado(s) (${input.reason})`,
+    before: { status: target.status },
+    after: { status: "ended", refundedOrdersCount, revokedTicketsCount },
+    occurredAt: nowIso,
+  };
+
+  return {
+    ok: true,
+    refundedOrdersCount,
+    revokedTicketsCount,
+    auditLog,
+    state: {
+      ...state,
+      events: nextEvents,
+      orders: nextOrders,
+      auditLogs: [auditLog, ...state.auditLogs],
+    },
+  };
+}
+
 export function recordStudioExportInState(
   state: StudioWorkspaceState,
   input: {
@@ -1311,86 +1397,511 @@ function writePersistedWorkspace(state: StudioWorkspaceState): void {
   }
 }
 
+export type StudioSyncMode = "loading" | "api" | "preview" | "error";
+
+function mapApiTrustTier(raw: string): TrustTierLevel {
+  if (raw === "tier_3") return 3;
+  if (raw === "tier_2") return 2;
+  return 1;
+}
+
+function mapApiEventToStudioItem(ev: ApiStudioEventDto): StudioEventItem {
+  return {
+    id: ev.id,
+    orgId: ev.organizationId,
+    title: ev.title,
+    slug: ev.slug,
+    city: ev.city,
+    cityLabel: CITY_LABELS[ev.city] ?? ev.city.toUpperCase(),
+    category: ev.category,
+    venueName: ev.venueName,
+    startsAt: ev.startsAt,
+    timezone: ev.timezone,
+    status: ev.status,
+    description: ev.description,
+    allowMixedCart: ev.allowMixedCart,
+    tiers: ev.tiers.map((t) => ({
+      id: t.id,
+      name: t.name,
+      kind: t.kind === "addon" ? "general" : t.kind,
+      priceCents: t.priceCents,
+      capacity: t.capacity,
+      soldCount: t.soldCount,
+      courtesiesCount: t.courtesiesCount,
+      autoAdvance: t.autoAdvance,
+      twoForOne: t.twoForOne,
+      status: t.status,
+    })),
+  };
+}
+
+function mapApiOrderToStudioItem(order: ApiStudioOrderDto): StudioOrderItem {
+  const validMethod: StudioOrderItem["method"] =
+    order.method === "spei" ||
+    order.method === "card" ||
+    order.method === "apple_pay" ||
+    order.method === "mp_wallet" ||
+    order.method === "free"
+      ? order.method
+      : "card";
+  return {
+    id: order.id,
+    orderCode: order.orderCode,
+    eventId: order.eventId,
+    eventTitle: order.eventTitle,
+    buyerDisplayName: order.buyerDisplayName,
+    buyerEmailMasked: order.buyerEmailMasked,
+    status: order.status,
+    method: validMethod,
+    ticketsCount: order.ticketsCount,
+    grossCents: order.grossCents,
+    organizerNetCents: order.organizerNetCents,
+    rpCode: order.rpCode,
+    rpCommissionCents: order.rpCommissionCents,
+    createdAt: order.createdAt,
+  };
+}
+
+function mapApiRpToStudioItem(rp: ApiStudioRpDto, fallbackEventId: string): StudioRpLinkItem {
+  return {
+    id: rp.id,
+    eventId: rp.eventId ?? fallbackEventId,
+    code: rp.code,
+    displayName: rp.displayName,
+    commissionBps: rp.commissionBps,
+    courtesyQuota: rp.courtesyQuota,
+    clicks: rp.clicksCount ?? 0,
+    attributedOrders: rp.attributedOrdersCount ?? 0,
+    attributedRevenueCents: rp.attributedRevenueCents ?? 0,
+    isActive: rp.isActive,
+  };
+}
+
+function mapApiAuditToStudioItem(entry: ApiStudioAuditLogDto): StudioAuditLogItem {
+  const knownAction: StudioAuditAction =
+    entry.action === "event.created" ||
+    entry.action === "event.published" ||
+    entry.action === "event.cancelled_and_revoked" ||
+    entry.action === "tier.price_updated" ||
+    entry.action === "tier.updated" ||
+    entry.action === "courtesy.issued" ||
+    entry.action === "courtesy.csv_batch_issued" ||
+    entry.action === "rp.created" ||
+    entry.action === "order.refunded_and_revoked" ||
+    entry.action === "report.export_generated"
+      ? entry.action
+      : "event.created";
+  return {
+    id: entry.id,
+    orgId: entry.orgId,
+    actorUserId: entry.actorUserId,
+    actorLabel: "Operador autenticado",
+    action: knownAction,
+    entityType: entry.entityType,
+    entityId: entry.entityId,
+    eventId: entry.entityType === "event" ? entry.entityId : "",
+    summary: `Acción ${entry.action} sobre ${entry.entityType} (${entry.entityId.slice(0, 8)})`,
+    before: entry.before,
+    after: entry.after,
+    occurredAt: entry.occurredAt,
+  };
+}
+
 export function useStudioWorkspace() {
   const [workspace, setWorkspace] = useState<StudioWorkspaceState>(() =>
     createInitialStudioWorkspace(),
   );
+  const [syncMode, setSyncMode] = useState<StudioSyncMode>("loading");
+  const [syncError, setSyncError] = useState<string | null>(null);
 
-  // Hidrata cambios de la sesión después del montaje para mantener 0 diferencias SSR/cliente
+  const workspaceRef = useRef<StudioWorkspaceState>(workspace);
+  const syncModeRef = useRef<StudioSyncMode>(syncMode);
+  const syncErrorRef = useRef<string | null>(syncError);
+  const hydrationPromiseRef = useRef<Promise<{
+    readonly mode: Exclude<StudioSyncMode, "loading">;
+    readonly workspace: StudioWorkspaceState;
+    readonly error: string | null;
+  }> | null>(null);
+
+  workspaceRef.current = workspace;
+  syncModeRef.current = syncMode;
+  syncErrorRef.current = syncError;
+
+  const hydrateFromApi = useCallback(async (signal?: AbortSignal) => {
+    const run = async (): Promise<{
+      readonly mode: Exclude<StudioSyncMode, "loading">;
+      readonly workspace: StudioWorkspaceState;
+      readonly error: string | null;
+    }> => {
+      setSyncError(null);
+      syncErrorRef.current = null;
+      const me = await fetchMeSummary(signal);
+      if (signal?.aborted) {
+        return { mode: "preview", workspace: workspaceRef.current, error: null };
+      }
+
+      if (!me.ok) {
+        if (me.kind === "unauthenticated" || me.kind === "offline") {
+          const stored = readPersistedWorkspace() ?? workspaceRef.current;
+          setWorkspace(stored);
+          workspaceRef.current = stored;
+          setSyncMode("preview");
+          syncModeRef.current = "preview";
+          return { mode: "preview", workspace: stored, error: null };
+        }
+        setSyncError(me.message);
+        syncErrorRef.current = me.message;
+        setSyncMode("error");
+        syncModeRef.current = "error";
+        return { mode: "error", workspace: workspaceRef.current, error: me.message };
+      }
+
+      if (!me.data.authenticated || !me.data.user) {
+        const stored = readPersistedWorkspace() ?? workspaceRef.current;
+        setWorkspace(stored);
+        workspaceRef.current = stored;
+        setSyncMode("preview");
+        syncModeRef.current = "preview";
+        return { mode: "preview", workspace: stored, error: null };
+      }
+
+      const membership = me.data.memberships?.[0];
+      if (!membership) {
+        setSyncMode("preview");
+        syncModeRef.current = "preview";
+        return { mode: "preview", workspace: workspaceRef.current, error: null };
+      }
+
+      const orgId = membership.organizationId;
+      const [eventsRes, ordersRes, auditsRes, rpsRes] = await Promise.all([
+        fetchStudioEvents(orgId, signal),
+        fetchStudioOrders(orgId, signal),
+        fetchStudioAuditLogs(orgId, signal),
+        fetchStudioRps(orgId, signal),
+      ]);
+      if (signal?.aborted) {
+        return { mode: "preview", workspace: workspaceRef.current, error: null };
+      }
+
+      // MEDIUM-3: Nunca degradar silenciosamente a modo preview/demo cuando una sesión real recibe 403/500
+      if (!eventsRes.ok) {
+        setSyncError(eventsRes.message);
+        syncErrorRef.current = eventsRes.message;
+        setSyncMode("error");
+        syncModeRef.current = "error";
+        return { mode: "error", workspace: workspaceRef.current, error: eventsRes.message };
+      }
+
+      const partialErrors: string[] = [];
+      if (!ordersRes.ok) partialErrors.push(`órdenes (${ordersRes.message})`);
+      if (!auditsRes.ok) partialErrors.push(`auditoría (${auditsRes.message})`);
+      if (!rpsRes.ok) partialErrors.push(`RPs (${rpsRes.message})`);
+      const partialMessage =
+        partialErrors.length > 0
+          ? `Sincronización parcial: no se pudieron cargar ${partialErrors.join(", ")}.`
+          : null;
+      if (partialMessage) {
+        setSyncError(partialMessage);
+        syncErrorRef.current = partialMessage;
+      }
+
+      const mappedEvents = eventsRes.data.events.map(mapApiEventToStudioItem);
+      const defaultEventId = mappedEvents[0]?.id ?? "";
+      const mappedOrders = ordersRes.ok ? ordersRes.data.orders.map(mapApiOrderToStudioItem) : [];
+      const mappedAudits = auditsRes.ok ? auditsRes.data.auditLogs.map(mapApiAuditToStudioItem) : [];
+      const mappedRps = rpsRes.ok
+        ? rpsRes.data.rps.map((rp) => mapApiRpToStudioItem(rp, defaultEventId))
+        : [];
+
+      const nextWorkspace: StudioWorkspaceState = {
+        organization: {
+          id: orgId,
+          slug: membership.slug,
+          displayName: membership.displayName,
+          trustTier: mapApiTrustTier(membership.trustTier),
+          actorUserId: me.data.user.id,
+          actorLabel: `${me.data.user.fullName} (${membership.role})`,
+        },
+        events: mappedEvents,
+        courtesies: [],
+        rpLinks: mappedRps,
+        orders: mappedOrders,
+        auditLogs: mappedAudits,
+      };
+      setWorkspace(nextWorkspace);
+      workspaceRef.current = nextWorkspace;
+      setSyncMode("api");
+      syncModeRef.current = "api";
+      return { mode: "api", workspace: nextWorkspace, error: partialMessage };
+    };
+
+    const promise = run();
+    hydrationPromiseRef.current = promise;
+    return promise;
+  }, []);
+
+  // Hidrata desde api-core si hay sesión activa; de lo contrario conserva sessionStorage local sin diferencias SSR
   useEffect(() => {
-    const stored = readPersistedWorkspace();
-    if (stored) {
-      setWorkspace(stored);
+    const controller = new AbortController();
+    void hydrateFromApi(controller.signal);
+    return () => controller.abort();
+  }, [hydrateFromApi]);
+
+  const waitUntilSynced = useCallback(async () => {
+    if (syncModeRef.current !== "loading") {
+      return {
+        mode: syncModeRef.current,
+        workspace: workspaceRef.current,
+        error: syncErrorRef.current,
+      };
+    }
+    if (hydrationPromiseRef.current) {
+      return hydrationPromiseRef.current;
+    }
+    return hydrateFromApi();
+  }, [hydrateFromApi]);
+
+  const commit = useCallback((next: StudioWorkspaceState, modeOverride?: StudioSyncMode) => {
+    setWorkspace(next);
+    workspaceRef.current = next;
+    const effectiveMode = modeOverride ?? syncModeRef.current;
+    if (effectiveMode === "preview") {
+      writePersistedWorkspace(next);
     }
   }, []);
 
-  const commit = useCallback((next: StudioWorkspaceState) => {
-    setWorkspace(next);
-    writePersistedWorkspace(next);
-  }, []);
-
   const createEvent = useCallback(
-    (input: CreateStudioEventInput) => {
-      const res = createStudioEventInState(workspace, input);
-      if (res.ok) commit(res.state);
+    async (input: CreateStudioEventInput) => {
+      const synced = await waitUntilSynced();
+      if (synced.mode === "error") {
+        return {
+          ok: false as const,
+          error: synced.error ?? "No hay sincronización válida con el servidor.",
+        };
+      }
+      const currentWorkspace = synced.workspace;
+      if (synced.mode === "api") {
+        const apiRes = await apiCreateStudioEvent(currentWorkspace.organization.id, {
+          title: input.title,
+          slug: input.slug,
+          city: input.city,
+          category: input.category,
+          venueName: input.venueName,
+          startsAt: input.startsAt,
+          timezone: input.timezone,
+          description: input.description,
+          allowMixedCart: input.allowMixedCart,
+          tiers: input.tiers,
+        });
+        if (!apiRes.ok) {
+          return { ok: false as const, error: apiRes.message };
+        }
+        const created = mapApiEventToStudioItem(apiRes.data.event);
+        const nextState: StudioWorkspaceState = {
+          ...currentWorkspace,
+          events: [created, ...currentWorkspace.events],
+        };
+        commit(nextState, "api");
+        return { ok: true as const, state: nextState, event: created };
+      }
+      const res = createStudioEventInState(currentWorkspace, input);
+      if (res.ok) commit(res.state, "preview");
       return res;
     },
-    [commit, workspace],
+    [commit, waitUntilSynced],
   );
 
   const updateTier = useCallback(
-    (input: UpdateStudioTierInput) => {
-      const res = updateStudioTierInState(workspace, input);
-      if (res.ok) commit(res.state);
+    async (input: UpdateStudioTierInput) => {
+      const synced = await waitUntilSynced();
+      if (synced.mode === "error") {
+        return {
+          ok: false as const,
+          error: synced.error ?? "No hay sincronización válida con el servidor.",
+        };
+      }
+      const currentWorkspace = synced.workspace;
+      if (synced.mode === "api") {
+        const apiRes = await apiUpdateStudioTier(
+          currentWorkspace.organization.id,
+          input.eventId,
+          input.tierId,
+          {
+            priceCents: input.priceCents,
+            capacity: input.capacity,
+            autoAdvance: input.autoAdvance,
+            twoForOne: input.twoForOne,
+          },
+        );
+        if (!apiRes.ok) {
+          return { ok: false as const, error: apiRes.message };
+        }
+      }
+      const res = updateStudioTierInState(currentWorkspace, input);
+      if (res.ok) commit(res.state, synced.mode);
       return res;
     },
-    [commit, workspace],
+    [commit, waitUntilSynced],
   );
 
   const issueSingleCourtesy = useCallback(
-    (input: IssueSingleCourtesyInput) => {
-      const res = issueSingleCourtesyInState(workspace, input);
-      if (res.ok) commit(res.state);
+    async (input: IssueSingleCourtesyInput) => {
+      const synced = await waitUntilSynced();
+      if (synced.mode === "error") {
+        return {
+          ok: false as const,
+          error: synced.error ?? "No hay sincronización válida con el servidor.",
+        };
+      }
+      const currentWorkspace = synced.workspace;
+      if (synced.mode === "api") {
+        const apiRes = await apiIssueCourtesy(currentWorkspace.organization.id, input.eventId, {
+          mode: "single",
+          recipientName: input.recipientName,
+          recipientEmail: input.recipientEmail,
+          tierId: input.tierId,
+          quantity: input.quantity,
+          ...(input.note.trim().length > 0 ? { note: input.note.trim() } : {}),
+        });
+        if (!apiRes.ok) {
+          return { ok: false as const, error: apiRes.message };
+        }
+      }
+      const res = issueSingleCourtesyInState(currentWorkspace, input);
+      if (res.ok) commit(res.state, synced.mode);
       return res;
     },
-    [commit, workspace],
+    [commit, waitUntilSynced],
   );
 
   const issueCsvCourtesies = useCallback(
-    (input: {
+    async (input: {
       readonly eventId: string;
       readonly rawCsv: string;
       readonly defaultTierId?: string | undefined;
     }) => {
-      const res = issueCsvCourtesiesInState(workspace, input);
-      if (res.ok) commit(res.state);
+      const synced = await waitUntilSynced();
+      if (synced.mode === "error") {
+        return {
+          ok: false as const,
+          error: synced.error ?? "No hay sincronización válida con el servidor.",
+        };
+      }
+      const currentWorkspace = synced.workspace;
+      if (synced.mode === "api") {
+        const apiRes = await apiIssueCourtesy(currentWorkspace.organization.id, input.eventId, {
+          mode: "csv",
+          csv: input.rawCsv,
+          ...(input.defaultTierId ? { defaultTierId: input.defaultTierId } : {}),
+        });
+        if (!apiRes.ok) {
+          return { ok: false as const, error: apiRes.message };
+        }
+      }
+      const res = issueCsvCourtesiesInState(currentWorkspace, input);
+      if (res.ok) commit(res.state, synced.mode);
       return res;
     },
-    [commit, workspace],
+    [commit, waitUntilSynced],
   );
 
   const createRpLink = useCallback(
-    (input: {
+    async (input: {
       readonly eventId: string;
       readonly code: string;
       readonly displayName: string;
       readonly commissionBps: number;
       readonly courtesyQuota: number;
     }) => {
-      const res = createRpLinkInState(workspace, input);
-      if (res.ok) commit(res.state);
+      const synced = await waitUntilSynced();
+      if (synced.mode === "error") {
+        return {
+          ok: false as const,
+          error: synced.error ?? "No hay sincronización válida con el servidor.",
+        };
+      }
+      const currentWorkspace = synced.workspace;
+      if (synced.mode === "api") {
+        const apiRes = await apiCreateRpLink(currentWorkspace.organization.id, {
+          eventId: input.eventId,
+          code: input.code,
+          displayName: input.displayName,
+          commissionBps: input.commissionBps,
+          courtesyQuota: input.courtesyQuota,
+        });
+        if (!apiRes.ok) {
+          return { ok: false as const, error: apiRes.message };
+        }
+      }
+      const res = createRpLinkInState(currentWorkspace, input);
+      if (res.ok) commit(res.state, synced.mode);
       return res;
     },
-    [commit, workspace],
+    [commit, waitUntilSynced],
   );
 
   const refundOrder = useCallback(
-    (input: { readonly orderId: string; readonly revocationRef: string }) => {
-      const res = refundStudioOrderInState(workspace, input);
-      if (res.ok) commit(res.state);
+    async (input: { readonly orderId: string; readonly revocationRef: string }) => {
+      const synced = await waitUntilSynced();
+      if (synced.mode === "error") {
+        return {
+          ok: false as const,
+          error: synced.error ?? "No hay sincronización válida con el servidor.",
+        };
+      }
+      const currentWorkspace = synced.workspace;
+      if (synced.mode === "api") {
+        const apiRes = await apiRefundOrder(
+          currentWorkspace.organization.id,
+          input.orderId,
+          generateClientIdempotencyKey(`refund-${input.orderId.slice(0, 8)}`),
+          "refund",
+        );
+        if (!apiRes.ok) {
+          return {
+            ok: false as const,
+            error: apiRes.message,
+            stepUpRequired: apiRes.kind === "step_up_required",
+          };
+        }
+      }
+      const res = refundStudioOrderInState(currentWorkspace, input);
+      if (res.ok) commit(res.state, synced.mode);
       return res;
     },
-    [commit, workspace],
+    [commit, waitUntilSynced],
+  );
+
+  const cancelEvent = useCallback(
+    async (input: { readonly eventId: string; readonly reason: string }) => {
+      const synced = await waitUntilSynced();
+      if (synced.mode === "error") {
+        return {
+          ok: false as const,
+          error: synced.error ?? "No hay sincronización válida con el servidor.",
+        };
+      }
+      const currentWorkspace = synced.workspace;
+      if (synced.mode === "api") {
+        const apiRes = await apiCancelEvent(
+          currentWorkspace.organization.id,
+          input.eventId,
+          generateClientIdempotencyKey(`cancel-${input.eventId.slice(0, 8)}`),
+          input.reason,
+        );
+        if (!apiRes.ok) {
+          return {
+            ok: false as const,
+            error: apiRes.message,
+            stepUpRequired: apiRes.kind === "step_up_required",
+          };
+        }
+      }
+      const res = cancelStudioEventInState(currentWorkspace, input);
+      if (res.ok) commit(res.state, synced.mode);
+      return res;
+    },
+    [commit, waitUntilSynced],
   );
 
   const recordExport = useCallback(
@@ -1402,24 +1913,29 @@ export function useStudioWorkspace() {
       readonly sha256Hex: string;
       readonly engine: "export_container_do" | "worker_stream";
     }) => {
-      const res = recordStudioExportInState(workspace, input);
+      const res = recordStudioExportInState(workspaceRef.current, input);
       commit(res.state);
       return res.auditLog;
     },
-    [commit, workspace],
+    [commit],
   );
 
   const kpis = useMemo(() => computeDashboardKpis(workspace), [workspace]);
 
   return {
     workspace,
+    syncMode,
+    syncError,
     kpis,
+    refreshWorkspace: hydrateFromApi,
+    waitUntilSynced,
     createEvent,
     updateTier,
     issueSingleCourtesy,
     issueCsvCourtesies,
     createRpLink,
     refundOrder,
+    cancelEvent,
     recordExport,
   };
 }

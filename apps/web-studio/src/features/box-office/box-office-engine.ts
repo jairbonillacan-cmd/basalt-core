@@ -12,7 +12,7 @@
  *   `discrepancyCents === countedCashCents - expectedCashInDrawerCents` (`"balanced" | "over" | "short"`).
  */
 
-import { generateUuidV7, isValidUuid } from "../../../../../packages/ticketing-domain/src/ids";
+import { generateUuidV7, isValidUuid } from "@eventos/ticketing-domain/ids";
 import {
   ZERO_CENTS,
   addCents,
@@ -20,13 +20,13 @@ import {
   formatMxnCents,
   subCents,
   type Cents,
-} from "../../../../../packages/ticketing-domain/src/money";
+} from "@eventos/ticketing-domain/money";
 import {
   generateEventSigningKeyPair,
   signTicketQr,
   verifyTicketQr,
   type EventSigningKeyPair,
-} from "../../../../../packages/ticketing-domain/src/qr-crypto";
+} from "@eventos/ticketing-domain/qr-crypto";
 import {
   buildEscPosThermalReceipt,
   type EscPosPaperCols,

@@ -265,6 +265,13 @@ function StudioRootLayout() {
               >
                 Onboarding
               </Link>
+              <Link
+                to="/domains"
+                activeProps={{ className: NAV_PILL_ACTIVE }}
+                inactiveProps={{ className: NAV_PILL_INACTIVE }}
+              >
+                Dominios
+              </Link>
               <a
                 href={STOREFRONT_HOME_URL}
                 className="inline-flex min-h-11 shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--ev-outline)] px-4 text-xs font-medium text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface)] sm:min-h-10"

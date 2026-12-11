@@ -8,9 +8,9 @@
  */
 
 import { cents, formatMxnCents } from "@eventos/ticketing-domain/money";
-import { Button, Chip, CopyButton, Surface, Tabs, TicketPass } from "@eventos/ui";
+import { Banner, Button, Chip, CopyButton, Surface, Tabs, TicketPass } from "@eventos/ui";
 import { Link } from "@tanstack/react-router";
-import { Share2, ShieldCheck, Sun, Ticket } from "lucide-react";
+import { ArrowRightLeft, Share2, ShieldCheck, Sun, Tag, Ticket, Wallet } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ShareTicketInput } from "../share-canvas/brand-draw";
 import { encodeQrSvgData } from "./qr-svg";
@@ -26,6 +26,7 @@ import {
 
 const TicketsEmptyState = lazy(() => import("./TicketsEmptyState"));
 const ShareTicketDrawer = lazy(() => import("../share-canvas/ShareTicketDrawer"));
+const TicketActionsDialog = lazy(() => import("./TicketActionsDialog"));
 
 /** Proyecta únicamente metadatos públicos seguros hacia ShareTicketDrawer (jamás `qrPayload` ni `shortCode`). */
 function toPublicShareInput(ticket: WalletTicketPass): ShareTicketInput {
@@ -91,12 +92,16 @@ function TicketQrSvg({ payload, label, sizePx, className }: TicketQrSvgProps) {
 
 type WalletLoadState = "loading" | "ready" | "unauthenticated" | "error";
 
-function resolveMeTicketsUrl(): string {
+function resolveApiBaseUrl(): string {
   const configured = import.meta.env.VITE_API_CORE_URL;
   if (typeof configured === "string" && configured.trim().length > 0) {
-    return `${configured.trim().replace(/\/+$/, "")}/api/v1/me/tickets`;
+    return configured.trim().replace(/\/+$/, "");
   }
-  return "/api/v1/me/tickets";
+  return "";
+}
+
+function resolveMeTicketsUrl(): string {
+  return `${resolveApiBaseUrl()}/api/v1/me/tickets`;
 }
 
 export interface TicketsWalletViewProps {
@@ -122,6 +127,16 @@ export default function TicketsWalletView({
   const [gateBrightness, setGateBrightness] = useState(false);
   const [focusedTicketId, setFocusedTicketId] = useState<string | null>(null);
   const [shareTicket, setShareTicket] = useState<ShareTicketInput | null>(null);
+  const [actionDialog, setActionDialog] = useState<{
+    readonly mode: "transfer" | "resale";
+    readonly ticket: WalletTicketPass;
+  } | null>(null);
+  const [walletActionBusyId, setWalletActionBusyId] = useState<string | null>(null);
+  const [walletBanner, setWalletBanner] = useState<{
+    readonly tone: "success" | "danger" | "info";
+    readonly title: string;
+    readonly description: string;
+  } | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
   const shareTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -307,6 +322,94 @@ export default function TicketsWalletView({
     }
   }, []);
 
+  const handleDownloadAppleWallet = async (ticket: WalletTicketPass) => {
+    if (walletActionBusyId) return;
+    setWalletActionBusyId(`apple-${ticket.id}`);
+    setWalletBanner(null);
+    try {
+      const res = await fetch(
+        `${resolveApiBaseUrl()}/api/v1/tickets/${encodeURIComponent(ticket.id)}/wallet/apple.pkpass`,
+        { method: "GET", credentials: "include" },
+      );
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        setWalletBanner({
+          tone: "danger",
+          title: "No se pudo descargar el pase Apple Wallet",
+          description:
+            res.status === 401
+              ? "Inicia sesión para descargar tu archivo .pkpass firmado."
+              : "El pase .pkpass no está disponible para este boleto de demostración o servidor sin firmar.",
+        });
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `eventos-now-${ticket.shortCode}.pkpass`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setWalletBanner({
+        tone: "success",
+        title: "Pase Apple Wallet descargado",
+        description: `Archivo eventos-now-${ticket.shortCode}.pkpass listo para agregar a Wallet.`,
+      });
+    } catch {
+      setWalletBanner({
+        tone: "danger",
+        title: "Error de conexión",
+        description: "No pudimos conectar con el servicio de Apple Wallet.",
+      });
+    } finally {
+      setWalletActionBusyId(null);
+    }
+  };
+
+  const handleOpenGoogleWallet = async (ticket: WalletTicketPass) => {
+    if (walletActionBusyId) return;
+    setWalletActionBusyId(`google-${ticket.id}`);
+    setWalletBanner(null);
+    try {
+      const res = await fetch(
+        `${resolveApiBaseUrl()}/api/v1/tickets/${encodeURIComponent(ticket.id)}/wallet/google`,
+        { method: "GET", credentials: "include", headers: { Accept: "application/json" } },
+      );
+      const payload: unknown = await res.json().catch(() => null);
+      if (!res.ok) {
+        setWalletBanner({
+          tone: "danger",
+          title: "No se pudo abrir Google Wallet",
+          description:
+            res.status === 401
+              ? "Inicia sesión para guardar este boleto en Google Wallet."
+              : "Google Wallet no está disponible para este boleto en este entorno.",
+        });
+        return;
+      }
+      const saveUrl: unknown =
+        payload && typeof payload === "object" ? Reflect.get(payload, "saveUrl") : null;
+      if (typeof saveUrl === "string" && saveUrl.startsWith("https://pay.google.com/gp/v/save/")) {
+        window.open(saveUrl, "_blank", "noopener,noreferrer");
+        setWalletBanner({
+          tone: "success",
+          title: "Enlace Google Wallet listo",
+          description: "Se abrió Google Wallet en una pestaña nueva para guardar tu entrada.",
+        });
+      }
+    } catch {
+      setWalletBanner({
+        tone: "danger",
+        title: "Error de conexión",
+        description: "No pudimos conectar con el servicio de Google Wallet.",
+      });
+    } finally {
+      setWalletActionBusyId(null);
+    }
+  };
+
   const tabItems = useMemo(
     () => [
       {
@@ -457,6 +560,15 @@ export default function TicketsWalletView({
         </Surface>
       ) : (
         <>
+          {walletBanner ? (
+            <Banner
+              tone={walletBanner.tone}
+              title={walletBanner.title}
+              description={walletBanner.description}
+              onDismiss={() => setWalletBanner(null)}
+            />
+          ) : null}
+
           {/* Panel de Alto Contraste para Escaneo en Puerta (MWG component-specific-light-dark-theme) */}
           {gateBrightness && spotlightTicket ? (
         <section
@@ -728,12 +840,94 @@ export default function TicketsWalletView({
                       {formatMxnCents(cents(ticket.totalPaidCents))}
                     </span>
                   </div>
+
+                  {ticket.scope === "upcoming" &&
+                  (ticket.status === "valid" ||
+                    ticket.status === "vip-table" ||
+                    ticket.status === "courtesy") ? (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5 px-1">
+                      <Button
+                        type="button"
+                        variant="surface"
+                        size="sm"
+                        shape="pill"
+                        disabled={walletActionBusyId === `apple-${ticket.id}`}
+                        data-testid={`apple-wallet-btn-${ticket.shortCode}`}
+                        leftIcon={<Wallet className="size-3.5" aria-hidden="true" />}
+                        onClick={() => {
+                          void handleDownloadAppleWallet(ticket);
+                        }}
+                      >
+                        Apple Wallet
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="surface"
+                        size="sm"
+                        shape="pill"
+                        disabled={walletActionBusyId === `google-${ticket.id}`}
+                        data-testid={`google-wallet-btn-${ticket.shortCode}`}
+                        leftIcon={<Wallet className="size-3.5" aria-hidden="true" />}
+                        onClick={() => {
+                          void handleOpenGoogleWallet(ticket);
+                        }}
+                      >
+                        Google Wallet
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        shape="pill"
+                        data-testid={`transfer-ticket-btn-${ticket.shortCode}`}
+                        leftIcon={<ArrowRightLeft className="size-3.5" aria-hidden="true" />}
+                        onClick={() => setActionDialog({ mode: "transfer", ticket })}
+                      >
+                        Transferir
+                      </Button>
+                      {ticket.subtotalCents > 0 ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          shape="pill"
+                          data-testid={`resale-ticket-btn-${ticket.shortCode}`}
+                          leftIcon={<Tag className="size-3.5" aria-hidden="true" />}
+                          onClick={() => setActionDialog({ mode: "resale", ticket })}
+                        >
+                          Reventa oficial
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </li>
               );
             })}
           </ul>
         )}
       </div>
+
+      {actionDialog ? (
+        <Suspense fallback={null}>
+          <TicketActionsDialog
+            open
+            mode={actionDialog.mode}
+            ticket={actionDialog.ticket}
+            onClose={() => setActionDialog(null)}
+            onCompleted={(msg) => {
+              setWalletBanner({
+                tone: "success",
+                title:
+                  actionDialog.mode === "transfer"
+                    ? "Transferencia iniciada"
+                    : "Publicado en reventa oficial",
+                description: msg,
+              });
+              setAnnouncement(msg);
+            }}
+          />
+        </Suspense>
+      ) : null}
 
       {/* Drawer lazy-loaded estrictamente al pulsar "Compartir" (0 bytes en carga inicial de /tickets) */}
       {shareTicket ? (

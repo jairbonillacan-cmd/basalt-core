@@ -19,6 +19,8 @@ import {
   createAuthPgBridge,
   deletePaymentAccountFromPg,
   isLocalDevOrTestEnv,
+  persistBoxOfficeOrderToPg,
+  persistBoxOfficeVoidToPg,
   persistCheckoutOrderToPg,
   persistFreeOrderSettlementToPg,
   persistIssuedTicketForPaidOrderToPg,
@@ -93,7 +95,17 @@ import {
   type OrderPaidEvent,
   type OrderRefundedEvent,
 } from "./routes/v1/checkout";
-import { createCrmRoutes, createCrmStore, type CrmStore } from "./routes/v1/crm";
+import {
+  createStudioBoxOfficeRoutes,
+  createStudioBoxOfficeStore,
+  type StudioBoxOfficeStore,
+} from "./routes/v1/studio-box-office";
+import {
+  createCrmRoutes,
+  createCrmStore,
+  createPublicCrmUnsubscribeHandler,
+  type CrmStore,
+} from "./routes/v1/crm";
 import {
   createCustomDomainsStore,
   createDomainsRoutes,
@@ -283,8 +295,9 @@ interface AllocatedOrderTicketRecord {
   readonly tierName: string;
   readonly kind: LineItemKind;
   readonly seatLabel: string | null;
-  readonly ownerUserId: string;
-  readonly ownerEmailNormalized: string;
+  readonly subtotalCents: number;
+  readonly ownerUserId: string | null;
+  readonly ownerEmailNormalized: string | null;
   readonly holderName: string;
   readonly keyVersion: number;
   readonly qrNonceB64Url: string;
@@ -579,6 +592,7 @@ export interface ApiCoreAppBundle {
   readonly seatLocksStore: SeatLocksStore;
   readonly studioEventsStore: StudioEventsStore;
   readonly studioFinanceStore: StudioFinanceStore;
+  readonly studioBoxOfficeStore: StudioBoxOfficeStore;
   readonly staffStore: StaffStore;
   readonly waitlistResaleStore: WaitlistResaleStore;
   readonly walletsStore: WalletsStore;
@@ -626,6 +640,7 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
   const seatLocksStore = createSeatLocksStore({ seedDemoData });
   const studioEventsStore = createStudioEventsStore({ seedDemoData });
   const studioFinanceStore = createStudioFinanceStore({ seedDemoData });
+  const studioBoxOfficeStore = createStudioBoxOfficeStore();
   const staffStore = createStaffStore();
   const waitlistResaleStore = createWaitlistResaleStore();
   const walletsStore = createWalletsStore();
@@ -1196,7 +1211,33 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
         free: "free",
       };
 
-      // 3. Registrar orden en Promoter Studio (`studio-events`)
+      // 3. Registrar orden en Promoter Studio (`studio-events`) y sincronizar soldCount cross-channel (HIGH-4)
+      const studioEvForSync = studioEventsStore.getEventByIdForOrg(
+        event.organizationId,
+        event.eventId,
+      );
+      if (studioEvForSync && ticketsToIssue.length > 0) {
+        const deltaByTier = new Map<string, number>();
+        for (const unit of ticketsToIssue) {
+          deltaByTier.set(unit.releaseId, (deltaByTier.get(unit.releaseId) ?? 0) + 1);
+        }
+        studioEventsStore.saveEvent({
+          ...studioEvForSync,
+          updatedAt: event.paidAt,
+          tiers: studioEvForSync.tiers.map((tier) => {
+            const delta = deltaByTier.get(tier.id) ?? 0;
+            if (delta === 0) return tier;
+            const nextSold = Math.max(0, tier.soldCount + delta);
+            const nextIssued = nextSold + tier.courtesiesCount;
+            return {
+              ...tier,
+              soldCount: nextSold,
+              status: nextIssued >= tier.capacity ? ("sold_out" as const) : tier.status,
+              updatedAt: event.paidAt,
+            };
+          }),
+        });
+      }
       studioEventsStore.recordOrder({
         id: event.orderId,
         orderCode: event.orderCode,
@@ -1384,6 +1425,7 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
           tierName: unit.ticketTypeName,
           kind: unit.kind,
           seatLabel: null,
+          subtotalCents: toSafeNumber(unit.unitPriceCents),
           ownerUserId,
           ownerEmailNormalized: buyerEmailNormalized,
           holderName: buyerName,
@@ -1701,6 +1743,7 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
           eventTitle: pgRec.eventTitle,
           tierName: pgRec.tierName,
           seatLabel: null as string | null,
+          subtotalCents: pgRec.subtotalCents,
           holderName: pgRec.holderName,
           status: pgRec.status,
           keyVersion: pgRec.qrKeyVersion,
@@ -1725,6 +1768,7 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
         readonly eventTitle: string;
         readonly tierName: string;
         readonly seatLabel: string | null;
+        readonly subtotalCents: number;
         readonly holderName: string;
         readonly status: string;
         readonly keyVersion: number;
@@ -1737,8 +1781,10 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
 
     for (const rec of issuedTicketsById.values()) {
       if (
-        rec.ownerUserId === user.id ||
-        (normalizedEmail !== null && rec.ownerEmailNormalized === normalizedEmail)
+        (rec.ownerUserId !== null && rec.ownerUserId === user.id) ||
+        (normalizedEmail !== null &&
+          rec.ownerEmailNormalized !== null &&
+          rec.ownerEmailNormalized === normalizedEmail)
       ) {
         byId.set(rec.ticketId, {
           ticketId: rec.ticketId,
@@ -1748,6 +1794,7 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
           eventTitle: rec.eventTitle,
           tierName: rec.tierName,
           seatLabel: rec.seatLabel,
+          subtotalCents: rec.subtotalCents,
           holderName: rec.holderName,
           status: rec.status,
           keyVersion: rec.keyVersion,
@@ -1775,6 +1822,7 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
         eventTitle: ev?.title ?? "Evento eventos.now",
         tierName: managed.tierName,
         seatLabel: managed.seatLabel,
+        subtotalCents: toSafeNumber(managed.faceValueCents),
         holderName: managed.holderName,
         status: managed.status,
         keyVersion: managed.keyVersion,
@@ -2017,13 +2065,102 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
           updateIssuedTicketStatus(rec.ticketId, ticketStatus, revokedMs);
         }
       },
-      onOrderStatusChanged: ({ orgId, orderId, status, refundedAtIso }) => {
+      onOrderStatusChanged: async ({ orgId, orderId, actorUserId, status, refundedAtIso }) => {
         checkoutStore.transitionOrderStatus(orderId, status, { updatedAt: refundedAtIso });
         studioEventsStore.updateOrderStatus(
           orgId,
           orderId,
           status === "disputed" ? "cancelled" : "refunded",
         );
+        // MEDIUM-1 / NEW-MEDIUM-1: Sincronizar reembolso iniciado desde studio-finance con Box Office + PG17 + aforo
+        const boxOfficeVoid = studioBoxOfficeStore.markOrderVoidedExternally(
+          orgId,
+          orderId,
+          `Reembolso ${status} vía Promoter Studio`,
+          refundedAtIso,
+        );
+        if (boxOfficeVoid.voided && boxOfficeVoid.eventId && boxOfficeVoid.items) {
+          const effectiveEnv = resolveBoundEnv();
+          const mode = resolvePersistenceMode(effectiveEnv, injectedPg);
+          if (actorUserId && (mode === "hyperdrive_pg17" || mode === "injected_pg17")) {
+            await persistBoxOfficeVoidToPg(effectiveEnv, injectedPg, {
+              actorUserId,
+              organizationId: orgId,
+              orderId,
+              voidedAtIso: refundedAtIso,
+            });
+          }
+          const evRec = studioEventsStore.getEventByIdForOrg(orgId, boxOfficeVoid.eventId);
+          if (evRec) {
+            const restoreByTier = new Map<string, number>();
+            for (const item of boxOfficeVoid.items) {
+              restoreByTier.set(item.tierId, (restoreByTier.get(item.tierId) ?? 0) + item.quantity);
+            }
+            studioEventsStore.saveEvent({
+              ...evRec,
+              updatedAt: refundedAtIso,
+              tiers: evRec.tiers.map((tier) => {
+                const restoreQty = restoreByTier.get(tier.id) ?? 0;
+                if (restoreQty === 0) return tier;
+                const nextSold = Math.max(0, tier.soldCount - restoreQty);
+                const nextIssued = nextSold + tier.courtesiesCount;
+                return {
+                  ...tier,
+                  soldCount: nextSold,
+                  status:
+                    nextIssued < tier.capacity && tier.status === "sold_out"
+                      ? ("active" as const)
+                      : tier.status,
+                  updatedAt: refundedAtIso,
+                };
+              }),
+            });
+          }
+          void holdsController
+            ?.releaseDirectInventory(
+              {
+                eventId: boxOfficeVoid.eventId,
+                items: boxOfficeVoid.items.map((item) => ({
+                  releaseId: item.tierId,
+                  qty: item.quantity,
+                })),
+              },
+              resolveBoundEnv(),
+            )
+            .catch(() => undefined);
+        } else {
+          // Restaurar soldCount en studioEventsStore si fue orden online reembolsada
+          const onlineTickets = allocatedTicketsByOrder.get(orderId);
+          if (onlineTickets && onlineTickets.length > 0) {
+            const firstTicket = onlineTickets[0]!;
+            const evRec = studioEventsStore.getEventByIdForOrg(orgId, firstTicket.eventId);
+            if (evRec) {
+              const restoreByTier = new Map<string, number>();
+              for (const t of onlineTickets) {
+                restoreByTier.set(t.releaseId, (restoreByTier.get(t.releaseId) ?? 0) + 1);
+              }
+              studioEventsStore.saveEvent({
+                ...evRec,
+                updatedAt: refundedAtIso,
+                tiers: evRec.tiers.map((tier) => {
+                  const restoreQty = restoreByTier.get(tier.id) ?? 0;
+                  if (restoreQty === 0) return tier;
+                  const nextSold = Math.max(0, tier.soldCount - restoreQty);
+                  const nextIssued = nextSold + tier.courtesiesCount;
+                  return {
+                    ...tier,
+                    soldCount: nextSold,
+                    status:
+                      nextIssued < tier.capacity && tier.status === "sold_out"
+                        ? ("active" as const)
+                        : tier.status,
+                    updatedAt: refundedAtIso,
+                  };
+                }),
+              });
+            }
+          }
+        }
       },
       onEventCancelled: ({ orgId, eventId, cancelledAtIso }) => {
         holdsController?.setEventStatus(eventId, "cancelled");
@@ -2041,7 +2178,257 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
   );
   apiApp.route(
     "/api/v1/studio",
-    createCrmRoutes({
+    createStudioBoxOfficeRoutes({
+      authService,
+      studioEventsStore,
+      store: studioBoxOfficeStore,
+      resolveEventSigningKey: async (_eventId, env) => resolveEventSigningKeyMaterial(env),
+      assertOrgCanEmitPaidBoxOffice: (orgId, orderTotalCents) => {
+        const org =
+          onboardingStore.getOrganizationById(orgId) ??
+          authService.store.getOrganizationById(orgId);
+        if (!org) {
+          return {
+            allowed: false,
+            status: 404,
+            code: "ORG_NOT_FOUND",
+            message: "Organización no encontrada.",
+          };
+        }
+        const status: unknown = Reflect.get(org, "status");
+        if (status === "suspended" || org.trustTier === "suspended") {
+          return {
+            allowed: false,
+            status: 403,
+            code: "ORG_SUSPENDED",
+            message: "La organización está suspendida y no puede emitir boletos.",
+          };
+        }
+        if (orderTotalCents > 0n && org.trustTier === "tier_1") {
+          return {
+            allowed: false,
+            status: 403,
+            code: "TIER_PAYMENTS_LOCKED",
+            message:
+              "Completa tu KYC y conecta Stripe/Mercado Pago (Trust Tier 2) antes de emitir boletos de pago en taquilla.",
+          };
+        }
+        return { allowed: true };
+      },
+      reserveAuthoritativeInventory: async (input, env) => {
+        if (!holdsController) return { ok: true as const };
+        const res = await holdsController.reserveDirectInventory(input, env ?? resolveBoundEnv());
+        if (!res.ok) return { ok: false as const, code: res.code };
+        return { ok: true as const };
+      },
+      releaseAuthoritativeInventory: async (input, env) => {
+        if (!holdsController) return;
+        await holdsController.releaseDirectInventory(input, env ?? resolveBoundEnv());
+      },
+      isAnyTicketCheckedIn: (eventId, ticketIds) =>
+        ticketIds.some((ticketId) => staffStore.isTicketCheckedIn(eventId, ticketId)),
+      onOrderIssued: async (ev, env) => {
+        const effectiveEnv = env ?? resolveBoundEnv();
+        const mode = resolvePersistenceMode(effectiveEnv, injectedPg);
+        if (mode === "hyperdrive_pg17" || mode === "injected_pg17") {
+          const evRecord = studioEventsStore.getEventByIdForOrg(ev.organizationId, ev.eventId);
+          const priceByTierId = new Map<string, bigint>(
+            (evRecord?.tiers ?? []).map((tier) => [tier.id, tier.priceCents]),
+          );
+          await persistBoxOfficeOrderToPg(effectiveEnv, injectedPg, {
+            actorUserId: ev.actorUserId,
+            organizationId: ev.organizationId,
+            orderId: ev.orderId,
+            orderCode: ev.orderCode,
+            eventId: ev.eventId,
+            buyerDisplayName: ev.buyerDisplayName,
+            paymentMethod: ev.paymentMethod,
+            totalCents: ev.totalCents,
+            issuedAtIso: ev.issuedAtIso,
+            tickets: ev.tickets.map((t) => ({
+              ticketId: t.ticketId,
+              tierId: t.tierId,
+              holderName: t.holderName,
+              keyVersion: t.keyVersion,
+              qrPayload: t.qrPayload,
+              unitPriceCents: priceByTierId.get(t.tierId) ?? 0n,
+            })),
+          });
+        }
+
+        const issuedMs = Date.parse(ev.issuedAtIso) || Date.now();
+        studioEventsStore.recordOrder({
+          id: ev.orderId,
+          orderCode: ev.orderCode,
+          organizationId: ev.organizationId,
+          eventId: ev.eventId,
+          eventTitle: ev.eventTitle,
+          buyerDisplayName: ev.buyerDisplayName,
+          buyerEmailMasked: "taquilla · presencial",
+          status: "paid",
+          method: ev.paymentMethod === "cash" ? "box_office_cash" : "box_office_tap",
+          ticketsCount: ev.tickets.length,
+          grossCents: ev.totalCents,
+          organizerNetCents: ev.totalCents,
+          rpCode: null,
+          rpCommissionCents: ZERO_CENTS,
+          createdAt: ev.issuedAtIso,
+        });
+        if (!studioFinanceStore.getEventForOrg(ev.organizationId, ev.eventId)) {
+          studioFinanceStore.seedEvent({
+            id: ev.eventId,
+            organizationId: ev.organizationId,
+            title: ev.eventTitle,
+            status: "published",
+            cancelledAtIso: null,
+          });
+        }
+        if (!staffStore.getEvent(ev.eventId)) {
+          staffStore.registerEvent({
+            eventId: ev.eventId,
+            organizationId: ev.organizationId,
+            eventTitle: ev.eventTitle,
+            activeKeyVersion: ev.keyVersion,
+            publicKeysByVersion: { [ev.keyVersion]: ev.publicKeySpkiB64Url },
+          });
+          knownStaffEventIds.add(ev.eventId);
+        } else {
+          staffStore.setEventPublicKey(ev.eventId, ev.keyVersion, ev.publicKeySpkiB64Url);
+        }
+
+        const evRecord = studioEventsStore.getEventByIdForOrg(ev.organizationId, ev.eventId);
+        const unitPriceByTierId = new Map<string, number>(
+          (evRecord?.tiers ?? []).map((tier) => [tier.id, toSafeNumber(tier.priceCents)]),
+        );
+        const financeTickets: FinanceTicketRecord[] = [];
+        for (const t of ev.tickets) {
+          const staffKind =
+            t.kind === "table"
+              ? "table"
+              : t.kind === "seated"
+                ? "seated"
+                : t.kind === "cortesia"
+                  ? "cortesia"
+                  : t.kind === "addon"
+                    ? "addon"
+                    : "general";
+          staffStore.upsertTicket(
+            ev.eventId,
+            {
+              ticketId: t.ticketId,
+              qrNonce: t.qrNonce,
+              ticketTypeKind: staffKind,
+              holderName: t.holderName,
+              seatLabel: t.seatOrUnitLabel,
+              status: "valid",
+              keyVersion: t.keyVersion,
+            },
+            issuedMs,
+          );
+          financeTickets.push({
+            ticketId: t.ticketId,
+            orderId: ev.orderId,
+            eventId: ev.eventId,
+            organizationId: ev.organizationId,
+            qrNonceB64Url: t.qrNonce,
+            status: "valid",
+          });
+          // HIGH-1: Boletos anónimos de taquilla JAMÁS se vinculan al cajero (`actorUserId`) ni a un correo compartido
+          issuedTicketsById.set(t.ticketId, {
+            ticketId: t.ticketId,
+            orderId: ev.orderId,
+            orderCode: ev.orderCode,
+            eventId: ev.eventId,
+            organizationId: ev.organizationId,
+            eventTitle: ev.eventTitle,
+            releaseId: t.tierId,
+            tierName: t.tierName,
+            kind: t.kind,
+            seatLabel: t.seatOrUnitLabel,
+            subtotalCents: unitPriceByTierId.get(t.tierId) ?? 0,
+            ownerUserId: null,
+            ownerEmailNormalized: null,
+            holderName: t.holderName,
+            keyVersion: t.keyVersion,
+            qrNonceB64Url: t.qrNonce,
+            qrPayload: t.qrPayload,
+            status: "valid",
+            issuedAtIso: ev.issuedAtIso,
+            updatedAtIso: ev.issuedAtIso,
+          });
+        }
+        studioFinanceStore.seedOrder(
+          {
+            id: ev.orderId,
+            orderCode: ev.orderCode,
+            organizationId: ev.organizationId,
+            eventId: ev.eventId,
+            eventTitle: ev.eventTitle,
+            buyerDisplayName: ev.buyerDisplayName,
+            buyerEmailMasked: "taquilla · presencial",
+            provider: "free",
+            externalPaymentId: `box_office:${ev.orderCode}`,
+            stripeAccountId: null,
+            paymentMethod: ev.paymentMethod === "cash" ? "box_office_cash" : "box_office_tap",
+            status: "paid",
+            paidAmountCents: ev.totalCents,
+            organizerNetCents: ev.totalCents,
+            platformFeeCents: ZERO_CENTS,
+            rpCode: null,
+            createdAtIso: ev.issuedAtIso,
+            refundedAmountCents: ZERO_CENTS,
+            refundedAtIso: null,
+          },
+          financeTickets,
+        );
+      },
+      onOrderVoided: async (ev, env) => {
+        const effectiveEnv = env ?? resolveBoundEnv();
+        const mode = resolvePersistenceMode(effectiveEnv, injectedPg);
+        if (mode === "hyperdrive_pg17" || mode === "injected_pg17") {
+          await persistBoxOfficeVoidToPg(effectiveEnv, injectedPg, {
+            actorUserId: ev.actorUserId,
+            organizationId: ev.organizationId,
+            orderId: ev.orderId,
+            voidedAtIso: ev.voidedAtIso,
+          });
+        }
+        const voidedMs = Date.parse(ev.voidedAtIso) || Date.now();
+        for (const t of ev.revokedTickets) {
+          staffStore.revokeTicketNonce(ev.eventId, t.qrNonce, "refund", voidedMs);
+          walletsStore.revokeTicket(t.ticketId, "refund", voidedMs);
+          waitlistResaleStore.revokeTicket(t.ticketId, "revoked", voidedMs);
+          updateIssuedTicketStatus(t.ticketId, "revoked", voidedMs);
+        }
+        studioFinanceStore.revokeOrderNonces({
+          orgId: ev.organizationId,
+          orderId: ev.orderId,
+          reason: "refund",
+          actorUserId: ev.actorUserId,
+          revokedAtIso: ev.voidedAtIso,
+        });
+        const financeOrder = studioFinanceStore.getOrderForOrg(ev.organizationId, ev.orderId);
+        if (financeOrder) {
+          studioFinanceStore.markOrderStatus({
+            orgId: ev.organizationId,
+            orderId: ev.orderId,
+            status: "refunded",
+            refundedAmountCents: financeOrder.paidAmountCents,
+            refundedAtIso: ev.voidedAtIso,
+          });
+        }
+        studioEventsStore.updateOrderStatus(ev.organizationId, ev.orderId, "cancelled");
+      },
+    }),
+  );
+  const crmRouter = createCrmRoutes({
+    authService,
+    store: crmStore,
+  });
+  apiApp.route("/api/v1/studio", crmRouter);
+  apiApp.post(
+    "/api/v1/crm/unsubscribe",
+    createPublicCrmUnsubscribeHandler({
       authService,
       store: crmStore,
     }),
@@ -2115,6 +2502,7 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
           tierName: ev.tierName,
           kind: ev.ticketTypeKind,
           seatLabel: ev.seatLabel,
+          subtotalCents: parentTicket?.subtotalCents ?? 0,
           ownerUserId: ev.newOwnerUserId,
           ownerEmailNormalized: ev.newOwnerEmailNormalized,
           holderName: ev.newHolderName,
@@ -2307,6 +2695,7 @@ export function createApiCoreApp(options: CreateApiCoreAppOptions = {}): ApiCore
     seatLocksStore,
     studioEventsStore,
     studioFinanceStore,
+    studioBoxOfficeStore,
     staffStore,
     waitlistResaleStore,
     walletsStore,

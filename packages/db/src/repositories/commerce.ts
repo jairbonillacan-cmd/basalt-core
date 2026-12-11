@@ -1,4 +1,4 @@
-import { desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { withRlsContext, type AnyEventosPgDb } from "../client";
 import { checkinLogs, orderItems, orders, tickets } from "../schema/commerce";
 import { events, ticketTypes, waitlistEntries } from "../schema/events";
@@ -435,6 +435,7 @@ export async function listTicketsByOwnerPg(
     readonly serialCode: string;
     readonly holderName: string;
     readonly tierName: string;
+    readonly unitPriceCents: bigint;
     readonly status: string;
     readonly qrKeyVersion: number;
     readonly qrNonce: Uint8Array;
@@ -455,6 +456,7 @@ export async function listTicketsByOwnerPg(
         serialCode: tickets.serialCode,
         holderName: tickets.holderName,
         tierName: ticketTypes.name,
+        unitPriceCents: orderItems.unitPriceCents,
         status: tickets.status,
         qrKeyVersion: tickets.qrKeyVersion,
         qrNonce: tickets.qrNonce,
@@ -465,6 +467,7 @@ export async function listTicketsByOwnerPg(
       .from(tickets)
       .innerJoin(events, eq(events.id, tickets.eventId))
       .innerJoin(ticketTypes, eq(ticketTypes.id, tickets.ticketTypeId))
+      .leftJoin(orderItems, eq(orderItems.id, tickets.orderItemId))
       .where(eq(tickets.ownerUserId, userId))
       .orderBy(desc(tickets.createdAt));
 
@@ -478,6 +481,7 @@ export async function listTicketsByOwnerPg(
       serialCode: r.serialCode,
       holderName: r.holderName,
       tierName: r.tierName,
+      unitPriceCents: r.unitPriceCents ?? 0n,
       status: r.status,
       qrKeyVersion: r.qrKeyVersion,
       qrNonce: r.qrNonce,
@@ -485,6 +489,154 @@ export async function listTicketsByOwnerPg(
       createdAtIso: r.createdAt.toISOString(),
       updatedAtIso: r.updatedAt.toISOString(),
     }));
+  });
+}
+
+export async function createPaidBoxOfficeOrderPg(
+  writeDb: AnyEventosPgDb,
+  ctx: { readonly userId: string; readonly orgId: string },
+  input: {
+    readonly orderId: string;
+    readonly orderCode: string;
+    readonly eventId: string;
+    readonly walkupBuyerUserId: string;
+    readonly buyerName: string;
+    readonly buyerEmail: string;
+    readonly paymentMethod: "cash" | "card";
+    readonly totalCents: bigint;
+    readonly analyticsEventId: string;
+    readonly issuedAt: Date;
+    readonly items: readonly {
+      readonly id: string;
+      readonly ticketTypeId: string;
+      readonly ticketReleaseId: string;
+      readonly quantity: number;
+      readonly unitPriceCents: bigint;
+      readonly lineSubtotalCents: bigint;
+    }[];
+    readonly tickets: readonly {
+      readonly id: string;
+      readonly orderItemId: string;
+      readonly ticketTypeId: string;
+      readonly serialCode: string;
+      readonly holderName: string;
+      readonly qrKeyVersion: number;
+      readonly qrNonce: Uint8Array;
+      readonly qrSignature: Uint8Array;
+    }[];
+  },
+): Promise<void> {
+  await withRlsContext(writeDb, ctx, async (tx) => {
+    await tx.insert(orders).values({
+      id: input.orderId,
+      orderCode: input.orderCode,
+      eventId: input.eventId,
+      organizationId: ctx.orgId,
+      buyerUserId: input.walkupBuyerUserId,
+      buyerName: input.buyerName,
+      buyerEmail: input.buyerEmail,
+      status: "pending",
+      gateway: "box_office",
+      paymentMethod: input.paymentMethod,
+      ticketSubtotalCents: input.totalCents,
+      discountCents: 0n,
+      platformFeeCents: 0n,
+      platformVatCents: 0n,
+      gatewayFeeCents: 0n,
+      gatewayVatCents: 0n,
+      buyerTotalCents: input.totalCents,
+      organizerNetCents: input.totalCents,
+      analyticsEventId: input.analyticsEventId,
+    });
+
+    if (input.items.length > 0) {
+      await tx.insert(orderItems).values(
+        input.items.map((item) => ({
+          id: item.id,
+          orderId: input.orderId,
+          ticketTypeId: item.ticketTypeId,
+          ticketReleaseId: item.ticketReleaseId,
+          quantity: item.quantity,
+          unitPriceCents: item.unitPriceCents,
+          lineSubtotalCents: item.lineSubtotalCents,
+          lineFeeCents: 0n,
+        })),
+      );
+    }
+
+    await tx
+      .update(orders)
+      .set({
+        status: "paid",
+        paidAt: input.issuedAt,
+        updatedAt: input.issuedAt,
+      })
+      .where(and(eq(orders.id, input.orderId), eq(orders.organizationId, ctx.orgId)));
+
+    for (const ticket of input.tickets) {
+      await tx.insert(tickets).values({
+        id: ticket.id,
+        orderId: input.orderId,
+        orderItemId: ticket.orderItemId,
+        eventId: input.eventId,
+        organizationId: ctx.orgId,
+        ticketTypeId: ticket.ticketTypeId,
+        ownerUserId: input.walkupBuyerUserId,
+        serialCode: ticket.serialCode,
+        holderName: ticket.holderName,
+        qrKeyVersion: ticket.qrKeyVersion,
+        qrNonce: ticket.qrNonce,
+        qrSignature: ticket.qrSignature,
+      });
+    }
+  });
+}
+
+export async function voidBoxOfficeOrderPg(
+  writeDb: AnyEventosPgDb,
+  ctx: { readonly userId: string; readonly orgId: string },
+  input: { readonly orderId: string; readonly voidedAt: Date },
+): Promise<{ readonly orderUpdated: boolean; readonly revokedTicketsCount: number }> {
+  return withRlsContext(writeDb, ctx, async (tx) => {
+    const existingTickets = await tx
+      .select({ id: tickets.id })
+      .from(tickets)
+      .where(and(eq(tickets.orderId, input.orderId), eq(tickets.organizationId, ctx.orgId)));
+
+    const updatedOrders = await tx
+      .update(orders)
+      .set({
+        status: "refunded",
+        updatedAt: input.voidedAt,
+      })
+      .where(and(eq(orders.id, input.orderId), eq(orders.organizationId, ctx.orgId)))
+      .returning({ id: orders.id });
+
+    if (updatedOrders.length !== 1) {
+      throw new Error(
+        `BOX_OFFICE_VOID_ORDER_NOT_UPDATED: order ${input.orderId} in org ${ctx.orgId} rejected by RLS or missing.`,
+      );
+    }
+
+    const updatedTickets = await tx
+      .update(tickets)
+      .set({
+        status: "revoked",
+        updatedAt: input.voidedAt,
+      })
+      .where(and(eq(tickets.orderId, input.orderId), eq(tickets.organizationId, ctx.orgId)))
+      .returning({ id: tickets.id });
+
+    if (updatedTickets.length !== existingTickets.length) {
+      throw new Error(
+        `BOX_OFFICE_VOID_TICKETS_MISMATCH: expected ${existingTickets.length} revoked ticket(s), updated ${updatedTickets.length}.`,
+      );
+    }
+
+    return {
+      orderUpdated: true,
+      revokedTicketsCount: updatedTickets.length,
+    };
   });
 }
 

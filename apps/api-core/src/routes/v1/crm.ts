@@ -998,6 +998,200 @@ function recordCrmAudit(input: {
   return entry;
 }
 
+const MAX_UNSUBSCRIBE_BODY_BYTES = 4_096;
+const ephemeralUnsubscribeSecretByStore = new WeakMap<CrmStore, string>();
+
+function resolveSharedUnsubscribeSecret(
+  store: CrmStore,
+  overrideSecret: string | undefined,
+  env: Env | undefined,
+): string | null {
+  const override = overrideSecret?.trim();
+  if (override !== undefined && override.length > 0) {
+    return TEXT_ENCODER.encode(override).byteLength >= MIN_SIGNING_SECRET_BYTES ? override : null;
+  }
+  const crmSecret = readOptionalEnvValue(env, "CRM_UNSUBSCRIBE_SECRET");
+  if (crmSecret !== undefined) {
+    return TEXT_ENCODER.encode(crmSecret).byteLength >= MIN_SIGNING_SECRET_BYTES
+      ? crmSecret
+      : null;
+  }
+  const authSecret = readOptionalEnvValue(env, "BETTER_AUTH_SECRET");
+  if (authSecret !== undefined) {
+    return TEXT_ENCODER.encode(authSecret).byteLength >= MIN_SIGNING_SECRET_BYTES
+      ? authSecret
+      : null;
+  }
+  const environment = readOptionalEnvValue(env, "ENVIRONMENT") ?? "production";
+  if (environment !== "development" && environment !== "test") {
+    return null;
+  }
+  let secret = ephemeralUnsubscribeSecretByStore.get(store);
+  if (!secret) {
+    secret = randomBase64Url(32);
+    ephemeralUnsubscribeSecretByStore.set(store, secret);
+  }
+  return secret;
+}
+
+/**
+ * Handler público reutilizable de baja ARCO/LFPDPPP (`POST /api/v1/studio/crm/unsubscribe`
+ * y alias `POST /api/v1/crm/unsubscribe`) preservando `requestId` y con límite estricto de payload.
+ */
+export function createPublicCrmUnsubscribeHandler(options: CrmRoutesOptions) {
+  const { authService } = options;
+  const store = options.store ?? createCrmStore({ seedDemoData: true });
+  const nowFn = options.now ?? (() => authService.nowMs());
+
+  return async (c: Context<AuthAppEnv>) => {
+    c.header("Cache-Control", "private, no-store");
+    const signingSecret = resolveSharedUnsubscribeSecret(
+      store,
+      options.unsubscribeSecretOverride,
+      c.env,
+    );
+    if (!signingSecret) {
+      return authErrorResponse(
+        c,
+        503,
+        "CRM_SIGNING_NOT_CONFIGURED",
+        "Servicio de baja firmada no configurado en este entorno.",
+        false,
+      );
+    }
+
+    const rawContentLength = c.req.header("Content-Length");
+    if (rawContentLength !== undefined) {
+      const parsedLength = Number(rawContentLength);
+      if (Number.isFinite(parsedLength) && parsedLength > MAX_UNSUBSCRIBE_BODY_BYTES) {
+        return authErrorResponse(
+          c,
+          413,
+          "PAYLOAD_TOO_LARGE",
+          "El cuerpo de la solicitud excede el límite permitido.",
+          false,
+        );
+      }
+    }
+
+    let token = c.req.query("token")?.trim() ?? "";
+    const contentType = c.req.header("Content-Type")?.toLowerCase() ?? "";
+
+    if (!token && contentType.includes("application/json")) {
+      const rawText = await c.req.text();
+      if (TEXT_ENCODER.encode(rawText).byteLength > MAX_UNSUBSCRIBE_BODY_BYTES) {
+        return authErrorResponse(
+          c,
+          413,
+          "PAYLOAD_TOO_LARGE",
+          "El cuerpo de la solicitud excede el límite permitido.",
+          false,
+        );
+      }
+      let rawBody: unknown;
+      try {
+        rawBody = JSON.parse(rawText);
+      } catch {
+        return authErrorResponse(c, 400, "VALIDATION_ERROR", "Cuerpo JSON malformado.", false);
+      }
+      const parsed = parseStrictJsonObject(rawBody, UNSUBSCRIBE_BODY_KEYS);
+      if (!parsed || typeof parsed.token !== "string") {
+        return authErrorResponse(
+          c,
+          400,
+          "VALIDATION_ERROR",
+          "Token de cancelación ARCO requerido.",
+          false,
+        );
+      }
+      token = parsed.token.trim();
+    }
+
+    if (!token) {
+      return authErrorResponse(
+        c,
+        400,
+        "VALIDATION_ERROR",
+        "Token de cancelación ARCO requerido.",
+        false,
+      );
+    }
+
+    const nowMs = nowFn();
+    const verified = await verifyCrmUnsubscribeToken({
+      secret: signingSecret,
+      token,
+      nowMs,
+    });
+
+    if (!verified.ok) {
+      emitSafeAuditLog({
+        event: "crm.unsubscribe_token_rejected",
+        outcome: "deny",
+        code: "INVALID_UNSUBSCRIBE_TOKEN",
+        requestId: c.get("requestId"),
+        timestamp: new Date(nowMs).toISOString(),
+      });
+      return authErrorResponse(
+        c,
+        403,
+        "INVALID_UNSUBSCRIBE_TOKEN",
+        "El enlace de cancelación de suscripción es inválido o ha expirado.",
+        false,
+      );
+    }
+
+    const optOutAtIso = new Date(nowMs).toISOString();
+    const result = store.optOutContactForOrg({
+      orgId: verified.organizationId,
+      contactId: verified.contactId,
+      optOutAtIso,
+    });
+
+    if (!result) {
+      return authErrorResponse(
+        c,
+        404,
+        "CRM_CONTACT_NOT_FOUND",
+        "No se encontró la suscripción asociada al enlace.",
+        false,
+      );
+    }
+
+    const emailHash = (await sha256Base64Url(result.contact.emailNormalized)).slice(0, 16);
+    const audit = recordCrmAudit({
+      c,
+      store,
+      authService,
+      orgId: verified.organizationId,
+      actorUserId: null,
+      action: "crm.unsubscribe_public_arco",
+      entityType: "crm_contact",
+      entityId: result.contact.contactId,
+      metadata: {
+        channelScope: "all_marketing",
+        contactEmailHashPrefix: emailHash,
+        verifiedByHmac: true,
+        alreadyOptedOut: result.alreadyOptedOut,
+        lfpdppp: true,
+      },
+      nowMs,
+    });
+
+    const responseBody: CrmOptOutResponseDto = {
+      organizationId: verified.organizationId,
+      contactId: result.contact.contactId,
+      marketingEmailOptIn: false,
+      marketingWhatsappOptIn: false,
+      optOutAtIso: result.contact.optOutAtIso ?? optOutAtIso,
+      alreadyOptedOut: result.alreadyOptedOut,
+      auditLogId: audit.id,
+    };
+
+    return c.json(responseBody, 200);
+  };
+}
+
 /**
  * Crea las rutas CRM multi-tenant LFPDPPP montables bajo `/api/v1/studio`.
  */
@@ -1008,33 +1202,8 @@ export function createCrmRoutes(options: CrmRoutesOptions): Hono<AuthAppEnv> {
   const nowFn = options.now ?? (() => authService.nowMs());
   const publicApiOrigin = (options.publicApiOrigin ?? "https://api.eventos.now").replace(/\/+$/, "");
 
-  let ephemeralUnsubscribeSecret: string | null = null;
-  const resolveUnsubscribeSecret = (env: Env | undefined): string | null => {
-    const override = options.unsubscribeSecretOverride?.trim();
-    if (override !== undefined && override.length > 0) {
-      return TEXT_ENCODER.encode(override).byteLength >= MIN_SIGNING_SECRET_BYTES ? override : null;
-    }
-    const crmSecret = readOptionalEnvValue(env, "CRM_UNSUBSCRIBE_SECRET");
-    if (crmSecret !== undefined) {
-      return TEXT_ENCODER.encode(crmSecret).byteLength >= MIN_SIGNING_SECRET_BYTES
-        ? crmSecret
-        : null;
-    }
-    const authSecret = readOptionalEnvValue(env, "BETTER_AUTH_SECRET");
-    if (authSecret !== undefined) {
-      return TEXT_ENCODER.encode(authSecret).byteLength >= MIN_SIGNING_SECRET_BYTES
-        ? authSecret
-        : null;
-    }
-    const environment = readOptionalEnvValue(env, "ENVIRONMENT") ?? "production";
-    if (environment !== "development" && environment !== "test") {
-      return null;
-    }
-    if (!ephemeralUnsubscribeSecret) {
-      ephemeralUnsubscribeSecret = randomBase64Url(32);
-    }
-    return ephemeralUnsubscribeSecret;
-  };
+  const resolveUnsubscribeSecret = (env: Env | undefined): string | null =>
+    resolveSharedUnsubscribeSecret(store, options.unsubscribeSecretOverride, env);
 
   const completedCampaigns = new Map<string, CompletedIdempotencyEntry<CrmCampaignCreateResponseDto>>();
   const inFlightCampaigns = new Map<string, InFlightIdempotencyEntry<CrmCampaignCreateResponseDto>>();
@@ -1314,124 +1483,10 @@ export function createCrmRoutes(options: CrmRoutesOptions): Hono<AuthAppEnv> {
    * 3. POST /crm/unsubscribe — Revocación pública ARCO/LFPDPPP firmada HMAC (sin sesión Studio).
    * Soporta `{ token }` en JSON y RFC 8058 One-Click (`?token=...` con cuerpo `List-Unsubscribe=One-Click`).
    */
-  router.post("/crm/unsubscribe", async (c) => {
-    const signingSecret = resolveUnsubscribeSecret(c.env);
-    if (!signingSecret) {
-      return authErrorResponse(
-        c,
-        503,
-        "CRM_SIGNING_NOT_CONFIGURED",
-        "Servicio de baja firmada no configurado en este entorno.",
-        false,
-      );
-    }
-
-    let token = c.req.query("token")?.trim() ?? "";
-    const contentType = c.req.header("Content-Type")?.toLowerCase() ?? "";
-
-    if (!token && contentType.includes("application/json")) {
-      let rawBody: unknown;
-      try {
-        rawBody = await c.req.json();
-      } catch {
-        return authErrorResponse(c, 400, "VALIDATION_ERROR", "Cuerpo JSON malformado.", false);
-      }
-      const parsed = parseStrictJsonObject(rawBody, UNSUBSCRIBE_BODY_KEYS);
-      if (!parsed || typeof parsed.token !== "string") {
-        return authErrorResponse(
-          c,
-          400,
-          "VALIDATION_ERROR",
-          "Token de cancelación ARCO requerido.",
-          false,
-        );
-      }
-      token = parsed.token.trim();
-    }
-
-    if (!token) {
-      return authErrorResponse(
-        c,
-        400,
-        "VALIDATION_ERROR",
-        "Token de cancelación ARCO requerido.",
-        false,
-      );
-    }
-
-    const nowMs = nowFn();
-    const verified = await verifyCrmUnsubscribeToken({
-      secret: signingSecret,
-      token,
-      nowMs,
-    });
-
-    if (!verified.ok) {
-      emitSafeAuditLog({
-        event: "crm.unsubscribe_token_rejected",
-        outcome: "deny",
-        code: "INVALID_UNSUBSCRIBE_TOKEN",
-        requestId: c.get("requestId"),
-        timestamp: new Date(nowMs).toISOString(),
-      });
-      return authErrorResponse(
-        c,
-        403,
-        "INVALID_UNSUBSCRIBE_TOKEN",
-        "El enlace de cancelación de suscripción es inválido o ha expirado.",
-        false,
-      );
-    }
-
-    const optOutAtIso = new Date(nowMs).toISOString();
-    const result = store.optOutContactForOrg({
-      orgId: verified.organizationId,
-      contactId: verified.contactId,
-      optOutAtIso,
-    });
-
-    if (!result) {
-      return authErrorResponse(
-        c,
-        404,
-        "CRM_CONTACT_NOT_FOUND",
-        "No se encontró la suscripción asociada al enlace.",
-        false,
-      );
-    }
-
-    const emailHash = (await sha256Base64Url(result.contact.emailNormalized)).slice(0, 16);
-    const audit = recordCrmAudit({
-      c,
-      store,
-      authService,
-      orgId: verified.organizationId,
-      actorUserId: null,
-      action: "crm.unsubscribe_public_arco",
-      entityType: "crm_contact",
-      entityId: result.contact.contactId,
-      metadata: {
-        channelScope: "all_marketing",
-        contactEmailHashPrefix: emailHash,
-        verifiedByHmac: true,
-        alreadyOptedOut: result.alreadyOptedOut,
-        lfpdppp: true,
-      },
-      nowMs,
-    });
-
-    const responseBody: CrmOptOutResponseDto = {
-      organizationId: verified.organizationId,
-      contactId: result.contact.contactId,
-      marketingEmailOptIn: false,
-      marketingWhatsappOptIn: false,
-      optOutAtIso: result.contact.optOutAtIso ?? optOutAtIso,
-      alreadyOptedOut: result.alreadyOptedOut,
-      auditLogId: audit.id,
-    };
-
-    return c.json(responseBody, 200);
-  });
+  router.post(
+    "/crm/unsubscribe",
+    createPublicCrmUnsubscribeHandler({ ...options, store }),
+  );
 
   /**
    * 4. GET /orgs/:orgId/crm/campaigns — Lista campañas de la organización y métricas de envío/supresión.

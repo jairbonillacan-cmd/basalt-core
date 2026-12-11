@@ -28,16 +28,28 @@ import {
   type SelectOption,
 } from "@eventos/ui";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { generateUuidV7 } from "@eventos/ticketing-domain/ids";
 import {
   ZERO_CENTS,
   addCents,
   cents,
   formatMxnCents,
   subCents,
+  toSafeNumber,
   type Cents,
-} from "../../../../../packages/ticketing-domain/src/money";
-import type { EventSigningKeyPair } from "../../../../../packages/ticketing-domain/src/qr-crypto";
-import { formatStudioDateTime } from "../studio/studio-data";
+} from "@eventos/ticketing-domain/money";
+import {
+  importEd25519PublicKey,
+  verifyTicketQr,
+  type EventSigningKeyPair,
+} from "@eventos/ticketing-domain/qr-crypto";
+import {
+  apiCloseBoxOfficeShift,
+  apiIssueBoxOfficeOrder,
+  apiVoidBoxOfficeOrder,
+} from "../studio/studio-api";
+import { formatStudioDateTime, useStudioWorkspace } from "../studio/studio-data";
+import { buildEscPosThermalReceipt } from "./escpos-receipt";
 import {
   buildShiftReconciliationReport,
   closeBoxOfficeShift,
@@ -119,6 +131,7 @@ function nextClientIdempotencyKey(): string {
 }
 
 export function BoxOfficeWorkspace() {
+  const { workspace, syncMode, syncError } = useStudioWorkspace();
   const [catalog, setCatalog] = useState<readonly BoxOfficeEventCatalogItem[]>(() =>
     createInitialBoxOfficeCatalog(),
   );
@@ -133,6 +146,7 @@ export function BoxOfficeWorkspace() {
       "Carla Domínguez (Taquilla)",
     ),
   );
+  const apiShiftInitializedRef = useRef<boolean>(false);
 
   // Cantidades seleccionadas por tierId
   const [quantitiesByTier, setQuantitiesByTier] = useState<Readonly<Record<string, number>>>({});
@@ -196,10 +210,36 @@ export function BoxOfficeWorkspace() {
     return signingKeyPairPromiseRef.current;
   };
 
-  // Hidratación cliente: soporte `?data=worst` (break-ui) + precalentamiento de llave Ed25519
+  // Hidratación cliente: soporte `?data=worst` (break-ui), shift UUIDv7 único por sesión API (HIGH-2) y llave local solo en preview
   useEffect(() => {
     draftIdempotencyKeyRef.current = nextClientIdempotencyKey();
-    void ensureSigningKeyPair();
+    if (syncMode === "preview") {
+      void ensureSigningKeyPair();
+    } else if (syncMode === "api" && !apiShiftInitializedRef.current) {
+      apiShiftInitializedRef.current = true;
+      const freshShiftId = generateUuidV7();
+      const firstOrgEvent = workspace.events[0];
+      setShift((prev) => ({
+        ...prev,
+        shiftId: freshShiftId,
+        organizationName: workspace.organization.displayName,
+        operatorName: workspace.organization.actorLabel,
+        ...(firstOrgEvent
+          ? {
+              eventId: firstOrgEvent.id,
+              eventTitle: firstOrgEvent.title,
+              venueName: firstOrgEvent.venueName,
+            }
+          : {}),
+      }));
+    } else if (syncMode === "error") {
+      setFeedback({
+        tone: "danger",
+        title: "No se pudo sincronizar la taquilla con el servidor",
+        description:
+          syncError ?? "Verifica tu sesión y permisos antes de emitir o cerrar turnos de caja.",
+      });
+    }
 
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
@@ -219,7 +259,30 @@ export function BoxOfficeWorkspace() {
       setBuyerName("Đặng Thị Ngọc Hân / نور الهدى عبد الرحمن");
       setQuantitiesByTier({ [worstEvent.tiers[0]!.tierId]: 1 });
     }
-  }, []);
+  }, [syncMode]);
+
+  // Sincronizar catálogo de eventos autoritativo cuando hay sesión Studio activa
+  useEffect(() => {
+    if (syncMode !== "api" || workspace.events.length === 0) return;
+    const mapped: BoxOfficeEventCatalogItem[] = workspace.events.map((ev) => ({
+      eventId: ev.id,
+      organizationName: workspace.organization.displayName,
+      title: ev.title,
+      venueName: ev.venueName,
+      startsAtIso: ev.startsAt,
+      tiers: ev.tiers.map((t) => ({
+        tierId: t.id,
+        name: t.name,
+        kind: t.kind === "table" ? "table" : t.kind === "seated" ? "seated" : "general",
+        unitPriceCents: cents(t.priceCents),
+        availableCount: Math.max(0, t.capacity - t.soldCount - t.courtesiesCount),
+      })),
+    }));
+    setCatalog(mapped);
+    if (!mapped.some((m) => m.eventId === selectedEventId) && mapped[0]) {
+      setSelectedEventId(mapped[0].eventId);
+    }
+  }, [selectedEventId, syncMode, workspace.events, workspace.organization.displayName]);
 
   const activeEvent = useMemo(
     () => catalog.find((item) => item.eventId === selectedEventId) ?? catalog[0]!,
@@ -417,6 +480,171 @@ export function BoxOfficeWorkspace() {
 
     setIsIssuing(true);
     try {
+      if (syncMode === "loading" || syncMode === "error") {
+        setFeedback({
+          tone: "danger",
+          title: "Taquilla pendiente de sincronización con servidor",
+          description:
+            syncError ??
+            "Espera a que se verifique tu sesión o recarga antes de emitir boletos en taquilla.",
+        });
+        return;
+      }
+      if (syncMode === "api") {
+        const apiRes = await apiIssueBoxOfficeOrder(
+          workspace.organization.id,
+          draftIdempotencyKeyRef.current,
+          {
+            eventId: activeEvent.eventId,
+            shiftId: shift.shiftId,
+            openingFloatCents: toSafeNumber(shift.openingFloatCents),
+            registerLabel: shift.registerLabel,
+            buyerDisplayName: buyerName.trim() || "Asistente Taquilla",
+            paymentMethod,
+            ...(paymentMethod === "cash"
+              ? { cashTenderedCents: toSafeNumber(parsedCashTenderedCents ?? ZERO_CENTS) }
+              : {
+                  terminalProvider,
+                  terminalRef: terminalRef.trim(),
+                  cardLast4: cardLast4.trim(),
+                }),
+            items: cartLines.map((line) => ({ tierId: line.tierId, quantity: line.quantity })),
+          },
+        );
+        if (!apiRes.ok) {
+          setFeedback({
+            tone: "danger",
+            title: "No se pudo emitir la orden en servidor",
+            description: apiRes.message,
+          });
+          return;
+        }
+        const srv = apiRes.data;
+        const verifyStart = performance.now();
+        const serverPubKey = await importEd25519PublicKey(srv.publicKeySpkiB64Url);
+        for (const t of srv.tickets) {
+          const check = await verifyTicketQr({
+            payload: t.qrPayload,
+            expectedEventId: srv.eventId,
+            publicKeysByVersion: new Map([[t.keyVersion, serverPubKey]]),
+          });
+          if (!check.ok) {
+            setFeedback({
+              tone: "danger",
+              title: "Error de verificación criptográfica",
+              description: "La firma Ed25519 recibida no superó la validación local.",
+            });
+            return;
+          }
+        }
+        const verifyDurationMs = Math.max(0.1, performance.now() - verifyStart);
+        const mappedItems = srv.items.map((item) => ({
+          tierId: item.tierId,
+          tierName: item.tierName,
+          quantity: item.quantity,
+          unitPriceCents: cents(item.unitPriceCents),
+          lineSubtotalCents: cents(item.lineSubtotalCents),
+        }));
+        const escposReceipt = buildEscPosThermalReceipt({
+          organizationName: workspace.organization.displayName,
+          eventTitle: srv.eventTitle,
+          venueName: activeEvent.venueName,
+          registerLabel: shift.registerLabel,
+          operatorName: shift.operatorName,
+          orderCode: srv.orderCode,
+          buyerDisplayName: srv.buyerDisplayName,
+          issuedAtIso: srv.issuedAtIso,
+          paymentMethod: srv.payment.method,
+          totalCents: cents(srv.payment.totalCents),
+          cashTenderedCents: cents(srv.payment.cashTenderedCents),
+          changeDueCents: cents(srv.payment.changeDueCents),
+          terminalRef: srv.payment.terminalRef,
+          cardLast4: srv.payment.cardLast4,
+          items: mappedItems,
+          tickets: srv.tickets.map((t) => ({
+            ticketId: t.ticketId,
+            tierName: t.tierName,
+            seatOrUnitLabel: t.seatOrUnitLabel,
+            qrPayload: t.qrPayload,
+            qrNonce: t.qrNonce,
+          })),
+        });
+        const newOrder: BoxOfficeOrder = {
+          orderId: srv.orderId,
+          orderCode: srv.orderCode,
+          idempotencyKey: draftIdempotencyKeyRef.current,
+          requestFingerprint: srv.auditLogId,
+          shiftId: srv.shiftId,
+          eventId: srv.eventId,
+          eventTitle: srv.eventTitle,
+          buyerDisplayName: srv.buyerDisplayName,
+          status: srv.status,
+          payment: {
+            method: srv.payment.method,
+            totalCents: cents(srv.payment.totalCents),
+            cashTenderedCents: cents(srv.payment.cashTenderedCents),
+            changeDueCents: cents(srv.payment.changeDueCents),
+            terminalProvider: srv.payment.terminalProvider,
+            terminalRef: srv.payment.terminalRef,
+            cardLast4: srv.payment.cardLast4,
+          },
+          items: mappedItems,
+          tickets: srv.tickets.map((t) => ({
+            ticketId: t.ticketId,
+            eventId: t.eventId,
+            tierId: t.tierId,
+            tierName: t.tierName,
+            seatOrUnitLabel: t.seatOrUnitLabel,
+            holderName: t.holderName,
+            qrPayload: t.qrPayload,
+            qrNonce: t.qrNonce,
+            eventShortId: t.eventShortId,
+            keyVersion: t.keyVersion,
+            status: t.status,
+            verifiedOfflineMs: verifyDurationMs / Math.max(1, srv.tickets.length),
+          })),
+          verifiedAtIssuance: true,
+          verificationDurationMs: verifyDurationMs,
+          escposReceipt,
+          issuedAtIso: srv.issuedAtIso,
+          voidedAtIso: srv.voidedAtIso,
+          voidReason: srv.voidReason,
+        };
+        setShift((prev) => ({
+          ...prev,
+          keyVersion: srv.keyVersion,
+          publicKeySpkiB64Url: srv.publicKeySpkiB64Url,
+          orders: [newOrder, ...prev.orders.filter((o) => o.orderId !== newOrder.orderId)],
+          auditLogs: [
+            {
+              id: srv.auditLogId,
+              action: "box_office.order_issued",
+              entityId: srv.orderId,
+              summary: `Emisión autoritativa servidor ${srv.orderCode} (${formatTicketQuantityLabel(srv.tickets.length)})`,
+              occurredAtIso: srv.issuedAtIso,
+            },
+            ...prev.auditLogs,
+          ],
+        }));
+        setSelectedOrderId(newOrder.orderId);
+        setQuantitiesByTier({});
+        setCashTenderedRaw("");
+        setTerminalRef("");
+        setCardLast4("");
+        setSaleTouched({ cash: false, terminalRef: false, cardLast4: false });
+        setSaleSubmitted(false);
+        saleFormRef.current?.reset();
+        setSaleFormResetKey((k) => k + 1);
+        rotateDraftIdempotencyKey();
+
+        setFeedback({
+          tone: "success",
+          title: "Boletos emitidos por servidor y sincronizados con puerta",
+          description: `Orden ${newOrder.orderCode} (${formatTicketQuantityLabel(newOrder.tickets.length)}) firmada en servidor con Ed25519 y verificada en ${verifyDurationMs.toFixed(2)} ms.`,
+        });
+        return;
+      }
+
       const keyPair = await ensureSigningKeyPair();
       const result = await issueBoxOfficeOrder(shift, {
         idempotencyKey: draftIdempotencyKeyRef.current,
@@ -470,7 +698,31 @@ export function BoxOfficeWorkspace() {
     }
   };
 
-  const handleVoidOrder = (order: BoxOfficeOrder) => {
+  const handleVoidOrder = async (order: BoxOfficeOrder) => {
+    if (syncMode === "loading" || syncMode === "error") {
+      setFeedback({
+        tone: "danger",
+        title: "Sincronización requerida para anular orden",
+        description:
+          syncError ?? "No se puede anular ni revocar un boleto QR sin conexión autoritativa.",
+      });
+      return;
+    }
+    if (syncMode === "api") {
+      const apiRes = await apiVoidBoxOfficeOrder(
+        workspace.organization.id,
+        order.orderId,
+        "Anulación solicitada en taquilla",
+      );
+      if (!apiRes.ok) {
+        setFeedback({
+          tone: "danger",
+          title: "No se pudo anular la orden en servidor",
+          description: apiRes.message,
+        });
+        return;
+      }
+    }
     const result = voidBoxOfficeOrder(shift, order.orderId, "Anulación solicitada en taquilla");
     if (!result.ok) {
       setFeedback({ tone: "danger", title: "No se pudo anular", description: result.message });
@@ -511,8 +763,64 @@ export function BoxOfficeWorkspace() {
     );
   };
 
-  const executeShiftClose = (countedCents: Cents) => {
+  const executeShiftClose = async (countedCents: Cents) => {
     setPendingCloseCountedCents(null);
+    if (syncMode === "loading" || syncMode === "error") {
+      setFeedback({
+        tone: "danger",
+        title: "Sincronización requerida para cierre de turno",
+        description:
+          syncError ?? "No se puede cerrar el turno de caja sin respuesta autoritativa del servidor.",
+      });
+      return;
+    }
+    let authoritativeReport: ShiftReconciliationReport | null = null;
+    if (syncMode === "api") {
+      const apiRes = await apiCloseBoxOfficeShift(workspace.organization.id, {
+        shiftId: shift.shiftId,
+        eventId: activeEvent.eventId,
+        openingFloatCents: toSafeNumber(shift.openingFloatCents),
+        countedCashCents: toSafeNumber(countedCents),
+        registerLabel: shift.registerLabel,
+      });
+      if (!apiRes.ok) {
+        setFeedback({
+          tone: "danger",
+          title: "No se pudo cerrar el corte en servidor",
+          description: apiRes.message,
+        });
+        return;
+      }
+      const r = apiRes.data.reconciliation;
+      authoritativeReport = {
+        shiftId: shift.shiftId,
+        eventId: activeEvent.eventId,
+        registerLabel: shift.registerLabel,
+        operatorName: shift.operatorName,
+        openingFloatCents: cents(r.openingFloatCents),
+        cashGrossCents: cents(r.cashGrossCents),
+        cashRefundsCents: cents(r.cashRefundsCents),
+        cashNetCents: cents(r.cashNetCents),
+        expectedCashInDrawerCents: cents(r.expectedCashInDrawerCents),
+        tapToPayGrossCents: cents(r.tapToPayGrossCents),
+        tapToPayRefundsCents: cents(r.tapToPayRefundsCents),
+        tapToPayNetCents: cents(r.tapToPayNetCents),
+        totalGrossSalesCents: cents(r.totalGrossSalesCents),
+        totalRefundsCents: cents(r.totalRefundsCents),
+        totalNetSalesCents: cents(r.totalNetSalesCents),
+        ordersCount: r.ordersCount,
+        activeOrdersCount: r.activeOrdersCount,
+        voidedOrdersCount: r.voidedOrdersCount,
+        ticketsIssuedCount: r.ticketsIssuedCount,
+        ticketsRevokedCount: r.ticketsRevokedCount,
+        ticketsActiveCount: r.ticketsActiveCount,
+        countedCashCents: cents(r.countedCashCents),
+        discrepancyCents: BigInt(r.discrepancyCents),
+        discrepancyAbsCents: cents(r.discrepancyAbsCents),
+        reconciliationStatus: r.reconciliationStatus,
+        generatedAtIso: r.generatedAtIso,
+      };
+    }
     const closed = closeBoxOfficeShift(shift, countedCents);
     if (!closed.ok) {
       setFeedback({
@@ -522,17 +830,21 @@ export function BoxOfficeWorkspace() {
       });
       return;
     }
-    setShift(closed.shift);
-    setReconciliationPreview(closed.report);
+    const finalReport = authoritativeReport ?? closed.report;
+    setShift({
+      ...closed.shift,
+      lastReconciliation: finalReport,
+    });
+    setReconciliationPreview(finalReport);
     const statusText =
-      closed.report.reconciliationStatus === "balanced"
+      finalReport.reconciliationStatus === "balanced"
         ? "Cuadrado $0.00 MXN"
-        : closed.report.reconciliationStatus === "over"
-          ? `Sobrante ${formatSignedMxnCents(closed.report.discrepancyCents)}`
-          : `Faltante ${formatSignedMxnCents(closed.report.discrepancyCents)}`;
-    const msg = `Corte de turno ejecutado: esperado ${formatMxnCents(closed.report.expectedCashInDrawerCents)}, contado ${formatMxnCents(closed.report.countedCashCents)}. Resultado: ${statusText}.`;
+        : finalReport.reconciliationStatus === "over"
+          ? `Sobrante ${formatSignedMxnCents(finalReport.discrepancyCents)}`
+          : `Faltante ${formatSignedMxnCents(finalReport.discrepancyCents)}`;
+    const msg = `Corte de turno ejecutado: esperado ${formatMxnCents(finalReport.expectedCashInDrawerCents)}, contado ${formatMxnCents(finalReport.countedCashCents)}. Resultado: ${statusText}.`;
     setFeedback({
-      tone: closed.report.reconciliationStatus === "balanced" ? "success" : "warning",
+      tone: finalReport.reconciliationStatus === "balanced" ? "success" : "warning",
       title: `Corte de caja cerrado · ${statusText}`,
       description: msg,
     });
@@ -712,8 +1024,10 @@ export function BoxOfficeWorkspace() {
             <Chip tone="neutral" mono>
               {shift.registerLabel}
             </Chip>
-            <Chip tone="neutral" mono>
-              Studio 0ms
+            <Chip tone={syncMode === "api" ? "success" : "warning"}>
+              {syncMode === "api"
+                ? "Firma oficial Ed25519 servidor"
+                : "Modo demostración sin sesión"}
             </Chip>
           </div>
 
@@ -1521,7 +1835,9 @@ export function BoxOfficeWorkspace() {
                   ariaLabel="Mantén presionado para cerrar turno de taquilla"
                   confirmedLabel="Turno cerrado"
                   holdMs={750}
-                  onConfirm={() => executeShiftClose(pendingCloseCountedCents)}
+                  onConfirm={() => {
+                    void executeShiftClose(pendingCloseCountedCents);
+                  }}
                   className="whitespace-nowrap px-4 py-2 text-xs"
                 />
               </div>

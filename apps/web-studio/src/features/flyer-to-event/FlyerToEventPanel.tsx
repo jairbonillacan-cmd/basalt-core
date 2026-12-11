@@ -34,6 +34,11 @@ import {
   type FormEvent,
 } from "react";
 import {
+  apiAnalyzeAnomalies,
+  apiEvaluateSellOutAlerts,
+  apiExtractFlyerToEvent,
+} from "../studio/studio-api";
+import {
   STUDIO_CATEGORY_OPTIONS,
   STUDIO_TIER_KIND_OPTIONS,
   formatCentsForPesosInput,
@@ -117,9 +122,10 @@ export interface FlyerToEventPanelProps {
 }
 
 export function FlyerToEventPanel({ onDraftCreated }: FlyerToEventPanelProps = {}) {
-  const { workspace, createEvent } = useStudioWorkspace();
+  const { workspace, syncMode, createEvent } = useStudioWorkspace();
   const [state, setState] = useState<FlyerCopilotState>(() => createInitialFlyerCopilotState());
   const [activeTab, setActiveTab] = useState<CopilotSectionTab>("flyer");
+  const [refreshingAlerts, setRefreshingAlerts] = useState(false);
 
   // Estado del selector / dropzone de flyer
   const fileInputId = useId();
@@ -256,10 +262,91 @@ export function FlyerToEventPanel({ onDraftCreated }: FlyerToEventPanelProps = {
 
     setIsExtracting(true);
     try {
-      const extracted = simulateClientFlyerExtraction(
+      let extracted = simulateClientFlyerExtraction(
         { name: candidate.name, type: check.mimeType, size: check.sizeBytes },
         hintText,
       );
+      let usedServer = false;
+
+      if (syncMode === "api") {
+        const apiRes = await apiExtractFlyerToEvent(workspace.organization.id, candidate, hintText);
+        if (!apiRes.ok) {
+          if (apiRes.kind === "api_error" || apiRes.kind === "step_up_required") {
+            setFeedback({
+              tone: "danger",
+              title: "El servidor rechazó el flyer",
+              description: apiRes.message,
+            });
+            setLiveAnnouncement(apiRes.message);
+            return;
+          }
+        } else {
+          const rawDraft: unknown = Reflect.get(apiRes.data, "draft");
+          if (rawDraft && typeof rawDraft === "object") {
+            const srvTitle = Reflect.get(rawDraft, "title");
+            const srvVenue = Reflect.get(rawDraft, "venueName");
+            const srvCity = Reflect.get(rawDraft, "city");
+            const srvCategory = Reflect.get(rawDraft, "category");
+            const srvStartsAt = Reflect.get(rawDraft, "startsAt");
+            const srvDesc = Reflect.get(rawDraft, "description");
+            const srvTiers = Reflect.get(rawDraft, "tiers");
+            const srvLineup = Reflect.get(rawDraft, "lineup");
+            const srvLatency = Reflect.get(apiRes.data, "latencyMs");
+            extracted = {
+              ...extracted,
+              title: typeof srvTitle === "string" && srvTitle.trim() ? srvTitle.trim() : extracted.title,
+              venueName:
+                typeof srvVenue === "string" && srvVenue.trim() ? srvVenue.trim() : extracted.venueName,
+              citySlug: typeof srvCity === "string" && srvCity.trim() ? srvCity.trim() : extracted.citySlug,
+              categorySlug:
+                typeof srvCategory === "string" && srvCategory.trim()
+                  ? srvCategory.trim()
+                  : extracted.categorySlug,
+              startsAtIso:
+                typeof srvStartsAt === "string" && srvStartsAt.trim()
+                  ? srvStartsAt.trim()
+                  : extracted.startsAtIso,
+              description:
+                typeof srvDesc === "string" && srvDesc.trim() ? srvDesc.trim() : extracted.description,
+              lineup: Array.isArray(srvLineup)
+                ? srvLineup.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+                : extracted.lineup,
+              tiers:
+                Array.isArray(srvTiers) && srvTiers.length > 0
+                  ? srvTiers.map((t, idx) => {
+                      const obj = t && typeof t === "object" ? t : {};
+                      const tName = Reflect.get(obj, "name");
+                      const tKind = Reflect.get(obj, "kind");
+                      const tPrice = Reflect.get(obj, "priceCents");
+                      const tCap = Reflect.get(obj, "capacity");
+                      return {
+                        id: `srv-tier-${idx + 1}`,
+                        name: typeof tName === "string" && tName.trim() ? tName.trim() : `Fase ${idx + 1}`,
+                        kind:
+                          tKind === "table" || tKind === "seated" || tKind === "cortesia"
+                            ? tKind
+                            : ("general" as const),
+                        priceCents:
+                          typeof tPrice === "number" && Number.isSafeInteger(tPrice) && tPrice >= 0
+                            ? tPrice
+                            : 50_000,
+                        capacity:
+                          typeof tCap === "number" && Number.isSafeInteger(tCap) && tCap >= 1
+                            ? tCap
+                            : 100,
+                      };
+                    })
+                  : extracted.tiers,
+              latencyMs:
+                typeof srvLatency === "number" && Number.isFinite(srvLatency)
+                  ? Math.round(srvLatency)
+                  : extracted.latencyMs,
+            };
+            usedServer = true;
+          }
+        }
+      }
+
       setState((prev) => ({ ...prev, draft: extracted }));
       const nextPriceMap: Record<string, string> = {};
       const nextCapMap: Record<string, string> = {};
@@ -273,7 +360,7 @@ export function FlyerToEventPanel({ onDraftCreated }: FlyerToEventPanelProps = {
       setHasSubmitted(false);
       setTouched({ title: false, venue: false, startsAt: false });
 
-      const msg = `Flyer "${candidate.name}" analizado en ${formatIntegerCount(extracted.latencyMs)} ms con ${formatTierCount(extracted.tiers.length)} extraídas.`;
+      const msg = `Flyer "${candidate.name}" analizado ${usedServer ? "por el Copiloto IA en servidor" : "en vista previa"} en ${formatIntegerCount(extracted.latencyMs)} ms con ${formatTierCount(extracted.tiers.length)} extraídas.`;
       setFeedback({
         tone: "success",
         title: "Borrador extraído desde flyer (<5s)",
@@ -355,7 +442,140 @@ export function FlyerToEventPanel({ onDraftCreated }: FlyerToEventPanelProps = {
     setLiveAnnouncement(`Fase ${tierName} eliminada del borrador.`);
   };
 
-  const handleSaveDraft = (event: FormEvent<HTMLFormElement>) => {
+  const handleRefreshServerAlerts = async () => {
+    if (refreshingAlerts) return;
+    setRefreshingAlerts(true);
+    try {
+      const activeEv = workspace.events[0];
+      if (!activeEv) return;
+      const nowIso = new Date().toISOString();
+      const [sellOutRes, anomaliesRes] = await Promise.all([
+        apiEvaluateSellOutAlerts(workspace.organization.id, {
+          eventId: activeEv.id,
+          eventTitle: activeEv.title,
+          nowIso,
+          tiers: activeEv.tiers.map((t) => ({
+            tierId: t.id,
+            tierName: t.name,
+            capacity: t.capacity,
+            soldCount: t.soldCount,
+            recentSalesLast15m: Math.max(1, Math.min(12, t.soldCount)),
+            unitPriceCents: t.priceCents,
+          })),
+        }),
+        apiAnalyzeAnomalies(workspace.organization.id, {
+          eventId: activeEv.id,
+          nowIso,
+          windowMinutes: 15,
+          paymentAttempts: [],
+          holdAttempts: [],
+        }),
+      ]);
+      if (!sellOutRes.ok || !anomaliesRes.ok) {
+        const failed = !sellOutRes.ok ? sellOutRes : anomaliesRes;
+        setFeedback({
+          tone: !failed.ok && failed.kind === "unauthenticated" ? "warning" : "danger",
+          title: "No se pudo consultar el análisis en servidor",
+          description: !failed.ok ? failed.message : "Error desconocido.",
+        });
+        return;
+      }
+      const rawSellOut = Reflect.get(sellOutRes.data.report, "alerts");
+      const parsedSellOut: StudioSellOutAlertItem[] = [];
+      if (Array.isArray(rawSellOut)) {
+        for (const item of rawSellOut) {
+          if (!item || typeof item !== "object") continue;
+          const tierId = Reflect.get(item, "tierId");
+          const tierName = Reflect.get(item, "tierName");
+          const recommendation = Reflect.get(item, "recommendation");
+          const severity = Reflect.get(item, "severity");
+          const action = Reflect.get(item, "recommendedAction");
+          if (typeof tierId === "string" && typeof tierName === "string") {
+            parsedSellOut.push({
+              tierId,
+              tierName,
+              severity:
+                severity === "critical" || severity === "warning" ? severity : "info",
+              soldCount: Number(Reflect.get(item, "soldCount") ?? 0),
+              capacity: Math.max(1, Number(Reflect.get(item, "capacity") ?? 1)),
+              soldPercent: Number(Reflect.get(item, "soldPercent") ?? 0),
+              ticketsPerMinute: Number(Reflect.get(item, "ticketsPerMinute") ?? 0),
+              etaMinutesToSellOut:
+                typeof Reflect.get(item, "etaMinutesToSellOut") === "number"
+                  ? Number(Reflect.get(item, "etaMinutesToSellOut"))
+                  : null,
+              recommendedAction:
+                action === "OPEN_NEXT_PRICE_TIER" ||
+                action === "ACTIVATE_WAITING_ROOM" ||
+                action === "PREPARE_NEXT_PRICE_TIER" ||
+                action === "ENABLE_WAITLIST_AND_PRICE_REVIEW" ||
+                action === "BOOST_PROMO_AND_RP_CAMPAIGN"
+                  ? action
+                  : "PREPARE_NEXT_PRICE_TIER",
+              recommendation:
+                typeof recommendation === "string" && recommendation.length > 0
+                  ? recommendation
+                  : "Monitoreo activo de velocidad de agotamiento.",
+            });
+          }
+        }
+      }
+      const rawAnomalies = Reflect.get(anomaliesRes.data.report, "alerts");
+      const parsedAnomalies: StudioAnomalyAlertItem[] = [];
+      if (Array.isArray(rawAnomalies)) {
+        for (const item of rawAnomalies) {
+          if (!item || typeof item !== "object") continue;
+          const alertId = Reflect.get(item, "alertId");
+          const ruleCode = Reflect.get(item, "ruleCode");
+          const severity = Reflect.get(item, "severity");
+          const action = Reflect.get(item, "recommendedAction");
+          const summary = Reflect.get(item, "summary");
+          if (typeof alertId === "string" && typeof summary === "string") {
+            parsedAnomalies.push({
+              alertId,
+              severity:
+                severity === "critical" || severity === "high" ? severity : "medium",
+              ruleCode:
+                ruleCode === "CARD_TESTING_BURST" ||
+                ruleCode === "BIN_ENUMERATION" ||
+                ruleCode === "HOLD_HOARDING_BOT"
+                  ? ruleCode
+                  : "HOLD_HOARDING_BOT",
+              recommendedAction:
+                action === "BLOCK_IP_TEMPORARILY" ||
+                action === "REQUIRE_3DS" ||
+                action === "STEP_UP_TURNSTILE"
+                  ? action
+                  : "STEP_UP_TURNSTILE",
+              affectedIpHash: String(Reflect.get(item, "affectedIpHash") ?? "srv"),
+              failedAttempts: Number(Reflect.get(item, "failedAttempts") ?? 0),
+              totalAttempts: Number(Reflect.get(item, "totalAttempts") ?? 0),
+              distinctBins: Number(Reflect.get(item, "distinctBins") ?? 0),
+              unconvertedHolds: Number(Reflect.get(item, "unconvertedHolds") ?? 0),
+              windowMinutes: Number(Reflect.get(item, "windowMinutes") ?? 15),
+              summary,
+              detectedAtIso: String(Reflect.get(item, "detectedAtIso") ?? nowIso),
+              acknowledged: false,
+            });
+          }
+        }
+      }
+      setState((prev) => ({
+        ...prev,
+        sellOutAlerts: parsedSellOut,
+        anomalyAlerts: parsedAnomalies,
+      }));
+      setFeedback({
+        tone: "success",
+        title: "Alertas sincronizadas con servidor",
+        description: `Análisis real de "${activeEv.title}": ${parsedSellOut.length} alerta(s) de agotamiento y ${parsedAnomalies.length} anomalía(s) detectadas.`,
+      });
+    } finally {
+      setRefreshingAlerts(false);
+    }
+  };
+
+  const handleSaveDraft = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setHasSubmitted(true);
 
@@ -403,7 +623,7 @@ export function FlyerToEventPanel({ onDraftCreated }: FlyerToEventPanelProps = {
       suffix += 1;
     }
 
-    const created = createEvent({
+    const created = await createEvent({
       title: sanitizedTitle,
       slug: uniqueSlug,
       city: state.draft.citySlug,
@@ -1115,17 +1335,33 @@ export function FlyerToEventPanel({ onDraftCreated }: FlyerToEventPanelProps = {
         <div className="grid min-w-0 gap-6 lg:grid-cols-2">
           {/* Panel de Alertas de Velocidad Sell-Out */}
           <section aria-labelledby="copilot-sellout-heading" className="min-w-0 space-y-4">
-            <div className="space-y-1">
-              <h2
-                id="copilot-sellout-heading"
-                className="m-0 text-lg font-semibold text-[var(--ev-on-bg)]"
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0 flex-1 space-y-1">
+                <h2
+                  id="copilot-sellout-heading"
+                  className="m-0 text-lg font-semibold text-[var(--ev-on-bg)]"
+                >
+                  Alertas de velocidad Sell-Out
+                </h2>
+                <p className="m-0 text-xs text-[var(--ev-muted)]">
+                  Evalúa tasa de ventas por minuto y tiempo estimado de agotamiento por fase para
+                  adelantar cambios de precio o activar sala de espera.
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="surface"
+                size="sm"
+                ripple={false}
+                motion="none"
+                disabled={refreshingAlerts}
+                data-testid="copilot-sync-alerts-btn"
+                onClick={() => {
+                  void handleRefreshServerAlerts();
+                }}
               >
-                Alertas de velocidad Sell-Out
-              </h2>
-              <p className="m-0 text-xs text-[var(--ev-muted)]">
-                Evalúa tasa <code className="font-mono">ticketsPerMinute</code> y ETA de
-                agotamiento por fase para adelantar cambios de precio o activar Waiting Room.
-              </p>
+                {refreshingAlerts ? "Analizando…" : "Evaluar en servidor"}
+              </Button>
             </div>
 
             {state.sellOutAlerts.length === 0 ? (

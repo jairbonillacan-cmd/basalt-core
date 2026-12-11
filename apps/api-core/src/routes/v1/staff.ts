@@ -326,6 +326,7 @@ export interface StaffStore {
   ): boolean;
   registerEventCode(input: RegisterStaffEventCodeInput): Promise<{ readonly id: string; readonly eventId: string }>;
   revokeEventCode(codeId: string, revokedAtMs?: number): boolean;
+  isTicketCheckedIn(eventId: string, ticketId: string): boolean;
   revokeTicketNonce(eventId: string, qrNonce: string, reason: string, revokedAtMs?: number): boolean;
   getEvent(eventId: string): StoredStaffEvent | null;
   getEventCodeById(codeId: string): StaffEventCodeRecord | null;
@@ -635,6 +636,14 @@ class InMemoryStaffStore implements StaffStore {
     if (!existing) return false;
     this.codesById.set(codeId, { ...existing, revokedAtMs });
     return true;
+  }
+
+  isTicketCheckedIn(eventId: string, ticketId: string): boolean {
+    const event = this.events.get(eventId);
+    if (!event) return false;
+    const ticket = event.ticketsById.get(ticketId);
+    if (!ticket) return false;
+    return ticket.status === "checked_in" || event.winnerByNonce.has(ticket.qrNonce);
   }
 
   revokeTicketNonce(

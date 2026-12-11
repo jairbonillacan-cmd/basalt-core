@@ -23,9 +23,17 @@ import {
 } from "@eventos/ui";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
+  apiDispatchCrmCampaign,
+  apiFetchCrmAudiences,
+  apiFetchCrmCampaigns,
+  apiOptOutCrmContact,
+  generateClientIdempotencyKey,
+} from "../studio/studio-api";
+import {
   formatIntegerCount,
   formatMxnCents,
   formatStudioDateTime,
+  useStudioWorkspace,
 } from "../studio/studio-data";
 import {
   CRM_CHANNEL_OPTIONS,
@@ -63,16 +71,99 @@ interface FeedbackBannerState {
 }
 
 export function CrmWorkspace() {
+  const { workspace, syncMode, syncError } = useStudioWorkspace();
   const [crmState, setCrmState] = useState<StudioCrmState>(() => createInitialStudioCrmState());
+  const [crmSyncedWithApi, setCrmSyncedWithApi] = useState(false);
+  const [crmApiError, setCrmApiError] = useState<string | null>(null);
 
-  // Soporte dev/QA opcional `?data=worst` (sin controles flotantes sobre la UI)
+  // Soporte dev/QA opcional `?data=worst` o hidratación real desde api-core cuando hay sesión
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
     if (params.get("data") === "worst") {
       setCrmState(createWorstCaseStudioCrmState());
+      setCrmSyncedWithApi(false);
+      setCrmApiError(null);
+      return;
     }
-  }, []);
+    if (syncMode === "error") {
+      setCrmSyncedWithApi(false);
+      setCrmApiError(
+        syncError ?? "No se pudo sincronizar tu sesión de Promoter Studio con el servidor.",
+      );
+      setFeedback({
+        tone: "danger",
+        title: "Error al sincronizar CRM con el servidor",
+        description:
+          syncError ?? "Verifica tus permisos RBAC o recarga antes de ejecutar acciones LFPDPPP.",
+      });
+      return;
+    }
+    if (syncMode !== "api") return;
+
+    const controller = new AbortController();
+    void Promise.all([
+      apiFetchCrmAudiences(workspace.organization.id, controller.signal),
+      apiFetchCrmCampaigns(workspace.organization.id, controller.signal),
+    ]).then(([audRes, campRes]) => {
+      if (controller.signal.aborted) return;
+      if (!audRes.ok) {
+        setCrmSyncedWithApi(false);
+        setCrmApiError(audRes.message);
+        setFeedback({
+          tone: "danger",
+          title: "No se pudo cargar la audiencia CRM del servidor",
+          description: audRes.message,
+        });
+        return;
+      }
+      setCrmApiError(null);
+      setCrmState((prev) => ({
+        ...prev,
+        organizationId: workspace.organization.id,
+        organizationName: workspace.organization.displayName,
+        emailCreditsBalance: audRes.data.summary.emailCreditsBalance,
+        whatsappCreditsBalance: audRes.data.summary.whatsappCreditsBalance,
+        contacts: audRes.data.contacts.map((c) => ({
+          contactId: c.contactId,
+          organizationId: c.organizationId,
+          fullName: c.fullName,
+          emailMasked: c.emailMasked,
+          phoneMasked: c.phoneMasked,
+          marketingEmailOptIn: c.marketingEmailOptIn,
+          marketingWhatsappOptIn: c.marketingWhatsappOptIn,
+          optOutAtIso: c.optOutAtIso,
+          consentSource: c.consentSource,
+          consentRecordedAtIso: c.consentRecordedAtIso,
+          tags: c.tags,
+          totalSpentCents: c.totalSpentCents,
+          ordersCount: c.ordersCount,
+          lastEventTitle: c.lastEventTitle,
+          cityLabel: c.citySlug ? c.citySlug.toUpperCase() : null,
+        })),
+        campaigns: campRes.ok
+          ? campRes.data.campaigns.map((cp) => ({
+              campaignId: cp.campaignId,
+              organizationId: workspace.organization.id,
+              channel: cp.channel,
+              subject: cp.subject,
+              bodyPreview: cp.subject,
+              segmentTag: cp.segment.tags[0] ?? "all",
+              minOrders: cp.segment.minOrders,
+              eligibleCount: cp.eligibleCount,
+              sentCount: cp.sentCount,
+              suppressedCount: cp.suppressedCount,
+              creditsCharged: cp.creditsCharged,
+              status: cp.status === "sent" ? "sent" : "suppressed",
+              dispatchedAtIso: cp.completedAtIso,
+            }))
+          : prev.campaigns,
+      }));
+      setCrmSyncedWithApi(true);
+    });
+
+    return () => controller.abort();
+  }, [syncError, syncMode, workspace.organization.displayName, workspace.organization.id]);
 
   // Filtros de tabla de audiencia
   const [filterChannel, setFilterChannel] = useState<StudioCrmFilterChannel>("all");
@@ -153,8 +244,33 @@ export function CrmWorkspace() {
         : draftErrors.minOrdersError
       : undefined;
 
-  const handleConfirmOptOut = (contact: StudioCrmContact) => {
+  const handleConfirmOptOut = async (contact: StudioCrmContact) => {
     setPendingOptOutContact(null);
+    if (syncMode === "loading" || syncMode === "error" || (syncMode === "api" && !crmSyncedWithApi)) {
+      setFeedback({
+        tone: "danger",
+        title: "Sincronización requerida para registrar opt-out ARCO",
+        description:
+          crmApiError ??
+          "No se puede confirmar un opt-out LFPDPPP sin conexión autoritativa al servidor.",
+      });
+      return;
+    }
+    if (syncMode === "api" && crmSyncedWithApi) {
+      const apiRes = await apiOptOutCrmContact(
+        workspace.organization.id,
+        contact.contactId,
+        "Revocación ARCO registrada desde Promoter Studio",
+      );
+      if (!apiRes.ok) {
+        setFeedback({
+          tone: "danger",
+          title: "No se pudo registrar el opt-out ARCO en servidor",
+          description: apiRes.message,
+        });
+        return;
+      }
+    }
     const result = applyStudioOptOutInState(crmState, contact.contactId);
     if (!result.ok) {
       setFeedback({
@@ -174,7 +290,7 @@ export function CrmWorkspace() {
     });
   };
 
-  const handleDispatchCampaign = (event: FormEvent<HTMLFormElement>) => {
+  const handleDispatchCampaign = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setHasSubmitted(true);
 
@@ -195,6 +311,41 @@ export function CrmWorkspace() {
       if (bodyEl instanceof HTMLElement) bodyEl.focus();
       setLiveAnnouncement(draftErrors.bodyError);
       return;
+    }
+
+    if (syncMode === "loading" || syncMode === "error" || (syncMode === "api" && !crmSyncedWithApi)) {
+      setFeedback({
+        tone: "danger",
+        title: "Sincronización requerida para despachar campañas",
+        description:
+          crmApiError ??
+          "No se puede enviar una campaña CRM sin confirmar la audiencia autoritativa del servidor.",
+      });
+      return;
+    }
+    if (syncMode === "api" && crmSyncedWithApi) {
+      const apiRes = await apiDispatchCrmCampaign(
+        workspace.organization.id,
+        generateClientIdempotencyKey("crm-camp"),
+        {
+          channel: campaignChannel,
+          subject: campaignSubject.trim(),
+          body: campaignBody.trim(),
+          ...(campaignTag !== "all" ? { tags: [campaignTag] } : {}),
+          minOrders: parsedMinOrders,
+        },
+      );
+      if (!apiRes.ok) {
+        setFeedback({
+          tone: "danger",
+          title:
+            apiRes.code === "INSUFFICIENT_CRM_CREDITS"
+              ? "Saldo insuficiente de créditos CRM (402)"
+              : "El servidor rechazó la campaña CRM",
+          description: apiRes.message,
+        });
+        return;
+      }
     }
 
     const result = dispatchStudioCampaignInState(crmState, {

@@ -254,6 +254,15 @@ export default class RealtimeEngineEntrypoint extends WorkerEntrypoint<Env> {
     await stub.syncReleaseCapacity(releaseId, capacity);
   }
 
+  async restoreSoldUnits(
+    eventId: string,
+    items: readonly { readonly releaseId: string; readonly qty: number }[],
+  ): Promise<{ readonly restored: boolean; readonly seq: number }> {
+    assertValidEventId(eventId);
+    const stub = this.env.INVENTORY_COORDINATOR.getByName(`event:${eventId}`);
+    return stub.restoreSoldUnits(items);
+  }
+
   async getEventSnapshot(eventId: string): Promise<EventInventorySnapshot> {
     assertValidEventId(eventId);
     const stub = this.env.INVENTORY_COORDINATOR.getByName(`event:${eventId}`);

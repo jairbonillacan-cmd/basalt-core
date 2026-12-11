@@ -168,7 +168,9 @@ type StudioOrderMethod =
   | "google_pay"
   | "mp_wallet"
   | "oxxo"
-  | "free";
+  | "free"
+  | "box_office_cash"
+  | "box_office_tap";
 
 type StudioAuditAction =
   | "event.created"

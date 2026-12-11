@@ -169,7 +169,7 @@ function StudioNewEventPage() {
     setLiveStatus("Fase eliminada del borrador.");
   };
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setFormError(null);
 
@@ -265,7 +265,7 @@ function StudioNewEventPage() {
         ? `${startsAtLocal.trim()}:00${tzOffset}`
         : `2027-01-24T20:00:00${tzOffset}`;
 
-    const res = createEvent({
+    const res = await createEvent({
       title: title.trim(),
       slug: slug.trim().toLowerCase(),
       city,

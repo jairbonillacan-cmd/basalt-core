@@ -120,6 +120,7 @@ interface EventPurchasePanelProps {
   readonly onAppliedPromoChange: (code: string | null) => void;
   readonly cartRevision: number;
   readonly lockedSeats?: LockedSeatsSync | null | undefined;
+  readonly queuePassToken?: string | null | undefined;
   readonly onAnnounce: (msg: string) => void;
 }
 
@@ -133,6 +134,7 @@ export default function EventPurchasePanel({
   onAppliedPromoChange,
   cartRevision,
   lockedSeats,
+  queuePassToken,
   onAnnounce,
 }: EventPurchasePanelProps) {
   const { event } = detail;
@@ -266,6 +268,9 @@ export default function EventPurchasePanel({
       }
       if (lockedSeats?.sessionId) {
         headers["X-Session-Id"] = lockedSeats.sessionId;
+      }
+      if (queuePassToken && queuePassToken.trim().length > 0) {
+        headers["X-Queue-Pass"] = queuePassToken.trim();
       }
 
       const validLockedSeatIds =

@@ -235,6 +235,134 @@ export default function SeatMapPanel({
     setBenchEnabled(params.get("bench") === "1");
   }, []);
 
+  // Hidratar mapa de asientos en vivo desde GET /api/v1/events/:eventId/seat-map (conserva fixture local si offline/404)
+  useEffect(() => {
+    if (datasetMode !== "event") return;
+    const controller = new AbortController();
+    const apiBase = resolveSeatApiBaseUrl();
+    const url = `${apiBase}/api/v1/events/${encodeURIComponent(eventId)}/seat-map`;
+    void fetch(url, {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (controller.signal.aborted || !res.ok) {
+          await res.body?.cancel().catch(() => undefined);
+          return;
+        }
+        const payload: unknown = await res.json().catch(() => null);
+        if (!payload || typeof payload !== "object") return;
+        const rawSections: unknown = Reflect.get(payload, "sections");
+        const rawSeats: unknown = Reflect.get(payload, "seats");
+        const rawWidth: unknown = Reflect.get(payload, "width");
+        const rawHeight: unknown = Reflect.get(payload, "height");
+        const rawVenueName: unknown = Reflect.get(payload, "venueName");
+        const rawStageLabel: unknown = Reflect.get(payload, "stageLabel");
+        const rawSeq: unknown = Reflect.get(payload, "seq");
+        if (
+          !Array.isArray(rawSections) ||
+          !Array.isArray(rawSeats) ||
+          rawSections.length === 0 ||
+          rawSeats.length === 0 ||
+          typeof rawWidth !== "number" ||
+          typeof rawHeight !== "number"
+        ) {
+          return;
+        }
+        const parsedSections = rawSections.flatMap((item) => {
+          if (!item || typeof item !== "object") return [];
+          const id = Reflect.get(item, "id");
+          const name = Reflect.get(item, "name");
+          const kind = Reflect.get(item, "kind");
+          const tierId = Reflect.get(item, "tierId");
+          const priceCents = Reflect.get(item, "priceCents");
+          const color = Reflect.get(item, "color");
+          const bounds = Reflect.get(item, "bounds");
+          if (
+            typeof id !== "string" ||
+            typeof name !== "string" ||
+            (kind !== "seated" && kind !== "table" && kind !== "general") ||
+            typeof tierId !== "string" ||
+            typeof priceCents !== "number" ||
+            typeof color !== "string" ||
+            !bounds ||
+            typeof bounds !== "object"
+          ) {
+            return [];
+          }
+          const bx = Reflect.get(bounds, "x");
+          const by = Reflect.get(bounds, "y");
+          const bw = Reflect.get(bounds, "width");
+          const bh = Reflect.get(bounds, "height");
+          if (
+            typeof bx !== "number" ||
+            typeof by !== "number" ||
+            typeof bw !== "number" ||
+            typeof bh !== "number"
+          ) {
+            return [];
+          }
+          return [{ id, name, kind, tierId, priceCents, color, bounds: { x: bx, y: by, width: bw, height: bh } }];
+        });
+        const parsedSeats: SeatMapSeat[] = rawSeats.flatMap((item) => {
+          if (!item || typeof item !== "object") return [];
+          const id = Reflect.get(item, "id");
+          const label = Reflect.get(item, "label");
+          const sectionId = Reflect.get(item, "sectionId");
+          const row = Reflect.get(item, "row");
+          const num = Reflect.get(item, "number");
+          const x = Reflect.get(item, "x");
+          const y = Reflect.get(item, "y");
+          const tierId = Reflect.get(item, "tierId");
+          const priceCents = Reflect.get(item, "priceCents");
+          const status = Reflect.get(item, "status");
+          if (
+            typeof id !== "string" ||
+            typeof label !== "string" ||
+            typeof sectionId !== "string" ||
+            typeof row !== "string" ||
+            (typeof num !== "string" && typeof num !== "number") ||
+            typeof x !== "number" ||
+            typeof y !== "number" ||
+            typeof tierId !== "string" ||
+            typeof priceCents !== "number"
+          ) {
+            return [];
+          }
+          const safeStatus =
+            status === "held" || status === "sold" ? status : ("available" as const);
+          return [{ id, label, sectionId, row, number: num, x, y, tierId, priceCents, status: safeStatus }];
+        });
+        if (parsedSections.length === 0 || parsedSeats.length === 0) return;
+        const hydrated = buildSeatMapScene({
+          eventId,
+          venueName: typeof rawVenueName === "string" && rawVenueName.trim() ? rawVenueName : venueName,
+          stageLabel: typeof rawStageLabel === "string" && rawStageLabel.trim() ? rawStageLabel : "ESCENARIO",
+          width: rawWidth,
+          height: rawHeight,
+          seq: typeof rawSeq === "number" ? rawSeq : 1,
+          sections: parsedSections,
+          seats: parsedSeats,
+        });
+        setScene(hydrated);
+        setSelectedSectionId(hydrated.sections[0]?.id ?? "");
+        const canvas = canvasRef.current;
+        cameraRef.current = fitCameraToScene(
+          hydrated,
+          canvas?.clientWidth || 760,
+          canvas?.clientHeight || 400,
+        );
+        setSceneRevision((r) => r + 1);
+      })
+      .catch(() => {
+        // Sin conexión con api-core: conservar mapa local
+      });
+
+    return () => controller.abort();
+  }, [datasetMode, eventId, venueName]);
+
   // Sincronizar escena si cambia eventId o datasetMode
   const switchDataset = useCallback(
     (nextMode: SeatMapDatasetMode) => {
@@ -658,19 +786,39 @@ export default function SeatMapPanel({
     setLockSubmitting(true);
     try {
       const apiBase = resolveSeatApiBaseUrl();
+      const failedLabels: string[] = [];
       for (const label of activeLock.seatLabels) {
-        await fetch(
-          `${apiBase}/api/v1/events/${encodeURIComponent(eventId)}/seats/lock/${encodeURIComponent(label)}`,
-          {
-            method: "DELETE",
-            credentials: "include",
-            headers: {
-              "X-Lock-Token": activeLock.lockToken,
-              "X-Session-Id": activeLock.sessionId,
+        try {
+          const res = await fetch(
+            `${apiBase}/api/v1/events/${encodeURIComponent(eventId)}/seats/lock/${encodeURIComponent(label)}`,
+            {
+              method: "DELETE",
+              credentials: "include",
+              headers: {
+                "X-Lock-Token": activeLock.lockToken,
+                "X-Session-Id": activeLock.sessionId,
+              },
             },
-          },
-        );
-        setLocalSeatSelection(scene, label, false);
+          );
+          await res.body?.cancel().catch(() => undefined);
+          if (!res.ok && res.status !== 404) {
+            failedLabels.push(label);
+            continue;
+          }
+          setLocalSeatSelection(scene, label, false);
+        } catch {
+          failedLabels.push(label);
+        }
+      }
+      if (failedLabels.length > 0) {
+        setSceneRevision((r) => r + 1);
+        setFeedback({
+          tone: "danger",
+          title: "No se pudieron liberar todos los asientos",
+          description: `El servidor no confirmó la liberación de: ${failedLabels.join(", ")}. Intenta de nuevo en unos segundos.`,
+        });
+        announce("Error al liberar los asientos bloqueados en el servidor.");
+        return;
       }
       setActiveLock(null);
       setSelectedSeatLabels([]);

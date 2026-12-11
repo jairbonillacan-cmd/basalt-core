@@ -731,4 +731,41 @@ describe("apps/realtime-engine - Golden Path GP-3 (Two-Tier Sharded DOs + Cashle
     );
     expect(expiredRes.status).toBe(403);
   });
+
+  it("8. restores sold units atomically in InventoryCoordinatorDO via restoreSoldUnits RPC (NEW-HIGH-2)", async () => {
+    const eventId = generateUuidV7();
+    const releaseId = generateUuidV7();
+    const holdToken = `direct:${generateUuidV7()}`;
+    const orderId = generateUuidV7();
+    const worker = new RealtimeEngineEntrypoint(createExecutionContext(), env);
+
+    const inv = env.INVENTORY_COORDINATOR.getByName(`event:${eventId}`);
+    await inv.seedInventory({
+      releases: [{ releaseId, capacity: 3 }],
+      units: [],
+    });
+
+    const hold = await worker.createHold({
+      eventId,
+      holdToken,
+      sessionId: "box_office:shift-1",
+      items: [{ releaseId, qty: 2 }],
+      ttlSeconds: 60,
+    });
+    expect(hold.ok).toBe(true);
+    const sold = await worker.markHoldSold(eventId, holdToken, orderId);
+    expect(sold.finalized).toBe(true);
+
+    const snapAfterSell = await worker.getEventSnapshot(eventId);
+    expect(snapAfterSell.releases[0]?.soldCount).toBe(2);
+    expect(snapAfterSell.releases[0]?.remaining).toBe(1);
+
+    const restored = await worker.restoreSoldUnits(eventId, [{ releaseId, qty: 2 }]);
+    expect(restored.restored).toBe(true);
+    expect(restored.seq).toBeGreaterThan(snapAfterSell.seq);
+
+    const snapAfterRestore = await worker.getEventSnapshot(eventId);
+    expect(snapAfterRestore.releases[0]?.soldCount).toBe(0);
+    expect(snapAfterRestore.releases[0]?.remaining).toBe(3);
+  });
 });

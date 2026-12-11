@@ -28,7 +28,9 @@ import type { LockedSeatsSync } from "./EventPurchasePanel";
 const EventLightbox = lazy(() => import("./EventLightbox"));
 const EventOrganizerSection = lazy(() => import("./EventOrganizerSection"));
 const EventPurchasePanel = lazy(() => import("./EventPurchasePanel"));
+const EventWaitlistResalePanel = lazy(() => import("./EventWaitlistResalePanel"));
 const SeatMapPanel = lazy(() => import("../seat-map/SeatMapPanel"));
+const WaitingRoomPanel = lazy(() => import("../waiting-room/WaitingRoomPanel"));
 
 interface EventDetailViewProps {
   readonly detail: StorefrontEventDetail;
@@ -47,6 +49,11 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [lightboxOrigin, setLightboxOrigin] = useState<HTMLElement | null>(null);
   const [seatMapOpen, setSeatMapOpen] = useState(false);
+  const [waitlistResaleOpen, setWaitlistResaleOpen] = useState(false);
+  const [waitlistInitialTab, setWaitlistInitialTab] = useState<"waitlist" | "resale">("waitlist");
+  const [waitingRoomActive, setWaitingRoomActive] = useState(false);
+  const [queueAdmitted, setQueueAdmitted] = useState(false);
+  const [queuePassToken, setQueuePassToken] = useState<string | null>(null);
   const [lockedSeats, setLockedSeats] = useState<LockedSeatsSync | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState("");
 
@@ -56,7 +63,14 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
     setAppliedPromoCode(null);
     setCartRevision(0);
     setSeatMapOpen(false);
+    setWaitlistResaleOpen(false);
     setLockedSeats(null);
+    setQueueAdmitted(false);
+    setQueuePassToken(null);
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      setWaitingRoomActive(params.get("queue") === "1");
+    }
   }, [event.slug]);
 
   const pricing = useMemo(
@@ -126,6 +140,15 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
   );
   const hasAnyAutoAdvanced = detail.ticketTypes.some((tt) =>
     tt.phases.some((p) => p.autoAdvanced),
+  );
+  const soldOutPhases = useMemo(
+    () =>
+      detail.ticketTypes.flatMap((tt) =>
+        tt.phases
+          .filter((p) => p.status === "sold_out" || p.available === 0)
+          .map((p) => ({ id: p.id, name: p.name })),
+      ),
+    [detail.ticketTypes],
   );
 
   return (
@@ -252,32 +275,95 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
               </span>
             </div>
 
+            {!isPast && waitingRoomActive && !queueAdmitted ? (
+              <Suspense
+                fallback={
+                  <Surface elevation="low" className="min-h-[14rem] p-5">
+                    <p className="m-0 text-sm font-semibold text-[var(--ev-on-bg)]">
+                      Conectando con la sala de espera oficial…
+                    </p>
+                  </Surface>
+                }
+              >
+                <WaitingRoomPanel
+                  eventId={event.id}
+                  eventTitle={event.title}
+                  onEnterCheckout={(token) => {
+                    setQueuePassToken(token);
+                    setQueueAdmitted(true);
+                    setLiveAnnouncement("Pase de fila verificado. Ya puedes elegir tus boletos.");
+                  }}
+                />
+              </Suspense>
+            ) : null}
+
             {!isPast ? (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] px-3.5 py-2.5">
                 <p className="m-0 min-w-0 flex-1 text-xs text-[var(--ev-secondary)]">
                   ¿Prefieres elegir tu ubicación exacta o mesa en el recinto?
                 </p>
-                <button
-                  type="button"
-                  data-testid="open-seat-map-btn"
-                  aria-expanded={seatMapOpen}
-                  onClick={() => {
-                    setSeatMapOpen((prev) => {
-                      const next = !prev;
-                      setLiveAnnouncement(
-                        next
-                          ? "Abriendo mapa interactivo de asientos."
-                          : "Mapa de asientos cerrado.",
-                      );
-                      return next;
-                    });
-                  }}
-                  className="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-2 rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-3.5 py-2 text-xs font-semibold text-[var(--ev-on-bg)] transition-colors hover:bg-[var(--ev-surface-high)]"
-                >
-                  <MapPin className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>{seatMapOpen ? "Ocultar mapa de asientos" : "Explorar mapa de asientos"}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="open-seat-map-btn"
+                    aria-expanded={seatMapOpen}
+                    onClick={() => {
+                      setSeatMapOpen((prev) => {
+                        const next = !prev;
+                        setLiveAnnouncement(
+                          next
+                            ? "Abriendo mapa interactivo de asientos."
+                            : "Mapa de asientos cerrado.",
+                        );
+                        return next;
+                      });
+                    }}
+                    className="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-2 rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-3.5 py-2 text-xs font-semibold text-[var(--ev-on-bg)] transition-colors hover:bg-[var(--ev-surface-high)]"
+                  >
+                    <MapPin className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>{seatMapOpen ? "Ocultar mapa de asientos" : "Explorar mapa de asientos"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="open-waitlist-resale-btn"
+                    aria-expanded={waitlistResaleOpen}
+                    onClick={() => {
+                      setWaitlistInitialTab(soldOutPhases.length > 0 ? "waitlist" : "resale");
+                      setWaitlistResaleOpen((prev) => !prev);
+                    }}
+                    className="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-2 rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline-variant)] bg-transparent px-3.5 py-2 text-xs font-medium text-[var(--ev-on-bg)] transition-colors hover:bg-[var(--ev-surface)]"
+                  >
+                    <span>
+                      {waitlistResaleOpen
+                        ? "Ocultar espera y reventa"
+                        : soldOutPhases.length > 0
+                          ? "Lista de espera y reventa"
+                          : "Reventa oficial"}
+                    </span>
+                  </button>
+                </div>
               </div>
+            ) : null}
+
+            {waitlistResaleOpen && !isPast ? (
+              <Suspense
+                fallback={
+                  <Surface elevation="low" className="min-h-[12rem] p-5">
+                    <p className="m-0 text-sm text-[var(--ev-secondary)]">
+                      Cargando lista de espera y reventa oficial…
+                    </p>
+                  </Surface>
+                }
+              >
+                <EventWaitlistResalePanel
+                  eventId={event.id}
+                  eventSlug={event.slug}
+                  eventTitle={event.title}
+                  soldOutPhases={soldOutPhases}
+                  initialTab={waitlistInitialTab}
+                  onAnnounce={setLiveAnnouncement}
+                />
+              </Suspense>
             ) : null}
 
             {seatMapOpen && !isPast ? (
@@ -460,6 +546,7 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
               onAppliedPromoChange={setAppliedPromoCode}
               cartRevision={cartRevision}
               lockedSeats={lockedSeats}
+              queuePassToken={queuePassToken}
               onAnnounce={setLiveAnnouncement}
             />
           </Suspense>

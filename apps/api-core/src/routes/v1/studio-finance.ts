@@ -333,9 +333,10 @@ export interface StudioFinanceRoutesOptions {
         readonly orgId: string;
         readonly orderId: string;
         readonly eventId: string;
+        readonly actorUserId?: string | undefined;
         readonly status: "refunded" | "disputed";
         readonly refundedAtIso: string;
-      }) => void)
+      }) => void | Promise<void>)
     | undefined;
   readonly onEventCancelled?:
     | ((event: {
@@ -1156,10 +1157,11 @@ export function createStudioFinanceRoutes(options: StudioFinanceRoutesOptions): 
           refundedAmountCents: requestedAmountCents,
           refundedAtIso: revokedAtIso,
         });
-        options.onOrderStatusChanged?.({
+        await options.onOrderStatusChanged?.({
           orgId,
           orderId,
           eventId: order.eventId,
+          actorUserId: user.id,
           status: finalStatus,
           refundedAtIso: revokedAtIso,
         });

@@ -13,6 +13,7 @@ import { migrate as migratePglite } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { withRlsContext } from "./client";
 import { MIGRATIONS_DIR, readMigrationJournal } from "./migrate";
+import { createPaidBoxOfficeOrderPg, voidBoxOfficeOrderPg } from "./repositories/commerce";
 import * as schema from "./schema/index";
 
 type TestDb = PgliteDatabase<typeof schema>;
@@ -566,6 +567,7 @@ describe("packages/db — Real PostgreSQL 17 Migrations, Anti-Oversell & Multi-T
       "0002_rls_hardening",
       "0003_auth_and_webhook_rpcs",
       "0004_cron_operations_rpcs",
+      "0005_box_office_rls_finance_tickets",
     ]);
   });
 
@@ -2043,6 +2045,99 @@ describe("packages/db — Real PostgreSQL 17 Migrations, Anti-Oversell & Multi-T
         email: "fan-legit-waitlist@eventos.now",
         desiredQty: 2,
       });
+    });
+  });
+
+  it("11. enforces Box Office PG17 RLS: finance revokes both order and tickets atomically, cross-org fails closed", async () => {
+    const boOrderId = generateUuidV7();
+    const boItemId = generateUuidV7();
+    const boTicketId = generateUuidV7();
+    const walkupUserId = generateUuidV7();
+    const kpBo = await generateEventSigningKeyPair();
+    const signedBo = await signTicketQr({
+      ticketId: boTicketId,
+      eventId: eventAPublished,
+      keyVersion: 1,
+      privateKey: kpBo.privateKey,
+    });
+
+    await db.insert(schema.users).values({
+      id: walkupUserId,
+      email: `walkup-${boOrderId}@boxoffice.invalid`,
+      emailVerified: false,
+      fullName: "Walkup Buyer",
+      isShadowGuest: true,
+    });
+
+    // Owner emite orden de taquilla en PG17 bajo RLS
+    await createPaidBoxOfficeOrderPg(
+      db,
+      { userId: ownerA, orgId: orgA },
+      {
+        orderId: boOrderId,
+        orderCode: `BO-2026-${boOrderId.slice(-6).toUpperCase()}`,
+        eventId: eventAPublished,
+        walkupBuyerUserId: walkupUserId,
+        buyerName: "Walkup Buyer",
+        buyerEmail: `walkup-${boOrderId}@boxoffice.invalid`,
+        paymentMethod: "cash",
+        totalCents: 95_000n,
+        analyticsEventId: generateUuidV7(),
+        issuedAt: new Date(),
+        items: [
+          {
+            id: boItemId,
+            ticketTypeId: typeAGeneral,
+            ticketReleaseId: releaseA,
+            quantity: 1,
+            unitPriceCents: 95_000n,
+            lineSubtotalCents: 95_000n,
+          },
+        ],
+        tickets: [
+          {
+            id: boTicketId,
+            orderItemId: boItemId,
+            ticketTypeId: typeAGeneral,
+            serialCode: `BO-SER-${boTicketId.slice(-6).toUpperCase()}`,
+            holderName: "Walkup Buyer",
+            qrKeyVersion: 1,
+            qrNonce: signedBo.nonceBytes,
+            qrSignature: signedBo.signatureBytes,
+          },
+        ],
+      },
+    );
+
+    // Cross-org (`ownerB`) NO puede anular orden de `orgA` (fail-closed)
+    await expect(
+      voidBoxOfficeOrderPg(
+        db,
+        { userId: ownerB, orgId: orgA },
+        { orderId: boOrderId, voidedAt: new Date() },
+      ),
+    ).rejects.toThrow("BOX_OFFICE_VOID_ORDER_NOT_UPDATED");
+
+    // Rol `financeA` en `orgA` SÍ revoca atómicamente orden -> 'refunded' Y ticket -> 'revoked' (NEW-HIGH-1)
+    const voided = await voidBoxOfficeOrderPg(
+      db,
+      { userId: financeA, orgId: orgA },
+      { orderId: boOrderId, voidedAt: new Date() },
+    );
+    expect(voided.orderUpdated).toBe(true);
+    expect(voided.revokedTicketsCount).toBe(1);
+
+    await withRlsContext(db, { userId: ownerA, orgId: orgA }, async (tx) => {
+      const [ord] = await tx
+        .select({ status: schema.orders.status })
+        .from(schema.orders)
+        .where(eq(schema.orders.id, boOrderId));
+      const [tkt] = await tx
+        .select({ status: schema.tickets.status })
+        .from(schema.tickets)
+        .where(eq(schema.tickets.id, boTicketId));
+      expect(ord?.status).toBe("refunded");
+      expect(tkt?.status).toBe("revoked");
     });
   });
 });

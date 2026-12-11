@@ -131,10 +131,13 @@ async function proxyStudioToApiCore(
     const isDevSessionProbe =
       envName === "development" &&
       request.method.toUpperCase() === "GET" &&
-      incomingUrl.pathname === "/api/v1/auth/session";
+      (incomingUrl.pathname === "/api/v1/auth/session" ||
+        incomingUrl.pathname === "/api/v1/me/summary");
     if (isDevSessionProbe) {
       return Response.json(
-        { authenticated: false, degraded: true },
+        incomingUrl.pathname === "/api/v1/me/summary"
+          ? { authenticated: false, degraded: true, memberships: [] }
+          : { authenticated: false, degraded: true },
         {
           status: 200,
           headers: {

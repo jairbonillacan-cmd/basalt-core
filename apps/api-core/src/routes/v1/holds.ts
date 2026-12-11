@@ -201,6 +201,10 @@ export interface InventoryCoordinatorAdapter {
     holdToken: string,
     newTtlSeconds: number,
   ): Promise<{ readonly extended: boolean; readonly expiresAtMs?: number | undefined; readonly reason?: string | undefined }>;
+  restoreSoldUnits?(
+    eventId: string,
+    items: readonly { readonly releaseId: string; readonly qty: number }[],
+  ): Promise<{ readonly restored: boolean; readonly seq: number }>;
   getAvailability(eventId: string): Promise<InventoryAvailabilitySnapshot>;
   runAlarm?(
     eventId: string,
@@ -233,6 +237,10 @@ interface RealtimeServiceBindingLike {
     holdToken: string,
     newTtlSeconds: number,
   ): Promise<{ readonly extended: boolean; readonly expiresAtMs?: number | undefined; readonly reason?: string | undefined }>;
+  restoreSoldUnits?(
+    eventId: string,
+    items: readonly { readonly releaseId: string; readonly qty: number }[],
+  ): Promise<{ readonly restored: boolean; readonly seq: number }>;
   getEventSnapshot(eventId: string): Promise<{
     readonly seq: number;
     readonly activeHoldsCount: number;
@@ -576,6 +584,26 @@ export class InMemoryInventoryCoordinatorAdapter implements InventoryCoordinator
     return { extended: true, expiresAtMs: hold.expiresAtMs };
   }
 
+  async restoreSoldUnits(
+    eventId: string,
+    items: readonly { readonly releaseId: string; readonly qty: number }[],
+  ): Promise<{ readonly restored: boolean; readonly seq: number }> {
+    const state = this.events.get(eventId);
+    if (!state) return { restored: false, seq: 0 };
+    let changed = false;
+    for (const item of items) {
+      const rel = state.releases.get(item.releaseId);
+      if (rel && item.qty > 0) {
+        rel.soldCount = Math.max(0, rel.soldCount - item.qty);
+        changed = true;
+      }
+    }
+    if (changed) {
+      state.seq += 1;
+    }
+    return { restored: changed, seq: state.seq };
+  }
+
   async getAvailability(eventId: string): Promise<InventoryAvailabilitySnapshot> {
     const state = this.events.get(eventId);
     if (!state) {
@@ -620,6 +648,7 @@ function readRealtimeBinding(env: Env | undefined): RealtimeServiceBindingLike |
   const releaseHoldFn: unknown = Reflect.get(candidate, "releaseHold");
   const markHoldSoldFn: unknown = Reflect.get(candidate, "markHoldSold");
   const extendHoldFn: unknown = Reflect.get(candidate, "extendInventoryHold");
+  const restoreSoldUnitsFn: unknown = Reflect.get(candidate, "restoreSoldUnits");
   const getSnapshotFn: unknown = Reflect.get(candidate, "getEventSnapshot");
   if (
     typeof createHoldFn !== "function" ||
@@ -651,6 +680,18 @@ function readRealtimeBinding(env: Env | undefined): RealtimeServiceBindingLike |
               readonly extended: boolean;
               readonly expiresAtMs?: number | undefined;
               readonly reason?: string | undefined;
+            }>,
+        }
+      : {}),
+    ...(typeof restoreSoldUnitsFn === "function"
+      ? {
+          restoreSoldUnits: (
+            eventId: string,
+            items: readonly { readonly releaseId: string; readonly qty: number }[],
+          ) =>
+            restoreSoldUnitsFn.call(candidate, eventId, items) as Promise<{
+              readonly restored: boolean;
+              readonly seq: number;
             }>,
         }
       : {}),
@@ -690,6 +731,14 @@ function createRealtimeBindingAdapter(
       ? {
           extendInventoryHold: (eventId: string, holdToken: string, newTtlSeconds: number) =>
             binding.extendInventoryHold!(eventId, holdToken, newTtlSeconds),
+        }
+      : {}),
+    ...(binding.restoreSoldUnits
+      ? {
+          restoreSoldUnits: (
+            eventId: string,
+            items: readonly { readonly releaseId: string; readonly qty: number }[],
+          ) => binding.restoreSoldUnits!(eventId, items),
         }
       : {}),
     getAvailability: async (eventId) => {
@@ -1445,6 +1494,25 @@ export interface HoldsRuntimeController {
     readonly expiresAtMs?: number | undefined;
     readonly reason?: string | undefined;
   }>;
+  reserveDirectInventory(
+    input: {
+      readonly eventId: string;
+      readonly orderId: string;
+      readonly sessionId: string;
+      readonly items: readonly { readonly releaseId: string; readonly qty: number }[];
+    },
+    env?: Env,
+  ): Promise<
+    | { readonly ok: true; readonly holdToken: string; readonly seq: number }
+    | { readonly ok: false; readonly code: "HOLD_SOLD_OUT" | "INVALID_HOLD_REQUEST" }
+  >;
+  releaseDirectInventory(
+    input: {
+      readonly eventId: string;
+      readonly items: readonly { readonly releaseId: string; readonly qty: number }[];
+    },
+    env?: Env,
+  ): Promise<{ readonly restored: boolean; readonly seq: number }>;
   upsertEvent(event: EventCatalogDefinition): void;
   setEventStatus(eventId: string, status: EventCatalogDefinition["status"]): void;
   getEventById(eventId: string): EventCatalogDefinition | null;
@@ -1889,6 +1957,50 @@ export function createHoldsRoutes(options: CreateHoldsRoutesOptions = {}): Hono<
         hold.expiresAtMs = result.expiresAtMs;
       }
       return result;
+    },
+    async reserveDirectInventory(input, env?: Env) {
+      const hasDistributedAdapter =
+        options.inventoryAdapter !== undefined || readRealtimeBinding(env) !== null;
+      // NEW-HIGH-2: Con binding distribuido REALTIME nunca omitir por mapa RAM local de un isolate frío
+      if (!hasDistributedAdapter && !eventsById.has(input.eventId)) {
+        return { ok: true as const, holdToken: "untracked", seq: 0 };
+      }
+      const adapter = resolveInventoryAdapter(env);
+      const holdToken = `direct:${input.orderId}`;
+      const holdRes = await adapter.createHold({
+        eventId: input.eventId,
+        holdToken,
+        sessionId: input.sessionId,
+        items: input.items.map((item) => ({ releaseId: item.releaseId, qty: item.qty })),
+        ttlSeconds: 60,
+      });
+      if (!holdRes.ok) {
+        return {
+          ok: false as const,
+          code: holdRes.code === "HOLD_SOLD_OUT" ? "HOLD_SOLD_OUT" : "INVALID_HOLD_REQUEST",
+        };
+      }
+      if (adapter.markHoldSold) {
+        const finalized = await adapter.markHoldSold(input.eventId, holdToken, input.orderId);
+        if (!finalized.finalized) {
+          await adapter.releaseHold(input.eventId, holdToken).catch(() => undefined);
+          return { ok: false as const, code: "HOLD_SOLD_OUT" as const };
+        }
+        return { ok: true as const, holdToken, seq: finalized.seq };
+      }
+      return { ok: true as const, holdToken, seq: holdRes.seq };
+    },
+    async releaseDirectInventory(input, env?: Env) {
+      const hasDistributedAdapter =
+        options.inventoryAdapter !== undefined || readRealtimeBinding(env) !== null;
+      if (!hasDistributedAdapter && !eventsById.has(input.eventId)) {
+        return { restored: false, seq: 0 };
+      }
+      const adapter = resolveInventoryAdapter(env);
+      if (adapter.restoreSoldUnits) {
+        return adapter.restoreSoldUnits(input.eventId, input.items);
+      }
+      return { restored: false, seq: 0 };
     },
     upsertEvent(event: EventCatalogDefinition) {
       const prev = eventsById.get(event.id);

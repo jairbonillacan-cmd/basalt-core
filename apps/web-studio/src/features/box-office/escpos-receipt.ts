@@ -15,7 +15,7 @@
  *   `0x1B` ESC y `0x1D` GS) para impedir inyección de comandos de hardware (ej. apertura de cajón `ESC p` o corte).
  */
 
-import { formatMxnCents, type Cents } from "../../../../../packages/ticketing-domain/src/money";
+import { formatMxnCents, type Cents } from "@eventos/ticketing-domain/money";
 
 export const ESC_POS_INIT = new Uint8Array([0x1b, 0x40]);
 export const ESC_POS_ALIGN_LEFT = new Uint8Array([0x1b, 0x61, 0x00]);

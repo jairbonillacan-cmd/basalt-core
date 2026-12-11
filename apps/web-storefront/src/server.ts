@@ -546,15 +546,19 @@ export default {
       return new Response(isHead ? null : loginRes.body, { status: loginRes.status, headers });
     }
 
-    // 5b2. Billetera de boletos (`/tickets`) — privada, sin caché pública ni Set-Cookie SSR
-    if (pathname === "/tickets") {
-      const ticketsRes = await handler.fetch(request);
-      const headers = new Headers(ticketsRes.headers);
+    // 5b2. Billetera de boletos (`/tickets`) y baja LFPDPPP (`/unsubscribe`) — privadas, sin caché pública ni Set-Cookie SSR
+    if (pathname === "/tickets" || pathname === "/unsubscribe") {
+      const privateRes = await handler.fetch(request);
+      const headers = new Headers(privateRes.headers);
       headers.delete("set-cookie");
       headers.set("Cache-Control", "private, no-store");
       applyHtmlSecurityHeaders(headers);
-      if (isHead) void ticketsRes.body?.cancel();
-      return new Response(isHead ? null : ticketsRes.body, { status: ticketsRes.status, headers });
+      if (pathname === "/unsubscribe") {
+        // LOW-1: Jamás filtrar ?token= ARCO en cabeceras Referer same-origin o cross-origin
+        headers.set("Referrer-Policy", "no-referrer");
+      }
+      if (isHead) void privateRes.body?.cancel();
+      return new Response(isHead ? null : privateRes.body, { status: privateRes.status, headers });
     }
 
     // 5c. Página pública de evento `/e/{slug}` — Outer/Inner Cache zero-cookie con Cache-Tag `event:{slug}`
