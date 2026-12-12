@@ -17,7 +17,9 @@ import {
   Chip,
   ChoiceGroup,
   Countdown,
+  Dialog,
   FeeBreakdown,
+  HoldConfirmButton,
   Input,
   SlotText,
   StickyActionBar,
@@ -155,6 +157,8 @@ export default function EventPurchasePanel({
 
   const [promoInput, setPromoInput] = useState(appliedPromoCode ?? "");
   const [promoSubmitError, setPromoSubmitError] = useState<string | undefined>(undefined);
+  const [promoErrorNonce, setPromoErrorNonce] = useState(0);
+  const [promoBtnState, setPromoBtnState] = useState<ButtonAsyncState>("idle");
   const [holdSubmitState, setHoldSubmitState] = useState<ButtonAsyncState>("idle");
   const [activeHold, setActiveHold] = useState<ActiveHoldState | null>(null);
   const [holdSecondsLeft, setHoldSecondsLeft] = useState<number>(0);
@@ -165,11 +169,13 @@ export default function EventPurchasePanel({
     readonly description: string;
   } | null>(null);
   const [releasingHold, setReleasingHold] = useState(false);
+  const [releaseConfirmOpen, setReleaseConfirmOpen] = useState(false);
 
   const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
   const promoInputRef = useRef<HTMLInputElement | null>(null);
   const holdPanelRef = useRef<HTMLDivElement | null>(null);
   const summarySurfaceRef = useRef<HTMLDivElement | null>(null);
+  const releaseBtnRef = useRef<HTMLButtonElement | null>(null);
   const [summaryInView, setSummaryInView] = useState(false);
 
   const holdTurnstile = useTurnstileWidget({
@@ -271,6 +277,7 @@ export default function EventPurchasePanel({
     const candidate = promoInput.trim().toUpperCase();
     if (candidate.length < 2) {
       setPromoSubmitError("Ingresa un código promocional válido (ej. NOCHE10).");
+      setPromoErrorNonce((n) => n + 1);
       promoInputRef.current?.focus();
       return;
     }
@@ -278,6 +285,7 @@ export default function EventPurchasePanel({
     const rule = detail.promoRules.find((r) => r.code.toUpperCase() === candidate);
     if (!rule) {
       setPromoSubmitError(`El código "${candidate}" no es válido para este evento.`);
+      setPromoErrorNonce((n) => n + 1);
       onAppliedPromoChange(null);
       promoInputRef.current?.focus();
       return;
@@ -289,6 +297,7 @@ export default function EventPurchasePanel({
         setPromoSubmitError(
           `El código "${rule.code}" requiere una compra mínima de ${formatMxnCents(cents(rule.minPurchaseCents))}.`,
         );
+        setPromoErrorNonce((n) => n + 1);
         onAppliedPromoChange(null);
         promoInputRef.current?.focus();
         return;
@@ -296,6 +305,8 @@ export default function EventPurchasePanel({
     }
 
     setPromoSubmitError(undefined);
+    setPromoBtnState("success");
+    window.setTimeout(() => setPromoBtnState("idle"), 1400);
     onAppliedPromoChange(rule.code);
     toast({
       title: `Código ${rule.code} aplicado`,
@@ -441,6 +452,7 @@ export default function EventPurchasePanel({
       // Liberación local idempotente aunque falle la red
     } finally {
       resetTurnstileWidget();
+      setReleaseConfirmOpen(false);
       setReleasingHold(false);
       setActiveHold(null);
       setHoldSecondsLeft(0);
@@ -604,12 +616,13 @@ export default function EventPurchasePanel({
                   Reserva: {activeHold.orderCode}
                 </span>
                 <Button
+                  ref={releaseBtnRef}
                   size="sm"
                   variant="surface"
                   shape="pill"
                   loading={releasingHold}
                   loadingText="Liberando…"
-                  onClick={handleReleaseHold}
+                  onClick={() => setReleaseConfirmOpen(true)}
                 >
                   Liberar reserva
                 </Button>
@@ -641,6 +654,7 @@ export default function EventPurchasePanel({
                       clearable
                       onClear={handleClearPromo}
                       error={effectivePromoError}
+                      errorNonce={promoErrorNonce}
                     />
                   </div>
                   {pricing.promoCodeApplied ? (
@@ -660,6 +674,9 @@ export default function EventPurchasePanel({
                       variant="surface"
                       size="md"
                       shape="pill"
+                      depth="cap"
+                      asyncState={promoBtnState}
+                      successText="Aplicado"
                       className="shrink-0"
                     >
                       Aplicar
@@ -777,6 +794,10 @@ export default function EventPurchasePanel({
               variant="primary"
               size="lg"
               shape="pill"
+              depth="bright"
+              motion="spring-pop"
+              ripple
+              haptic
               asyncState={holdSubmitState}
               loadingText="Apartando lugares…"
               successText="Reserva activa (10 min)"
@@ -796,6 +817,47 @@ export default function EventPurchasePanel({
         </Surface>
       </div>
 
+      {/* Confirmación destructiva danger-pop + HoldConfirmButton para evitar soltar lugares por accidente */}
+      <Dialog
+        open={releaseConfirmOpen}
+        onClose={() => setReleaseConfirmOpen(false)}
+        variant="danger"
+        animation="danger-pop"
+        originEl={releaseBtnRef.current}
+        title="¿Liberar tu reserva?"
+        description="Tus lugares volverán de inmediato al inventario general y perderás el reloj de 10 minutos."
+        footer={
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              shape="pill"
+              onClick={() => setReleaseConfirmOpen(false)}
+            >
+              Conservar lugares
+            </Button>
+            <HoldConfirmButton
+              label="Mantener para liberar"
+              confirmedLabel="Liberando…"
+              holdMs={600}
+              disabled={releasingHold}
+              onConfirm={() => {
+                void handleReleaseHold();
+              }}
+            />
+          </div>
+        }
+      >
+        <p className="m-0 text-sm text-[var(--ev-secondary)]">
+          Mantén presionado el botón para confirmar la liberación de la orden{" "}
+          <strong className="ev-tabular font-semibold text-[var(--ev-on-bg)]">
+            {activeHold?.orderCode ?? ""}
+          </strong>
+          .
+        </p>
+      </Dialog>
+
       {/* Barra fija inferior móvil — visible solo cuando el resumen queda fuera de pantalla */}
       <div className="lg:hidden">
         <StickyActionBar
@@ -807,16 +869,28 @@ export default function EventPurchasePanel({
                 <p className="m-0 text-xs font-medium text-[var(--ev-secondary)]">
                   {orderCompletedCode ? `Orden ${orderCompletedCode}` : `Reserva ${activeHold.orderCode}`}
                 </p>
-                <p className="ev-tabular m-0 text-base font-bold text-[var(--ev-on-bg)]">
-                  {orderCompletedCode
-                    ? "Confirmada"
-                    : `${String(Math.floor(holdSecondsLeft / 60)).padStart(2, "0")}:${String(holdSecondsLeft % 60).padStart(2, "0")}`}
+                <p className="m-0 text-base font-bold text-[var(--ev-on-bg)]">
+                  <SlotText
+                    text={
+                      orderCompletedCode
+                        ? "Confirmada"
+                        : `${String(Math.floor(holdSecondsLeft / 60)).padStart(2, "0")}:${String(holdSecondsLeft % 60).padStart(2, "0")}`
+                    }
+                    tabular
+                    durationMs={150}
+                    staggerMs={10}
+                  />
                 </p>
               </div>
             ) : pricing ? (
               <div className="min-w-0">
                 <p className="m-0 text-xs text-[var(--ev-secondary)]">
-                  {pricing.totalQty} {pricing.totalQty === 1 ? "boleto" : "boletos"}
+                  <SlotText
+                    text={`${pricing.totalQty} ${pricing.totalQty === 1 ? "boleto" : "boletos"}`}
+                    tabular
+                    durationMs={150}
+                    staggerMs={10}
+                  />
                 </p>
                 <p className="m-0 text-base font-bold text-[var(--ev-on-bg)]">
                   <SlotText
@@ -839,6 +913,9 @@ export default function EventPurchasePanel({
                 variant="primary"
                 size="md"
                 shape="pill"
+                depth="bright"
+                ripple
+                haptic
                 onClick={() => {
                   holdPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
                   holdPanelRef.current?.focus();
@@ -852,6 +929,9 @@ export default function EventPurchasePanel({
                 variant="primary"
                 size="md"
                 shape="pill"
+                depth="bright"
+                ripple
+                haptic
                 onClick={() => {
                   summarySurfaceRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
                 }}

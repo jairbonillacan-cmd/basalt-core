@@ -1,5 +1,5 @@
 import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-router";
-import { BrandCoreLogo, SiteFooter, TopNavbar, type NavMenuSection } from "@eventos/ui";
+import { BrandCoreLogo, IconSwapButton, SiteFooter, TopNavbar, type NavMenuSection } from "@eventos/ui";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import appCss from "../styles/app.css?url";
 import { resolveStudioBaseUrl } from "../utils/external-urls";
@@ -250,34 +250,46 @@ function StorefrontRootLayout() {
             brand={<BrandCoreLogo variant="horizontal" size="sm" decorative />}
             sections={navSections}
             trailingSlot={
-              <button
-                type="button"
-                aria-pressed={theme === "light"}
-                aria-label={theme === "dark" ? "Cambiar a modo claro Alabastro" : "Cambiar a modo oscuro OLED"}
-                onClick={toggleTheme}
-                className="ev-btn inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] p-0 text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface-high)] sm:size-10"
-              >
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  {theme === "dark" ? (
-                    <>
-                      <circle cx="12" cy="12" r="4" />
-                      <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
-                    </>
-                  ) : (
+              <IconSwapButton
+                iconOnly
+                tone="neutral"
+                active={theme === "light"}
+                revertMs={0}
+                label="Cambiar a modo claro Alabastro"
+                swappedLabel="Cambiar a modo oscuro OLED"
+                onSwap={toggleTheme}
+                icon={
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <circle cx="12" cy="12" r="4" />
+                    <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+                  </svg>
+                }
+                swappedIcon={
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
                     <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
-                  )}
-                </svg>
-              </button>
+                  </svg>
+                }
+              />
             }
           />
 

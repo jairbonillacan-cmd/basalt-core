@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { Skeleton } from "@eventos/ui";
 import { Suspense, lazy } from "react";
 
 const TicketsWalletView = lazy(() => import("../../features/tickets/TicketsWalletView"));
@@ -29,11 +30,15 @@ function TicketsWalletRoute() {
           aria-label="Cargando billetera de boletos"
           className="mx-auto min-h-[46rem] max-w-5xl space-y-6 py-2 sm:py-6"
         >
-          <div className="min-h-[4.25rem] rounded-[var(--ev-radius-md)] bg-[var(--ev-surface-low)]" />
-          <div className="h-11 w-60 rounded-full bg-[var(--ev-surface-low)]" />
+          <span className="ev-sr-only" role="status">Cargando tus boletos…</span>
+          <div className="min-h-[4.25rem] space-y-2">
+            <Skeleton variant="line" className="h-7 w-44" />
+            <Skeleton variant="line" className="h-4 w-64" />
+          </div>
+          <Skeleton variant="pill" className="h-11 w-60" />
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-            <div className="h-[19rem] rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)]" />
-            <div className="h-[19rem] rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)]" />
+            <Skeleton variant="rect" className="h-[19rem] border border-[var(--ev-outline-variant)]" />
+            <Skeleton variant="rect" className="h-[19rem] border border-[var(--ev-outline-variant)]" />
           </div>
         </section>
       }

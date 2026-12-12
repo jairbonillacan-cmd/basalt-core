@@ -105,6 +105,14 @@ function StorefrontHomePage() {
     [upcomingEvents],
   );
 
+  // Garantizar view-transition-name único por documento (MWG same-document-transitions)
+  const seenTransitionSlugs = new Set<string>();
+  const claimViewTransitionName = (slug: string): string | undefined => {
+    if (seenTransitionSlugs.has(slug)) return undefined;
+    seenTransitionSlugs.add(slug);
+    return `ev-poster-${slug}`;
+  };
+
   const activeFilterLabel = useMemo(() => {
     let filterName: string | null = null;
     if (activeFilter !== "all") {
@@ -258,6 +266,7 @@ function StorefrontHomePage() {
                   aspect="portrait"
                   captionPlacement="below"
                   accentColor={ev.accentColor}
+                  viewTransitionName={claimViewTransitionName(ev.slug)}
                   href={`/e/${ev.slug}`}
                 />
               ))}
@@ -292,6 +301,7 @@ function StorefrontHomePage() {
                   featured
                   priority={index < 2}
                   accentColor={ev.accentColor}
+                  viewTransitionName={claimViewTransitionName(ev.slug)}
                   href={`/e/${ev.slug}`}
                 />
               </div>
@@ -334,6 +344,7 @@ function StorefrontHomePage() {
                   aspect="portrait"
                   captionPlacement="below"
                   accentColor={ev.accentColor}
+                  viewTransitionName={claimViewTransitionName(ev.slug)}
                   href={`/e/${ev.slug}`}
                 />
               ))}
@@ -380,6 +391,7 @@ function StorefrontHomePage() {
                   aspect="portrait"
                   captionPlacement="below"
                   accentColor={ev.accentColor}
+                  viewTransitionName={claimViewTransitionName(ev.slug)}
                   href={`/e/${ev.slug}`}
                 />
               ))}
@@ -400,6 +412,7 @@ function StorefrontHomePage() {
                       aspect="portrait"
                       captionPlacement="below"
                       accentColor={ev.accentColor}
+                      viewTransitionName={claimViewTransitionName(ev.slug)}
                       href={`/e/${ev.slug}`}
                     />
                   ))}

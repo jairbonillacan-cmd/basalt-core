@@ -71,6 +71,8 @@ function LoginPage() {
   const [otpCode, setOtpCode] = useState("");
   const [emailError, setEmailError] = useState<string | undefined>(undefined);
   const [otpError, setOtpError] = useState<string | undefined>(undefined);
+  const [emailErrorNonce, setEmailErrorNonce] = useState(0);
+  const [otpErrorNonce, setOtpErrorNonce] = useState(0);
   const [passkeyLoading, setPasskeyLoading] = useState(false);
   const [oauthLoading, setOauthLoading] = useState<"apple" | "google" | null>(null);
   const [submitState, setSubmitState] = useState<ButtonAsyncState>("idle");
@@ -261,6 +263,7 @@ function LoginPage() {
     const normalized = email.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normalized)) {
       setEmailError("Ingresa un correo electrónico válido (ej. tu@correo.com).");
+      setEmailErrorNonce((n) => n + 1);
       return;
     }
 
@@ -335,6 +338,7 @@ function LoginPage() {
     const digitsOnly = otpCode.replace(/\D/g, "").slice(0, 6);
     if (digitsOnly.length !== 6) {
       setOtpError("Ingresa los 6 dígitos numéricos del código enviado a tu correo.");
+      setOtpErrorNonce((n) => n + 1);
       return;
     }
 
@@ -361,6 +365,7 @@ function LoginPage() {
             "El código es inválido o ha expirado. Revisa el código o solicita uno nuevo.",
           ),
         );
+        setOtpErrorNonce((n) => n + 1);
         return;
       }
 
@@ -472,6 +477,7 @@ function LoginPage() {
                 required
                 enterKeyHint="next"
                 error={emailError}
+                errorNonce={emailErrorNonce}
                 clearable
                 onClear={() => {
                   setEmail("");
@@ -505,6 +511,10 @@ function LoginPage() {
                 variant="primary"
                 size="lg"
                 shape="pill"
+                depth="bright"
+                motion="spring-pop"
+                ripple
+                haptic
                 asyncState={submitState}
                 loadingText="Enviando…"
                 successText="Código enviado"
@@ -561,6 +571,7 @@ function LoginPage() {
               hint="Pega o escribe los 6 dígitos recibidos. Vigencia máxima: 10 minutos."
               hintPosition="top"
               error={otpError}
+              errorNonce={otpErrorNonce}
             />
 
             <Button
@@ -568,6 +579,10 @@ function LoginPage() {
               variant="primary"
               size="lg"
               shape="pill"
+              depth="bright"
+              motion="spring-pop"
+              ripple
+              haptic
               asyncState={submitState}
               loadingText="Verificando…"
               successText="Verificado"

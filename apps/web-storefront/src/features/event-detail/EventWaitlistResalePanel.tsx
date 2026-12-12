@@ -4,7 +4,7 @@
  */
 
 import { cents, formatMxnCents } from "@eventos/ticketing-domain/money";
-import { Banner, Button, Chip, Input, Surface } from "@eventos/ui";
+import { Banner, Button, Chip, Input, Surface, Tabs, type ButtonAsyncState } from "@eventos/ui";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useTurnstileWidget } from "../../utils/turnstile-loader";
 
@@ -68,10 +68,13 @@ export default function EventWaitlistResalePanel({
     containerRef: turnstileContainerRef,
   });
   const [email, setEmail] = useState("");
+  const [emailError, setEmailError] = useState<string | undefined>(undefined);
+  const [emailErrorNonce, setEmailErrorNonce] = useState(0);
   const [fullName, setFullName] = useState("");
   const [qty, setQty] = useState("1");
   const [selectedReleaseId, setSelectedReleaseId] = useState(soldOutPhases[0]?.id ?? "");
   const [submittingWaitlist, setSubmittingWaitlist] = useState(false);
+  const [waitlistAsyncState, setWaitlistAsyncState] = useState<ButtonAsyncState>("idle");
   const [waitlistFeedback, setWaitlistFeedback] = useState<{
     readonly tone: "success" | "danger" | "info";
     readonly title: string;
@@ -164,6 +167,8 @@ export default function EventWaitlistResalePanel({
 
     const trimmedEmail = email.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmedEmail)) {
+      setEmailError("Ingresa un correo electrónico válido.");
+      setEmailErrorNonce((n) => n + 1);
       setWaitlistFeedback({
         tone: "danger",
         title: "Correo electrónico inválido",
@@ -171,6 +176,7 @@ export default function EventWaitlistResalePanel({
       });
       return;
     }
+    setEmailError(undefined);
 
     const parsedQty = Number.parseInt(qty, 10);
     if (!Number.isSafeInteger(parsedQty) || parsedQty < 1 || parsedQty > 6) {
@@ -183,6 +189,7 @@ export default function EventWaitlistResalePanel({
     }
 
     setSubmittingWaitlist(true);
+    setWaitlistAsyncState("loading");
     try {
       const headers = new Headers({
         "Content-Type": "application/json",
@@ -208,6 +215,7 @@ export default function EventWaitlistResalePanel({
       );
       const payload: unknown = await res.json().catch(() => null);
       if (!res.ok) {
+        setWaitlistAsyncState("idle");
         setWaitlistFeedback({
           tone: "danger",
           title: "No pudimos registrarte en la lista de espera",
@@ -220,6 +228,8 @@ export default function EventWaitlistResalePanel({
         payload && typeof payload === "object" ? Reflect.get(payload, "position") : null;
       const posLabel = typeof posRaw === "number" ? ` · Posición #${posRaw}` : "";
       const msg = `Te avisaremos a ${trimmedEmail} en orden de llegada si se liberan boletos para ${eventTitle}${posLabel}.`;
+      setWaitlistAsyncState("success");
+      window.setTimeout(() => setWaitlistAsyncState("idle"), 2000);
       setWaitlistFeedback({
         tone: "success",
         title: "Registrado en lista de espera",
@@ -230,6 +240,7 @@ export default function EventWaitlistResalePanel({
       setFullName("");
       turnstile.reset();
     } catch {
+      setWaitlistAsyncState("idle");
       setWaitlistFeedback({
         tone: "danger",
         title: "Error de conexión",
@@ -303,29 +314,22 @@ export default function EventWaitlistResalePanel({
       className="ev-stage-enter min-w-0 space-y-4 p-4 sm:p-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant={section === "waitlist" ? "primary" : "surface"}
-            size="sm"
-            shape="pill"
-            data-testid="tab-waitlist-btn"
-            onClick={() => setSection("waitlist")}
-          >
-            Lista de espera
-          </Button>
-          <Button
-            type="button"
-            variant={section === "resale" ? "primary" : "surface"}
-            size="sm"
-            shape="pill"
-            data-testid="tab-resale-btn"
-            onClick={() => setSection("resale")}
-          >
-            Reventa oficial ({listings.length})
-          </Button>
-        </div>
-        {section === "resale" ? <Chip tone="success">Precio justo garantizado</Chip> : null}
+        <Tabs<"waitlist" | "resale">
+          label="Lista de espera o reventa oficial"
+          size="sm"
+          value={section}
+          onChange={setSection}
+          items={[
+            { value: "waitlist", label: "Lista de espera", testId: "tab-waitlist-btn" },
+            {
+              value: "resale",
+              label: "Reventa oficial",
+              badge: String(listings.length),
+              testId: "tab-resale-btn",
+            },
+          ]}
+        />
+        {section === "resale" ? <Chip tone="neutral">Precio nominal</Chip> : null}
       </div>
 
       {section === "waitlist" ? (
@@ -359,7 +363,12 @@ export default function EventWaitlistResalePanel({
               label="Correo electrónico"
               placeholder="tu@correo.mx"
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                if (emailError) setEmailError(undefined);
+              }}
+              error={emailError}
+              errorNonce={emailErrorNonce}
             />
             <Input
               id="waitlist-name-input"
@@ -415,10 +424,16 @@ export default function EventWaitlistResalePanel({
             variant="primary"
             size="md"
             shape="pill"
+            depth="bright"
+            motion="spring-pop"
+            ripple
+            asyncState={waitlistAsyncState}
+            loadingText="Registrando…"
+            successText="Registrado"
             disabled={submittingWaitlist}
             data-testid="waitlist-submit-btn"
           >
-            {submittingWaitlist ? "Registrando…" : "Unirme a la lista de espera"}
+            Unirme a la lista de espera
           </Button>
         </form>
       ) : (

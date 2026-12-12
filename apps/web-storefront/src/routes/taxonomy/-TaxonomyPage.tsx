@@ -127,6 +127,7 @@ export function TaxonomyPage({
                 captionPlacement="below"
                 priority={index < 2}
                 accentColor={ev.accentColor}
+                viewTransitionName={`ev-poster-${ev.slug}`}
                 href={`/e/${ev.slug}`}
               />
             ))}

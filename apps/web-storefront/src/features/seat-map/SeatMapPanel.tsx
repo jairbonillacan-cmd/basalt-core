@@ -17,8 +17,10 @@ import {
   SeatGrid,
   SeatLegend,
   Select,
+  SlotText,
   Surface,
   Tabs,
+  type ButtonAsyncState,
   type SeatItem,
   type SelectOption,
   type TabItem,
@@ -180,6 +182,7 @@ export default function SeatMapPanel({
   const [selectedSeatLabels, setSelectedSeatLabels] = useState<readonly string[]>([]);
   const [activeLock, setActiveLock] = useState<ActiveSeatLockClient | null>(null);
   const [lockSubmitting, setLockSubmitting] = useState(false);
+  const [lockAsyncState, setLockAsyncState] = useState<ButtonAsyncState>("idle");
   const [feedback, setFeedback] = useState<{
     readonly tone: "info" | "success" | "warning" | "danger";
     readonly title: string;
@@ -711,6 +714,7 @@ export default function SeatMapPanel({
   const handleConfirmSeatLock = async () => {
     if (selectedSeatLabels.length === 0 || lockSubmitting) return;
     setLockSubmitting(true);
+    setLockAsyncState("loading");
     setFeedback(null);
 
     try {
@@ -750,6 +754,7 @@ export default function SeatMapPanel({
           totalCents: totalSelectedCents,
           expiresAtIso,
         });
+        setLockAsyncState("success");
         setFeedback({
           tone: "success",
           title: `Asientos bloqueados 10 min: ${selectedSeatLabels.join(", ")}`,
@@ -757,6 +762,7 @@ export default function SeatMapPanel({
         });
         announce(`Bloqueo confirmado por 10 minutos para ${selectedSeatLabels.join(", ")}.`);
       } else if (res.status === 409) {
+        setLockAsyncState("idle");
         setFeedback({
           tone: "danger",
           title: "Uno de los asientos acaba de ser tomado",
@@ -764,6 +770,7 @@ export default function SeatMapPanel({
         });
         announce("Conflicto 409: uno de los asientos seleccionados ya fue tomado.");
       } else {
+        setLockAsyncState("idle");
         setFeedback({
           tone: "warning",
           title: "No se pudo confirmar el bloqueo en el servidor",
@@ -771,6 +778,7 @@ export default function SeatMapPanel({
         });
       }
     } catch {
+      setLockAsyncState("idle");
       setFeedback({
         tone: "warning",
         title: "Sin conexión al servicio de bloqueos",
@@ -821,6 +829,7 @@ export default function SeatMapPanel({
         return;
       }
       setActiveLock(null);
+      setLockAsyncState("idle");
       setSelectedSeatLabels([]);
       onLockedSeatsChange?.(null);
       setSceneRevision((r) => r + 1);
@@ -1076,14 +1085,29 @@ export default function SeatMapPanel({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] p-3.5">
         <div className="min-w-0 flex-1 space-y-1">
           <p className="m-0 text-xs font-semibold text-[var(--ev-on-bg)]">
-            {selectedSeatsDetail.length === 0
-              ? "Selecciona asientos en el plano o por teclado"
-              : `${selectedSeatsDetail.length} ${selectedSeatsDetail.length === 1 ? "asiento seleccionado" : "asientos seleccionados"}: ${selectedSeatLabels.join(", ")}`}
+            {selectedSeatsDetail.length === 0 ? (
+              "Selecciona asientos en el plano o por teclado"
+            ) : (
+              <>
+                <SlotText
+                  text={`${selectedSeatsDetail.length} ${selectedSeatsDetail.length === 1 ? "asiento" : "asientos"}`}
+                  tabular
+                  durationMs={150}
+                  staggerMs={10}
+                />
+                {`: ${selectedSeatLabels.join(", ")}`}
+              </>
+            )}
           </p>
           <p className="ev-tabular m-0 text-xs text-[var(--ev-secondary)]">
             Subtotal:{" "}
             <strong className="text-[var(--ev-on-bg)]">
-              {formatMxnCents(cents(totalSelectedCents))}
+              <SlotText
+                text={formatMxnCents(cents(totalSelectedCents))}
+                tabular
+                durationMs={160}
+                staggerMs={10}
+              />
             </strong>
             {activeLock ? ` · Reserva activa (${activeLock.seatLockId.slice(0, 8)})` : " · Reserva 10 min"}
           </p>
@@ -1106,8 +1130,13 @@ export default function SeatMapPanel({
               variant="primary"
               size="sm"
               shape="pill"
+              depth="bright"
+              motion="spring-pop"
+              ripple
               disabled={selectedSeatLabels.length === 0}
-              loading={lockSubmitting}
+              asyncState={lockAsyncState}
+              loadingText="Bloqueando…"
+              successText="Bloqueados"
               onClick={handleConfirmSeatLock}
               data-testid="seat-map-confirm-lock"
             >

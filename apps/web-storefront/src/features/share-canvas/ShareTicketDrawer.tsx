@@ -11,7 +11,7 @@
  * - Cumple Modern Web Guidance (`<dialog>` nativo, live region activa dentro del diálogo, WCAG 2.2 AA).
  */
 
-import { Button, Dialog } from "@eventos/ui";
+import { Button, Dialog, Skeleton } from "@eventos/ui";
 import { Download, Share2, ShieldCheck, Smartphone, Square } from "lucide-react";
 import {
   useCallback,
@@ -33,6 +33,7 @@ import { TICKET_SHARE_HEIGHT, TICKET_SHARE_WIDTH, generateTicketSharePng } from 
 export interface ShareTicketDrawerProps {
   readonly open: boolean;
   readonly ticket: ShareTicketInput;
+  readonly originEl?: HTMLElement | null | undefined;
   readonly onClose: () => void;
 }
 
@@ -66,12 +67,18 @@ function supportsNavigatorShare(): boolean {
   return typeof Reflect.get(navigator, "share") === "function";
 }
 
-export default function ShareTicketDrawer({ open, ticket, onClose }: ShareTicketDrawerProps) {
+export default function ShareTicketDrawer({
+  open,
+  ticket,
+  originEl = null,
+  onClose,
+}: ShareTicketDrawerProps) {
   const [format, setFormat] = useState<ShareFormat>("ticket");
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [generating, setGenerating] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [canNativeShare, setCanNativeShare] = useState(false);
+  const [isMobileSheet, setIsMobileSheet] = useState(false);
   const [statusAnnouncement, setStatusAnnouncement] = useState("");
 
   const objectUrlRef = useRef<string | null>(null);
@@ -89,6 +96,12 @@ export default function ShareTicketDrawer({ open, ticket, onClose }: ShareTicket
 
   useEffect(() => {
     setCanNativeShare(supportsNavigatorShare());
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 767px)");
+    const sync = () => setIsMobileSheet(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
   }, []);
 
   // Limpieza definitiva de Object URL al cerrar o desmontar
@@ -222,8 +235,10 @@ export default function ShareTicketDrawer({ open, ticket, onClose }: ShareTicket
     <Dialog
       open={open}
       onClose={handleClose}
-      placement="end"
-      animation="fade-scale"
+      placement={isMobileSheet ? "sheet" : "end"}
+      animation={isMobileSheet ? "sheet-slide" : "flow-in-blur"}
+      originEl={originEl}
+      {...(isMobileSheet ? { snapPoints: ["half", "full"] as const, initialSnap: "full" as const } : {})}
       title="Compartir entrada / Story"
       description={`${ticket.eventTitle} · Orden ${maskedOrder}`}
       closeLabel="Cerrar panel para compartir entrada"
@@ -243,6 +258,7 @@ export default function ShareTicketDrawer({ open, ticket, onClose }: ShareTicket
               variant="surface"
               size="md"
               shape="pill"
+              depth="cap"
               disabled={!preview || generating}
               data-testid="share-native-btn"
               leftIcon={<Share2 className="size-4" aria-hidden="true" />}
@@ -258,6 +274,10 @@ export default function ShareTicketDrawer({ open, ticket, onClose }: ShareTicket
             variant="primary"
             size="md"
             shape="pill"
+            depth="bright"
+            motion="spring-pop"
+            ripple
+            haptic
             disabled={!preview || generating}
             data-testid="share-download-btn"
             data-download-filename={preview?.image.filename ?? ""}
@@ -354,9 +374,14 @@ export default function ShareTicketDrawer({ open, ticket, onClose }: ShareTicket
                 <div
                   aria-busy={generating}
                   role={errorMessage ? "alert" : undefined}
-                  className="flex h-full w-full items-center justify-center px-4 text-center text-xs font-medium text-[#AEB6C7]"
+                  className="flex h-full w-full items-center justify-center p-4 text-center text-xs font-medium text-[#AEB6C7]"
                 >
-                  {errorMessage ?? "Renderizando PNG local…"}
+                  {errorMessage ?? (
+                    <div className="flex h-full w-full flex-col items-center justify-center gap-3">
+                      <Skeleton variant="rect" className="h-full w-full bg-[#17171A]" />
+                      <span className="ev-sr-only">Renderizando PNG local…</span>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

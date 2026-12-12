@@ -10,7 +10,7 @@ import {
   type LineItemKind,
   type PaymentMethod,
 } from "@eventos/ticketing-domain/money";
-import { ChoiceGroup, Details, FeeBreakdown, Slider, Surface } from "@eventos/ui";
+import { ChoiceGroup, Details, FeeBreakdown, Slider, SlotText, Surface, Tabs } from "@eventos/ui";
 import { useMemo, useState } from "react";
 
 type SimPaymentMethod = Extract<PaymentMethod, "spei" | "card" | "mp_wallet" | "oxxo">;
@@ -58,6 +58,7 @@ function FeesCalculatorPage() {
   const [quantity, setQuantity] = useState<number>(1);
   const [method, setMethod] = useState<SimPaymentMethod>("spei");
   const [feeBearer, setFeeBearer] = useState<FeeBearer>("buyer");
+  const [benchmarkScope, setBenchmarkScope] = useState<"all" | "spei" | "card">("all");
 
   const effectivePriceMxn = kind === "table" ? Math.max(priceMxn, 1500) : priceMxn;
 
@@ -90,6 +91,14 @@ function FeesCalculatorPage() {
         };
       }),
     [],
+  );
+
+  const filteredBenchmarkRows = useMemo(
+    () =>
+      benchmarkScope === "all"
+        ? benchmarkRows
+        : benchmarkRows.filter((row) => row.method === benchmarkScope),
+    [benchmarkRows, benchmarkScope],
   );
 
   const handleKindChange = (nextKind: SimItemKind) => {
@@ -167,9 +176,9 @@ function FeesCalculatorPage() {
               </button>
               <output
                 aria-live="polite"
-                className="ev-tabular inline-flex min-w-10 justify-center text-base font-bold text-[var(--ev-on-bg)]"
+                className="inline-flex min-w-10 justify-center text-base font-bold text-[var(--ev-on-bg)]"
               >
-                {quantity}
+                <SlotText text={String(quantity)} tabular durationMs={150} staggerMs={10} />
               </output>
               <button
                 type="button"
@@ -225,8 +234,13 @@ function FeesCalculatorPage() {
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h2 className="m-0 text-base font-semibold text-[var(--ev-on-bg)]">Desglose</h2>
               {computation.ok && computation.breakdown.speiSavingsCents > 0n ? (
-                <span className="ev-tabular text-xs font-medium text-[var(--ev-secondary)]">
-                  Ahorro SPEI: {formatMxnCents(computation.breakdown.speiSavingsCents)}
+                <span className="text-xs font-medium text-[var(--ev-secondary)]">
+                  <SlotText
+                    text={`Ahorro SPEI: ${formatMxnCents(computation.breakdown.speiSavingsCents)}`}
+                    tabular
+                    durationMs={170}
+                    staggerMs={10}
+                  />
                 </span>
               ) : null}
             </div>
@@ -306,11 +320,17 @@ function FeesCalculatorPage() {
           {computation.ok ? (
             <div className="rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] p-4">
               <div className="flex items-baseline justify-between gap-3">
-                <span className="text-sm font-medium text-[var(--ev-secondary)]">
+                <span className="min-w-0 text-sm font-medium text-[var(--ev-secondary)]">
                   Recibe el organizador
                 </span>
-                <span className="ev-tabular text-xl font-bold text-[var(--ev-on-bg)]">
-                  {formatMxnCents(computation.breakdown.organizerNetCents)}
+                <span className="shrink-0 whitespace-nowrap text-lg font-bold text-[var(--ev-on-bg)] sm:text-xl">
+                  <SlotText
+                    text={formatMxnCents(computation.breakdown.organizerNetCents)}
+                    tabular
+                    durationMs={180}
+                    staggerMs={12}
+                    className="flex-nowrap"
+                  />
                 </span>
               </div>
             </div>
@@ -320,12 +340,25 @@ function FeesCalculatorPage() {
 
       {/* Ejemplos comunes — tarjetas en móvil, tabla en escritorio */}
       <section id="benchmarks" aria-labelledby="benchmarks-heading" className="min-w-0 space-y-4">
-        <h2 id="benchmarks-heading" className="m-0 text-lg font-semibold text-[var(--ev-on-bg)]">
-          Ejemplos en MXN
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 id="benchmarks-heading" className="m-0 text-lg font-semibold text-[var(--ev-on-bg)]">
+            Ejemplos en MXN
+          </h2>
+          <Tabs<"all" | "spei" | "card">
+            label="Filtrar ejemplos por método"
+            size="sm"
+            value={benchmarkScope}
+            onChange={setBenchmarkScope}
+            items={[
+              { value: "all", label: "Todos", testId: "fees-tab-all" },
+              { value: "spei", label: "SPEI", testId: "fees-tab-spei" },
+              { value: "card", label: "Tarjeta", testId: "fees-tab-card" },
+            ]}
+          />
+        </div>
 
         <div className="grid grid-cols-1 gap-2.5 md:hidden">
-          {benchmarkRows.map((row) => (
+          {filteredBenchmarkRows.map((row) => (
             <div
               key={row.id}
               className="rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] p-3.5"
@@ -382,7 +415,7 @@ function FeesCalculatorPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--ev-outline-variant)]">
-              {benchmarkRows.map((row) => (
+              {filteredBenchmarkRows.map((row) => (
                 <tr key={row.id}>
                   <th scope="row" className="px-4 py-3 font-medium text-[var(--ev-on-bg)]">
                     {row.label}

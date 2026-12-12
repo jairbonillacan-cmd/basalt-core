@@ -4,7 +4,7 @@
  */
 
 import { cents, formatMxnCents } from "@eventos/ticketing-domain/money";
-import { Banner, Button, Dialog, Input } from "@eventos/ui";
+import { Banner, Button, Dialog, Input, type ButtonAsyncState } from "@eventos/ui";
 import { useState, type FormEvent } from "react";
 import type { WalletTicketPass } from "./wallet-data";
 
@@ -12,6 +12,7 @@ export interface TicketActionsDialogProps {
   readonly open: boolean;
   readonly mode: "transfer" | "resale";
   readonly ticket: WalletTicketPass;
+  readonly originEl?: HTMLElement | null | undefined;
   readonly onClose: () => void;
   readonly onCompleted: (message: string) => void;
 }
@@ -49,6 +50,7 @@ export default function TicketActionsDialog({
   open,
   mode,
   ticket,
+  originEl = null,
   onClose,
   onCompleted,
 }: TicketActionsDialogProps) {
@@ -59,20 +61,26 @@ export default function TicketActionsDialog({
     faceValueCents > 0 ? String(Math.floor(faceValueCents / 100)) : "",
   );
   const [submitting, setSubmitting] = useState(false);
+  const [submitState, setSubmitState] = useState<ButtonAsyncState>("idle");
+  const [fieldError, setFieldError] = useState<string | undefined>(undefined);
+  const [errorNonce, setErrorNonce] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (submitting) return;
     setErrorMsg(null);
+    setFieldError(undefined);
 
     if (mode === "transfer") {
       const cleanEmail = recipientEmail.trim().toLowerCase();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
-        setErrorMsg("Ingresa un correo electrónico válido para el destinatario.");
+        setFieldError("Ingresa un correo electrónico válido para el destinatario.");
+        setErrorNonce((n) => n + 1);
         return;
       }
       setSubmitting(true);
+      setSubmitState("loading");
       try {
         const res = await fetch(
           `${resolveApiBaseUrl()}/api/v1/tickets/${encodeURIComponent(ticket.id)}/transfer`,
@@ -91,18 +99,22 @@ export default function TicketActionsDialog({
         );
         const payload: unknown = await res.json().catch(() => null);
         if (res.status === 401) {
+          setSubmitState("idle");
           setErrorMsg("Inicia sesión con tu cuenta verificada para transferir este boleto.");
           return;
         }
         if (!res.ok) {
+          setSubmitState("idle");
           setErrorMsg(extractApiError(payload, "No se pudo iniciar la transferencia del boleto."));
           return;
         }
+        setSubmitState("success");
         onCompleted(
           `Invitación de transferencia enviada a ${cleanEmail}. El código QR rotará automáticamente cuando la acepte.`,
         );
         onClose();
       } catch {
+        setSubmitState("idle");
         setErrorMsg("Sin conexión con el servidor. Intenta de nuevo en unos segundos.");
       } finally {
         setSubmitting(false);
@@ -117,17 +129,20 @@ export default function TicketActionsDialog({
     }
     const parsedAsking = parsePesosToCentsStrict(askingPesos);
     if (parsedAsking === null) {
-      setErrorMsg("Ingresa un precio en MXN válido mayor a $0 (ej. 950 o 950.00).");
+      setFieldError("Ingresa un precio en MXN válido mayor a $0 (ej. 950 o 950.00).");
+      setErrorNonce((n) => n + 1);
       return;
     }
     if (parsedAsking > faceValueCents) {
-      setErrorMsg(
+      setFieldError(
         `El precio máximo permitido es el valor nominal original (${formatMxnCents(cents(faceValueCents))}).`,
       );
+      setErrorNonce((n) => n + 1);
       return;
     }
 
     setSubmitting(true);
+    setSubmitState("loading");
     try {
       const res = await fetch(
         `${resolveApiBaseUrl()}/api/v1/tickets/${encodeURIComponent(ticket.id)}/resale`,
@@ -143,18 +158,22 @@ export default function TicketActionsDialog({
       );
       const payload: unknown = await res.json().catch(() => null);
       if (res.status === 401) {
+        setSubmitState("idle");
         setErrorMsg("Inicia sesión con tu cuenta verificada para publicar en reventa oficial.");
         return;
       }
       if (!res.ok) {
+        setSubmitState("idle");
         setErrorMsg(extractApiError(payload, "No se pudo publicar el boleto en reventa oficial."));
         return;
       }
+      setSubmitState("success");
       onCompleted(
         `Boleto ${ticket.shortCode} publicado en reventa oficial por ${formatMxnCents(cents(parsedAsking))}.`,
       );
       onClose();
     } catch {
+      setSubmitState("idle");
       setErrorMsg("Sin conexión con el servidor. Intenta de nuevo.");
     } finally {
       setSubmitting(false);
@@ -165,7 +184,8 @@ export default function TicketActionsDialog({
     <Dialog
       open={open}
       onClose={onClose}
-      animation="spring-pop"
+      animation="flow-in-blur"
+      originEl={originEl}
       title={mode === "transfer" ? "Transferir boleto" : "Poner en reventa oficial"}
       description={
         mode === "transfer"
@@ -183,14 +203,16 @@ export default function TicketActionsDialog({
             variant="primary"
             size="sm"
             shape="pill"
+            depth="bright"
+            motion="spring-pop"
+            ripple
+            asyncState={submitState}
+            loadingText="Enviando…"
+            successText="Listo"
             disabled={submitting}
             data-testid={`ticket-action-submit-${mode}`}
           >
-            {submitting
-              ? "Enviando…"
-              : mode === "transfer"
-                ? "Enviar transferencia"
-                : "Publicar en reventa"}
+            {mode === "transfer" ? "Enviar transferencia" : "Publicar en reventa"}
           </Button>
         </div>
       }
@@ -209,39 +231,55 @@ export default function TicketActionsDialog({
 
         {mode === "transfer" ? (
           <>
-            <Input
-              id="transfer-recipient-email"
-              name="recipientEmail"
-              type="email"
-              autoComplete="email"
-              label="Correo del destinatario"
-              placeholder="amigo@correo.mx"
-              value={recipientEmail}
-              onChange={(e) => setRecipientEmail(e.target.value)}
-            />
-            <Input
-              id="transfer-recipient-name"
-              name="recipientName"
-              autoComplete="name"
-              label="Nombre del destinatario (opcional)"
-              placeholder="Carlos Mendoza"
-              value={recipientName}
-              onChange={(e) => setRecipientName(e.target.value)}
-            />
+            <div data-flow-item="">
+              <Input
+                id="transfer-recipient-email"
+                name="recipientEmail"
+                type="email"
+                autoComplete="email"
+                label="Correo del destinatario"
+                placeholder="amigo@correo.mx"
+                value={recipientEmail}
+                onChange={(e) => {
+                  setRecipientEmail(e.target.value);
+                  if (fieldError) setFieldError(undefined);
+                }}
+                error={fieldError}
+                errorNonce={errorNonce}
+              />
+            </div>
+            <div data-flow-item="">
+              <Input
+                id="transfer-recipient-name"
+                name="recipientName"
+                autoComplete="name"
+                label="Nombre del destinatario (opcional)"
+                placeholder="Carlos Mendoza"
+                value={recipientName}
+                onChange={(e) => setRecipientName(e.target.value)}
+              />
+            </div>
           </>
         ) : (
           <>
-            <Input
-              id="resale-asking-price"
-              name="askingPesos"
-              inputMode="decimal"
-              mono
-              label="Precio de venta (MXN)"
-              hint={`Tope anti-reventa: máximo ${formatMxnCents(cents(faceValueCents))}`}
-              value={askingPesos}
-              onChange={(e) => setAskingPesos(e.target.value)}
-            />
-            <p className="m-0 text-xs text-[var(--ev-secondary)]">
+            <div data-flow-item="">
+              <Input
+                id="resale-asking-price"
+                name="askingPesos"
+                inputMode="decimal"
+                mono
+                label="Precio de venta (MXN)"
+                hint={`Tope anti-reventa: máximo ${formatMxnCents(cents(faceValueCents))}`}
+                value={askingPesos}
+                onChange={(e) => {
+                  setAskingPesos(e.target.value);
+                  if (fieldError) setFieldError(undefined);
+                }}
+                error={fieldError}
+                errorNonce={errorNonce}
+              />
+            </div>
+            <p data-flow-item="" className="m-0 text-xs text-[var(--ev-secondary)]">
               Tu boleto permanece a tu nombre hasta que otro fan complete el pago verificado; en ese
               instante tu código QR actual se revoca automáticamente.
             </p>

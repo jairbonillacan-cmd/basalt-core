@@ -10,9 +10,11 @@ import {
   DateBadge,
   EventMetaRow,
   HeroFlyer,
+  IconSwapButton,
+  Skeleton,
   TicketTierRow,
 } from "@eventos/ui";
-import { ChevronRight, MapPin, Share2 } from "lucide-react";
+import { Check, ChevronRight, MapPin, Share2 } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
   formatTierDisplayPrice,
@@ -222,6 +224,7 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
           src={event.imageSrc}
           alt={event.imageAlt}
           accentColor={event.accentColor}
+          viewTransitionName={`ev-poster-${event.slug}`}
           onExpand={(el) => {
             setLightboxOrigin(el);
             setLightboxOpen(true);
@@ -272,17 +275,16 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
             trailing="external"
           />
           <div className="pt-2">
-            <button
-              type="button"
-              onClick={() => void handleShareEvent()}
-              className="ev-btn flex min-h-12 w-full cursor-pointer items-center justify-between gap-3 rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)] px-4 py-2.5 text-sm font-medium text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface)]"
-            >
-              <span className="inline-flex items-center gap-2.5">
-                <Share2 className="size-4 text-[var(--ev-secondary)]" aria-hidden="true" />
-                <span>{shareCopied ? "Enlace copiado" : "Compartir show"}</span>
-              </span>
-              <ChevronRight className="size-4 text-[var(--ev-muted)]" aria-hidden="true" />
-            </button>
+            <IconSwapButton
+              icon={<Share2 className="size-4 text-[var(--ev-secondary)]" />}
+              swappedIcon={<Check className="size-4" />}
+              label="Compartir show"
+              swappedLabel="Enlace copiado"
+              active={shareCopied}
+              onSwap={() => void handleShareEvent()}
+              trailing={<ChevronRight className="size-4 text-[var(--ev-muted)]" aria-hidden="true" />}
+              className="flex min-h-12 w-full justify-between rounded-[var(--ev-radius-md)] bg-[var(--ev-surface-low)] px-4 py-2.5 hover:bg-[var(--ev-surface)]"
+            />
           </div>
         </div>
 
@@ -320,10 +322,14 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
           {!isPast && waitingRoomActive && !queueAdmitted ? (
             <Suspense
               fallback={
-                <div className="min-h-[12rem] rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)] p-5">
-                  <p className="m-0 text-sm font-medium text-[var(--ev-on-bg)]">
-                    Conectando con la sala de espera…
-                  </p>
+                <div
+                  aria-busy="true"
+                  className="min-h-[12rem] space-y-3 rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)] p-5"
+                >
+                  <span className="ev-sr-only" role="status">Conectando con la sala de espera…</span>
+                  <Skeleton variant="pill" className="w-36" />
+                  <Skeleton variant="line" className="w-2/3" />
+                  <Skeleton variant="rect" className="h-16" />
                 </div>
               }
             >
@@ -343,13 +349,18 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
             <Suspense
               fallback={
                 <div
-                  role="status"
-                  aria-live="polite"
-                  className="min-h-[22rem] rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)] p-5"
+                  aria-busy="true"
+                  className="min-h-[22rem] space-y-4 rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)] p-5"
                 >
-                  <p className="m-0 text-sm font-medium text-[var(--ev-on-bg)]">
+                  <span className="ev-sr-only" role="status" aria-live="polite">
                     Cargando mapa del recinto…
-                  </p>
+                  </span>
+                  <div className="flex items-center justify-between gap-3">
+                    <Skeleton variant="line" className="h-5 w-48" />
+                    <Skeleton variant="pill" className="h-9 w-24" />
+                  </div>
+                  <Skeleton variant="pill" className="h-10 w-64" />
+                  <Skeleton variant="rect" className="h-[14rem]" />
                 </div>
               }
             >
@@ -461,10 +472,14 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
               {waitlistResaleOpen ? (
                 <Suspense
                   fallback={
-                    <div className="min-h-[10rem] rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)] p-4">
-                      <p className="m-0 text-sm text-[var(--ev-secondary)]">
-                        Cargando lista de espera…
-                      </p>
+                    <div
+                      aria-busy="true"
+                      className="min-h-[10rem] space-y-3 rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)] p-4"
+                    >
+                      <span className="ev-sr-only" role="status">Cargando lista de espera…</span>
+                      <Skeleton variant="pill" className="h-10 w-56" />
+                      <Skeleton variant="line" className="w-3/4" />
+                      <Skeleton variant="rect" className="h-16" />
                     </div>
                   }
                 >

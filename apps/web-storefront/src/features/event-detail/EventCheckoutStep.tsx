@@ -18,6 +18,7 @@ import {
   ChoiceGroup,
   CopyButton,
   Input,
+  SlotText,
   type ButtonAsyncState,
   type ChoiceOption,
 } from "@eventos/ui";
@@ -243,6 +244,7 @@ export default function EventCheckoutStep({
   const [nameError, setNameError] = useState<string | undefined>(undefined);
   const [emailError, setEmailError] = useState<string | undefined>(undefined);
   const [phoneError, setPhoneError] = useState<string | undefined>(undefined);
+  const [validationNonce, setValidationNonce] = useState(0);
 
   const [submitState, setSubmitState] = useState<ButtonAsyncState>("idle");
   const [errorBanner, setErrorBanner] = useState<{
@@ -377,16 +379,19 @@ export default function EventCheckoutStep({
     setPhoneError(nextPhoneErr);
 
     if (nextNameErr) {
+      setValidationNonce((n) => n + 1);
       nameInputRef.current?.focus();
       onAnnounce(nextNameErr);
       return;
     }
     if (nextEmailErr) {
+      setValidationNonce((n) => n + 1);
       emailInputRef.current?.focus();
       onAnnounce(nextEmailErr);
       return;
     }
     if (nextPhoneErr) {
+      setValidationNonce((n) => n + 1);
       phoneInputRef.current?.focus();
       onAnnounce(nextPhoneErr);
       return;
@@ -506,7 +511,11 @@ export default function EventCheckoutStep({
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ev-outline-variant)] pt-3">
             <span className="ev-tabular text-xs font-semibold text-[var(--ev-on-bg)]">
-              Total: {order.buyerTotalCents === 0 ? "Gratis" : formatMxnCents(cents(order.buyerTotalCents))}
+              <SlotText
+                text={`Total: ${order.buyerTotalCents === 0 ? "Gratis" : formatMxnCents(cents(order.buyerTotalCents))}`}
+                tabular
+                durationMs={160}
+              />
             </span>
             <Link
               to="/tickets"
@@ -567,8 +576,8 @@ export default function EventCheckoutStep({
             </div>
             <div className="flex items-center justify-between gap-2 border-t border-[var(--ev-outline-variant)] pt-2">
               <span className="text-[var(--ev-muted)]">Monto exacto</span>
-              <strong className="ev-tabular text-sm text-[var(--ev-on-bg)]">
-                {formatMxnCents(cents(order.spei.amountCents))}
+              <strong className="text-sm text-[var(--ev-on-bg)]">
+                <SlotText text={formatMxnCents(cents(order.spei.amountCents))} tabular durationMs={160} />
               </strong>
             </div>
             {order.spei.hostedInstructionsUrl ? (
@@ -692,6 +701,7 @@ export default function EventCheckoutStep({
           enterKeyHint="next"
           required
           error={nameTouched ? nameError : undefined}
+          errorNonce={validationNonce}
         />
 
         <Input
@@ -717,6 +727,7 @@ export default function EventCheckoutStep({
           enterKeyHint="next"
           required
           error={emailTouched ? emailError : undefined}
+          errorNonce={validationNonce}
         />
 
         <Input
@@ -744,6 +755,7 @@ export default function EventCheckoutStep({
           hint="Opcional · para recibir copia de tu boleto en WhatsApp."
           hintPosition="top"
           error={phoneTouched ? phoneError : undefined}
+          errorNonce={validationNonce}
         />
       </div>
 
@@ -805,6 +817,10 @@ export default function EventCheckoutStep({
         variant="primary"
         size="lg"
         shape="pill"
+        depth="bright"
+        motion="spring-pop"
+        ripple
+        haptic
         asyncState={submitState}
         loadingText={isFreeOrder ? "Emitiendo boletos…" : "Iniciando pago seguro…"}
         successText="Orden creada"
