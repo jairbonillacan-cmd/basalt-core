@@ -57,9 +57,9 @@ export function TicketTierRow({
     <article
       data-selected={isSelected ? "true" : undefined}
       className={cn(
-        "min-w-0 rounded-[var(--ev-radius-lg)] border bg-[var(--ev-surface-lowest)] p-4 transition-[border-color,box-shadow] duration-150",
+        "min-w-0 rounded-[var(--ev-radius-lg)] border bg-[var(--ev-surface-lowest)] p-4 transition-[border-color,background-color,box-shadow] duration-150",
         isSelected
-          ? "border-[var(--ev-accent)] shadow-[0_0_0_1px_var(--ev-accent)]"
+          ? "border-[var(--ev-on-bg)] bg-[var(--ev-surface-low)] shadow-[0_0_0_1px_var(--ev-on-bg)]"
           : "border-[var(--ev-outline-variant)]",
         soldOut && "opacity-70",
         className,
@@ -128,7 +128,7 @@ export function TicketTierRow({
             </span>
           ) : null}
           {pickerSummary ? (
-            <p className="ev-tabular mt-0.5 mb-0 truncate text-xs font-medium text-[var(--ev-accent)]">
+            <p className="ev-tabular mt-0.5 mb-0 truncate text-xs font-medium text-[var(--ev-secondary)]">
               {pickerSummary}
             </p>
           ) : null}
@@ -166,7 +166,7 @@ export function TicketTierRow({
               className={cn(
                 "ev-btn inline-flex min-h-11 cursor-pointer items-center justify-center rounded-full border px-3.5 py-2 text-[0.8125rem] font-semibold text-[var(--ev-on-bg)] sm:min-h-9",
                 isSelected
-                  ? "border-[var(--ev-accent-bd)] bg-[var(--ev-accent-bg)]"
+                  ? "border-[var(--ev-on-bg)] bg-[var(--ev-surface-high)]"
                   : "border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] hover:bg-[var(--ev-surface-high)]",
               )}
             >

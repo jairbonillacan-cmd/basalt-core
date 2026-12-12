@@ -39,8 +39,8 @@ export function FeeBreakdown({
       <dl className="m-0 space-y-2.5 text-sm">
         {items.map((item) => (
           <div key={item.id} className="flex items-center justify-between gap-3">
-            <dt className="flex min-w-0 items-center gap-1.5 text-[var(--ev-secondary)]">
-              <span className="truncate">{item.label}</span>
+            <dt className="flex min-w-0 items-center gap-1.5 leading-snug text-[var(--ev-secondary)]">
+              <span className="min-w-0 [overflow-wrap:break-word]">{item.label}</span>
               {item.tooltip ? (
                 <Tooltip
                   variant="toggletip"
@@ -51,9 +51,9 @@ export function FeeBreakdown({
             </dt>
             <dd
               className={cn(
-                "ev-tabular m-0 shrink-0 font-medium",
+                "ev-tabular m-0 shrink-0 whitespace-nowrap font-medium",
                 item.tone === "discount"
-                  ? "text-[var(--ev-success)]"
+                  ? "text-[var(--ev-on-bg)]"
                   : item.tone === "muted"
                     ? "text-[var(--ev-muted)]"
                     : "text-[var(--ev-on-bg)]",

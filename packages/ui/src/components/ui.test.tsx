@@ -803,7 +803,7 @@ describe("@eventos/ui atomic primitives", () => {
     fireEvent.click(screen.getByRole("button", { name: "Filtros" }));
     fireEvent.click(await screen.findByRole("button", { name: /Música/ }));
     expect(onFilter).toHaveBeenCalledWith("music");
-    fireEvent.click(screen.getByRole("button", { name: "Entrar con Passkey / FaceID" }));
+    fireEvent.click(screen.getByRole("button", { name: "Acceso biométrico" }));
     expect(onAuth).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Recargar" }));
     expect(onTopUp).toHaveBeenCalledTimes(1);

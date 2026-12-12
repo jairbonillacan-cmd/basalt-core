@@ -132,15 +132,17 @@ export function TicketPass({
       <div className="relative z-1 flex flex-1 flex-col gap-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 items-start gap-3">
-            <DateBadge month={month} day={day} size="sm" tone={status === "valid" ? "accent" : "surface"} />
+            <DateBadge month={month} day={day} size="sm" tone="surface" />
             <div className="min-w-0">
-              <p className="m-0 truncate text-xs font-semibold text-[var(--ev-accent)] uppercase">
+              <p className="m-0 text-xs font-medium text-[var(--ev-secondary)] [overflow-wrap:break-word]">
                 {tierLabel}
               </p>
               <h3 className="m-0 line-clamp-2 text-base leading-snug font-bold tracking-[-0.02em] text-[var(--ev-on-bg)]">
                 {eventTitle}
               </h3>
-              <p className="m-0 truncate text-xs text-[var(--ev-muted)]">{venue}</p>
+              <p className="m-0 text-xs leading-snug text-[var(--ev-muted)] [overflow-wrap:break-word]">
+                {venue}
+              </p>
             </div>
           </div>
 
@@ -153,21 +155,25 @@ export function TicketPass({
 
         <div className="relative flex flex-wrap items-center justify-between gap-4">
           <dl className="m-0 min-w-0 flex-1 space-y-2 text-[0.8125rem]">
-            <div>
-              <dt className="text-[0.6875rem] font-medium text-[var(--ev-muted)] uppercase">Titular</dt>
-              <dd className="m-0 truncate font-semibold text-[var(--ev-on-bg)]">{holderName}</dd>
+            <div className="min-w-0">
+              <dt className="text-[0.6875rem] font-medium text-[var(--ev-muted)]">Titular</dt>
+              <dd className="m-0 leading-snug font-semibold text-[var(--ev-on-bg)] [overflow-wrap:break-word]">
+                {holderName}
+              </dd>
             </div>
             {seatLabel ? (
-              <div>
-                <dt className="text-[0.6875rem] font-medium text-[var(--ev-muted)] uppercase">Ubicación</dt>
-                <dd className="ev-tabular m-0 truncate font-medium text-[var(--ev-on-bg)]">{seatLabel}</dd>
+              <div className="min-w-0">
+                <dt className="text-[0.6875rem] font-medium text-[var(--ev-muted)]">Acceso</dt>
+                <dd className="ev-tabular m-0 leading-snug font-medium text-[var(--ev-on-bg)] [overflow-wrap:break-word]">
+                  {seatLabel}
+                </dd>
               </div>
             ) : null}
-            <div>
-              <dt className="text-[0.6875rem] font-medium text-[var(--ev-muted)] uppercase">Folio</dt>
+            <div className="min-w-0">
+              <dt className="text-[0.6875rem] font-medium text-[var(--ev-muted)]">Folio</dt>
               <dd className="ev-tabular m-0 inline-flex items-center gap-1 text-xs text-[var(--ev-secondary)]">
-                <ShieldCheck className="size-3.5 text-[var(--ev-success)]" aria-hidden="true" />
-                {code}
+                <ShieldCheck className="size-3.5 shrink-0 text-[var(--ev-muted)]" aria-hidden="true" />
+                <span>{code}</span>
               </dd>
             </div>
             {meta.stamp && !meta.dimQr ? (

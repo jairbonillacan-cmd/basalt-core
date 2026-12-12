@@ -15,7 +15,7 @@ export interface AuthButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonEle
 const DEFAULT_LABELS: Record<AuthProvider, string> = {
   google: "Continuar con Google",
   apple: "Continuar con Apple",
-  passkey: "Entrar con Passkey / FaceID",
+  passkey: "Acceso biométrico",
   email: "Continuar con correo",
 };
 
