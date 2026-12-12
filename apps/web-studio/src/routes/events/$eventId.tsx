@@ -1162,8 +1162,7 @@ function StudioEventWorkspacePage() {
                   Editar fase seleccionada
                 </h2>
                 <p className="m-0 text-xs text-[var(--ev-secondary)]">
-                  Cada cambio de precio o aforo escribe una entrada verificable en{" "}
-                  <code className="font-mono text-[var(--ev-on-bg)]">audit_logs</code>.
+                  Los cambios de precio y capacidad quedan registrados en Auditoría.
                 </p>
               </div>
 
@@ -1179,7 +1178,7 @@ function StudioEventWorkspacePage() {
                   mono
                   required
                   autoComplete="off"
-                  hint="Enteros o 2 decimales (convertido a centavos BIGINT)."
+                  hint="Monto en pesos MXN (ej. 950 o 950.50)."
                 />
 
                 <Input
@@ -1238,8 +1237,7 @@ function StudioEventWorkspacePage() {
                   Emitir cortesía individual
                 </h2>
                 <p className="m-0 text-xs text-[var(--ev-secondary)]">
-                  Genera boletos QR Ed25519 en $0.00 MXN y registra la emisión en{" "}
-                  <code className="font-mono text-[var(--ev-on-bg)]">audit_logs</code> sin correo crudo.
+                  Emite cortesías ($0.00 MXN) con registro automático en Auditoría.
                 </p>
               </div>
 
@@ -1425,8 +1423,7 @@ function StudioEventWorkspacePage() {
                 Crear enlace corto RP (/r/code)
               </h2>
               <p className="m-0 text-xs text-[var(--ev-secondary)]">
-                Cada enlace fija una cookie de atribución de 30 días y calcula comisiones exactas en
-                basis points enteros (<code className="font-mono text-[var(--ev-on-bg)]">bps</code>).
+                Atribución de ventas por 30 días y cálculo exacto de comisión por promotor.
               </p>
             </div>
 

@@ -589,14 +589,13 @@ export function CrmWorkspace() {
 
       {/* Encabezado CRM LFPDPPP */}
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0 flex-1 space-y-1.5">
+        <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <Chip tone="neutral">{crmState.organizationName}</Chip>
+            <span className="text-xs font-medium text-[var(--ev-muted)]">
+              {crmState.organizationName}
+            </span>
             <Chip tone="success" mono>
               LFPDPPP · ARCO
-            </Chip>
-            <Chip tone="neutral" mono>
-              Studio 0ms
             </Chip>
           </div>
           <h1
@@ -605,11 +604,9 @@ export function CrmWorkspace() {
           >
             CRM de Asistentes
           </h1>
-          <p className="m-0 max-w-3xl text-sm text-[var(--ev-secondary)]">
-            Audiencia aislada por organización con supresión ARCO irrevocable, envío de campañas vía{" "}
-            <strong className="font-semibold text-[var(--ev-on-bg)]">Email Resend</strong> y{" "}
-            <strong className="font-semibold text-[var(--ev-on-bg)]">WhatsApp Marketing</strong>{" "}
-            facturado con créditos enteros.
+          <p className="m-0 max-w-2xl text-sm text-[var(--ev-secondary)]">
+            Audiencia con consentimiento verificado, bajas ARCO inmediatas y envío de campañas por
+            correo o WhatsApp.
           </p>
         </div>
       </div>
@@ -629,7 +626,7 @@ export function CrmWorkspace() {
         className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"
       >
         <Surface elevation="lowest" className="min-w-0 space-y-1.5 p-4">
-          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Opt-in Email (Resend)</p>
+          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Opt-in Email</p>
           <p
             data-testid="crm-kpi-email-optin"
             className="ev-tabular m-0 text-2xl font-bold tracking-tight text-[var(--ev-on-bg)]"
@@ -668,7 +665,7 @@ export function CrmWorkspace() {
         </Surface>
 
         <Surface elevation="lowest" className="min-w-0 space-y-1.5 p-4">
-          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Saldo de créditos enteros</p>
+          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Créditos disponibles</p>
           <p
             data-testid="crm-kpi-credits"
             className="ev-tabular m-0 text-xl font-bold tracking-tight text-[var(--ev-on-bg)]"

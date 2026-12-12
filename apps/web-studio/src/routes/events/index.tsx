@@ -160,17 +160,17 @@ function StudioEventsListPage() {
         ]}
       />
 
-      <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
+      <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-end">
         <div className="min-w-0 flex-1 space-y-1">
           <h1
             className="m-0 text-2xl font-bold tracking-tight text-[var(--ev-on-bg)]"
             style={{ fontFamily: "var(--ev-font-display)", textWrap: "balance" }}
           >
-            Eventos y Fases
+            Eventos
           </h1>
           <p className="m-0 text-sm text-[var(--ev-secondary)]">
-            Administra tus eventos de {workspace.organization.displayName}, fases con auto-advance,
-            cortesías CSV y atribución RP.
+            {workspace.organization.displayName} · {formatIntegerCount(workspace.events.length)}{" "}
+            {workspace.events.length === 1 ? "evento" : "eventos"}
           </p>
         </div>
 

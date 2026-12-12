@@ -55,8 +55,8 @@ import {
 type PreviewTab = "canvas" | "aria";
 
 const PREVIEW_TABS: readonly TabItem<PreviewTab>[] = [
-  { value: "canvas", label: "Vista plano Canvas" },
-  { value: "aria", label: "Vista teclado ARIA" },
+  { value: "canvas", label: "Plano visual" },
+  { value: "aria", label: "Teclado ARIA" },
 ];
 
 function detectStudioTheme(): "dark" | "light" {
@@ -325,7 +325,7 @@ export function VenueMapEditor() {
     setBanner({
       tone: "success",
       title: `Precio actualizado en ${sectionName}`,
-      description: `Nuevo precio entero: ${formatMxnCents(parsedCents)} (${parsedCents} Cents).`,
+      description: `Nuevo precio actualizado: ${formatMxnCents(parsedCents)}.`,
     });
   };
 
@@ -442,14 +442,11 @@ export function VenueMapEditor() {
       </p>
 
       {/* Encabezado y KPIs del plano */}
-      <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
+      <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-end">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <Chip tone={validation.valid ? "success" : "danger"} mono>
               {validation.valid ? "Plano válido" : `${validation.errors.length} error(es)`}
-            </Chip>
-            <Chip tone="neutral">
-              Precios exactos MXN
             </Chip>
           </div>
           <h1
@@ -459,8 +456,7 @@ export function VenueMapEditor() {
             Editor visual de venue y mapa de asientos
           </h1>
           <p className="m-0 max-w-2xl text-sm text-[var(--ev-secondary)]">
-            Crea secciones, genera filas de asientos o mesas VIP en lote, asigna precios en MXN y
-            sincroniza el plano validado directo al mapa público del evento.
+            Crea secciones, filas y mesas VIP, ajusta precios en MXN y publica el mapa al evento.
           </p>
         </div>
 

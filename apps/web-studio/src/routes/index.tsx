@@ -190,14 +190,14 @@ function StudioDashboardPage() {
 
   return (
     <div className="space-y-6 pb-8">
-      {/* Encabezado operativo Promoter Studio (0ms) */}
-      <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
-        <div className="min-w-0 flex-1 space-y-1.5">
+      {/* Encabezado limpio y directo (0ms) */}
+      <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-end">
+        <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <Chip tone="neutral">{organization.displayName}</Chip>
-            <Chip tone="success" liveDot>
-              Operación en vivo
-            </Chip>
+            <span className="text-xs font-medium text-[var(--ev-muted)]">
+              {organization.displayName}
+            </span>
+            <TrustTierBadge tier={organization.trustTier} variant="pill" />
           </div>
           <h1
             className="m-0 text-2xl font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-3xl"
@@ -205,52 +205,28 @@ function StudioDashboardPage() {
           >
             Promoter Studio
           </h1>
-          <p className="m-0 max-w-2xl text-sm text-[var(--ev-secondary)]">
-            Panel operativo de alta velocidad para gestionar eventos, fases de precios, cortesías
-            CSV, enlaces de promotores RP y bitácora de auditoría.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <TrustTierBadge tier={organization.trustTier} variant="pill" />
+          <Link
+            to="/events/venue-map"
+            className="inline-flex min-h-11 items-center justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-3.5 text-sm font-medium whitespace-nowrap text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)] sm:min-h-10"
+          >
+            Mapa de asientos
+          </Link>
+          <Link
+            to="/events/new"
+            className="inline-flex min-h-11 items-center justify-center rounded-[var(--ev-radius-sm)] bg-[var(--ev-primary)] px-4 text-sm font-semibold whitespace-nowrap text-[var(--ev-on-primary)] no-underline hover:bg-[var(--ev-primary-hover)] sm:min-h-10"
+          >
+            Nuevo evento
+          </Link>
         </div>
       </div>
 
-      {/* Navegación rápida de secciones operativas */}
-      <nav
-        aria-label="Accesos rápidos de Promoter Studio"
-        className="flex flex-wrap items-center gap-2 border-y border-[var(--ev-outline-variant)] py-3"
-      >
-        <Link
-          to="/events/new"
-          className="inline-flex min-h-11 items-center justify-center rounded-[var(--ev-radius-sm)] bg-[var(--ev-primary)] px-4 text-sm font-semibold whitespace-nowrap text-[var(--ev-on-primary)] no-underline hover:bg-[var(--ev-primary-hover)] sm:min-h-10"
-        >
-          Nuevo evento
-        </Link>
-        <Link
-          to="/events"
-          className="inline-flex min-h-11 items-center justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-4 text-sm font-medium whitespace-nowrap text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)] sm:min-h-10"
-        >
-          Todos los eventos ({formatIntegerCount(kpis.totalEventsCount)})
-        </Link>
-        <Link
-          to="/events/venue-map"
-          className="inline-flex min-h-11 items-center justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-4 text-sm font-medium whitespace-nowrap text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)] sm:min-h-10"
-        >
-          Editor de mapa de asientos
-        </Link>
-        <Link
-          to="/onboarding"
-          className="inline-flex min-h-11 items-center justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-4 text-sm font-medium whitespace-nowrap text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)] sm:min-h-10"
-        >
-          Onboarding y Trust Tiers
-        </Link>
-      </nav>
-
       {/* KPIs agregados en enteros Cents (tabular-nums) */}
-      <section aria-label="Indicadores clave de ventas" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Surface elevation="lowest" className="min-w-0 space-y-2 p-4">
-          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Ventas brutas MXN</p>
+      <section aria-label="Indicadores clave de ventas" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Surface elevation="lowest" className="min-w-0 space-y-1.5 p-4">
+          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Ventas brutas</p>
           <p
             data-testid="kpi-gross-sales"
             className="ev-tabular m-0 text-xl font-bold tracking-tight text-[var(--ev-on-bg)]"
@@ -260,13 +236,13 @@ function StudioDashboardPage() {
           <p className="ev-tabular m-0 text-xs text-[var(--ev-secondary)]">
             {pluralizeEs(
               kpis.activeEventsCount,
-              "evento publicado activo",
-              "eventos publicados activos",
+              "evento activo",
+              "eventos activos",
             )}
           </p>
         </Surface>
 
-        <Surface elevation="lowest" className="min-w-0 space-y-2 p-4">
+        <Surface elevation="lowest" className="min-w-0 space-y-1.5 p-4">
           <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Neto organizador</p>
           <p
             data-testid="kpi-organizer-net"
@@ -275,11 +251,11 @@ function StudioDashboardPage() {
             {formatMxnCents(kpis.organizerNetCents)}
           </p>
           <p className="m-0 text-xs text-[var(--ev-secondary)]">
-            Cobro directo no custodio en MXN
+            Directo a tu cuenta
           </p>
         </Surface>
 
-        <Surface elevation="lowest" className="min-w-0 space-y-2 p-4">
+        <Surface elevation="lowest" className="min-w-0 space-y-1.5 p-4">
           <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Boletos emitidos</p>
           <p
             data-testid="kpi-tickets-sold"
@@ -288,11 +264,11 @@ function StudioDashboardPage() {
             {formatIntegerCount(kpis.ticketsSold)}
           </p>
           <p className="ev-tabular m-0 text-xs text-[var(--ev-secondary)]">
-            +{pluralizeEs(kpis.courtesiesIssued, "cortesía QR", "cortesías QR")}
+            +{pluralizeEs(kpis.courtesiesIssued, "cortesía", "cortesías")}
           </p>
         </Surface>
 
-        <Surface elevation="lowest" className="min-w-0 space-y-2 p-4">
+        <Surface elevation="lowest" className="min-w-0 space-y-1.5 p-4">
           <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Atribución RP</p>
           <p
             data-testid="kpi-rp-attributed"
@@ -301,7 +277,7 @@ function StudioDashboardPage() {
             {formatMxnCents(kpis.rpAttributedCents)}
           </p>
           <p className="ev-tabular m-0 text-xs text-[var(--ev-secondary)]">
-            Comisión RP: {formatMxnCents(kpis.rpCommissionCents)} ·{" "}
+            Comisión {formatMxnCents(kpis.rpCommissionCents)} ·{" "}
             {pluralizeEs(rpLinks.length, "enlace", "enlaces")}
           </p>
         </Surface>
@@ -310,19 +286,14 @@ function StudioDashboardPage() {
       {/* Tabla operativa de eventos */}
       <section aria-labelledby="studio-events-heading" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0">
-            <h2 id="studio-events-heading" className="m-0 text-lg font-bold text-[var(--ev-on-bg)]">
-              Eventos de la organización
-            </h2>
-            <p className="m-0 text-xs text-[var(--ev-muted)]">
-              Abre cualquier evento para editar fases, emitir cortesías CSV, crear RPs y auditar cambios.
-            </p>
-          </div>
+          <h2 id="studio-events-heading" className="m-0 text-lg font-bold text-[var(--ev-on-bg)]">
+            Eventos
+          </h2>
           <Link
             to="/events"
-            className="text-sm font-medium text-[var(--ev-accent)] underline-offset-4 hover:underline"
+            className="text-sm font-medium text-[var(--ev-secondary)] underline-offset-4 hover:text-[var(--ev-on-bg)] hover:underline"
           >
-            Gestionar catálogo completo →
+            Ver todos ({formatIntegerCount(kpis.totalEventsCount)}) →
           </Link>
         </div>
 
@@ -332,7 +303,7 @@ function StudioDashboardPage() {
           columns={eventColumns}
           getRowId={(row) => row.id}
           emptyTitle="Aún no hay eventos"
-          emptyDescription="Crea tu primer evento con fases de precio en centavos."
+          emptyDescription="Crea tu primer evento para comenzar a vender."
         />
       </section>
 

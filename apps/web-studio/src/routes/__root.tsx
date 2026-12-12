@@ -43,10 +43,10 @@ const STUDIO_THEME_STORAGE_KEY = "ev_theme";
 const STUDIO_THEME_INIT_SCRIPT =
   "(function(){try{var t=localStorage.getItem('ev_theme');if(t==='light'||t==='dark'){document.documentElement.setAttribute('data-theme',t);}}catch(e){}})();";
 
-const NAV_PILL_ACTIVE =
-  "inline-flex min-h-11 shrink-0 items-center whitespace-nowrap rounded-full border border-transparent bg-[var(--ev-primary)] px-3.5 text-xs font-semibold text-[var(--ev-on-primary)] no-underline sm:min-h-10";
-const NAV_PILL_INACTIVE =
-  "inline-flex min-h-11 shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-3.5 text-xs font-medium text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)] sm:min-h-10";
+const NAV_LINK_ACTIVE =
+  "inline-flex min-h-11 shrink-0 items-center whitespace-nowrap rounded-full bg-[var(--ev-primary)] px-3 text-[0.8125rem] font-semibold text-[var(--ev-on-primary)] no-underline lg:min-h-9";
+const NAV_LINK_INACTIVE =
+  "inline-flex min-h-11 shrink-0 items-center whitespace-nowrap rounded-full bg-transparent px-3 text-[0.8125rem] font-medium text-[var(--ev-secondary)] no-underline hover:bg-[var(--ev-surface)] hover:text-[var(--ev-on-bg)] lg:min-h-9";
 
 export const Route = createRootRoute({
   head: () => ({
@@ -168,115 +168,83 @@ function StudioRootLayout() {
           Saltar al contenido principal
         </a>
 
-        <div className="mx-auto flex min-h-[100svh] max-w-6xl flex-col gap-6 px-4 py-4 sm:px-6 sm:py-5">
-          <header className="flex flex-col gap-3 border-b border-[var(--ev-outline-variant)] pb-4 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex items-center justify-between gap-3">
-              <Link
-                to="/"
-                aria-label="Inicio de Promoter Studio"
-                className="inline-flex min-h-11 shrink-0 items-center text-[var(--ev-on-bg)] no-underline sm:min-h-10"
-              >
-                <BrandLogo variant="studio" size="sm" decorative />
-              </Link>
-
-              <div className="flex items-center gap-2 lg:hidden">
-                <button
-                  type="button"
-                  data-testid="studio-theme-toggle-mobile"
-                  aria-pressed={theme === "light"}
-                  aria-label={
-                    theme === "dark" ? "Cambiar a modo claro Alabastro" : "Cambiar a modo oscuro OLED"
-                  }
-                  onClick={toggleTheme}
-                  className="ev-btn inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] p-0 text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface-high)]"
-                >
-                  <svg
-                    width="16"
-                    height="16"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    {theme === "dark" ? (
-                      <>
-                        <circle cx="12" cy="12" r="4" />
-                        <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
-                      </>
-                    ) : (
-                      <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
-                    )}
-                  </svg>
-                </button>
-              </div>
-            </div>
+        <div className="mx-auto flex min-h-[100svh] max-w-7xl flex-col gap-6 px-4 py-3.5 sm:px-6 sm:py-5">
+          <header className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2.5 border-b border-[var(--ev-outline-variant)] pb-3 lg:flex lg:flex-row lg:items-center lg:justify-between lg:gap-4">
+            <Link
+              to="/"
+              aria-label="Inicio de Promoter Studio"
+              className="col-start-1 row-start-1 inline-flex min-h-11 shrink-0 items-center text-[var(--ev-on-bg)] no-underline lg:order-1 lg:min-h-9"
+            >
+              <BrandLogo variant="studio" size="sm" decorative />
+            </Link>
 
             <nav
               aria-label="Navegación principal de Studio"
-              className="ev-scroll-rail max-w-full flex-nowrap items-center gap-2 py-0.5 sm:flex-wrap sm:overflow-visible"
+              className="ev-scroll-rail col-span-2 row-start-2 flex max-w-full flex-nowrap items-center gap-1 py-0.5 lg:order-2 lg:overflow-visible"
             >
               <Link
                 to="/"
                 activeOptions={{ exact: true }}
-                activeProps={{ className: NAV_PILL_ACTIVE }}
-                inactiveProps={{ className: NAV_PILL_INACTIVE }}
+                activeProps={{ className: NAV_LINK_ACTIVE }}
+                inactiveProps={{ className: NAV_LINK_INACTIVE }}
               >
                 Dashboard
               </Link>
               <Link
                 to="/events"
                 activeOptions={{ exact: true }}
-                activeProps={{ className: NAV_PILL_ACTIVE }}
+                activeProps={{ className: NAV_LINK_ACTIVE }}
                 inactiveProps={{
-                  className: isEventsTabActive ? NAV_PILL_ACTIVE : NAV_PILL_INACTIVE,
+                  className: isEventsTabActive ? NAV_LINK_ACTIVE : NAV_LINK_INACTIVE,
                   ...(isEventsTabActive ? { "aria-current": "page" as const } : {}),
                 }}
               >
                 Eventos
               </Link>
               <Link
-                to="/crm"
-                activeProps={{ className: NAV_PILL_ACTIVE }}
-                inactiveProps={{ className: NAV_PILL_INACTIVE }}
-              >
-                CRM
-              </Link>
-              <Link
                 to="/box-office"
-                activeProps={{ className: NAV_PILL_ACTIVE }}
-                inactiveProps={{ className: NAV_PILL_INACTIVE }}
+                activeProps={{ className: NAV_LINK_ACTIVE }}
+                inactiveProps={{ className: NAV_LINK_INACTIVE }}
               >
                 Taquilla
               </Link>
               <Link
+                to="/crm"
+                activeProps={{ className: NAV_LINK_ACTIVE }}
+                inactiveProps={{ className: NAV_LINK_INACTIVE }}
+              >
+                CRM
+              </Link>
+              <Link
                 to="/events/flyer-copilot"
-                activeProps={{ className: NAV_PILL_ACTIVE }}
-                inactiveProps={{ className: NAV_PILL_INACTIVE }}
+                activeProps={{ className: NAV_LINK_ACTIVE }}
+                inactiveProps={{ className: NAV_LINK_INACTIVE }}
               >
                 Copiloto IA
               </Link>
               <Link
-                to="/onboarding"
-                activeProps={{ className: NAV_PILL_ACTIVE }}
-                inactiveProps={{ className: NAV_PILL_INACTIVE }}
-              >
-                Onboarding
-              </Link>
-              <Link
                 to="/domains"
-                activeProps={{ className: NAV_PILL_ACTIVE }}
-                inactiveProps={{ className: NAV_PILL_INACTIVE }}
+                activeProps={{ className: NAV_LINK_ACTIVE }}
+                inactiveProps={{ className: NAV_LINK_INACTIVE }}
               >
                 Dominios
               </Link>
+              <Link
+                to="/onboarding"
+                activeProps={{ className: NAV_LINK_ACTIVE }}
+                inactiveProps={{ className: NAV_LINK_INACTIVE }}
+              >
+                Onboarding
+              </Link>
+            </nav>
+
+            <div className="col-start-2 row-start-1 flex shrink-0 items-center justify-end gap-2 lg:order-3">
               <a
                 href={STOREFRONT_HOME_URL}
-                className="inline-flex min-h-11 shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--ev-outline)] px-4 text-xs font-medium text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface)] sm:min-h-10"
+                aria-label="Ver Storefront Público"
+                className="hidden min-h-9 shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--ev-outline-variant)] px-3 text-xs font-medium text-[var(--ev-secondary)] no-underline hover:bg-[var(--ev-surface)] hover:text-[var(--ev-on-bg)] sm:inline-flex"
               >
-                Ver Storefront Público
+                Storefront ↗
               </a>
               <button
                 type="button"
@@ -286,7 +254,7 @@ function StudioRootLayout() {
                   theme === "dark" ? "Cambiar a modo claro Alabastro" : "Cambiar a modo oscuro OLED"
                 }
                 onClick={toggleTheme}
-                className="ev-btn hidden size-10 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] p-0 text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface-high)] lg:inline-flex"
+                className="ev-btn inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] p-0 text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface-high)] lg:size-9"
               >
                 <svg
                   width="16"
@@ -310,17 +278,17 @@ function StudioRootLayout() {
                 </svg>
               </button>
               {sessionStatus === "authenticated" && sessionUser ? (
-                <div className="inline-flex shrink-0 items-center gap-2 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] py-1 pr-1.5 pl-3 text-xs">
+                <div className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] py-0.5 pr-1 pl-3 text-xs">
                   <span
                     data-testid="studio-session-user"
-                    className="max-w-[9rem] truncate font-semibold text-[var(--ev-on-bg)]"
+                    className="max-w-[7rem] truncate font-semibold text-[var(--ev-on-bg)]"
                   >
                     {sessionUser.fullName}
                   </span>
                   <button
                     type="button"
                     onClick={handleLogout}
-                    className="inline-flex min-h-11 cursor-pointer items-center rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] px-3 text-xs font-medium text-[var(--ev-secondary)] hover:text-[var(--ev-on-bg)] sm:min-h-8 sm:px-2.5"
+                    className="inline-flex min-h-10 cursor-pointer items-center rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] px-2.5 text-xs font-medium text-[var(--ev-secondary)] hover:text-[var(--ev-on-bg)] lg:min-h-7"
                   >
                     Salir
                   </button>
@@ -329,12 +297,13 @@ function StudioRootLayout() {
                 <a
                   href={loginReturnHref}
                   data-testid="studio-login-cta"
-                  className="inline-flex min-h-11 shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--ev-success-bd)] bg-[var(--ev-success-bg)] px-3.5 text-xs font-semibold text-[var(--ev-success)] no-underline hover:opacity-90 sm:min-h-10"
+                  className="inline-flex min-h-11 shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-3 text-xs font-semibold text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)] sm:px-3.5 lg:min-h-9"
                 >
-                  Iniciar sesión
+                  <span className="sm:hidden">Entrar</span>
+                  <span className="hidden sm:inline">Iniciar sesión</span>
                 </a>
               )}
-            </nav>
+            </div>
           </header>
 
           <main id="studio-main" tabIndex={-1} className="min-w-0 flex-1 outline-none">

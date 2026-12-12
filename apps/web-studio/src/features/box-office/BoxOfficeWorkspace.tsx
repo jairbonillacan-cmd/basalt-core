@@ -1017,17 +1017,16 @@ export function BoxOfficeWorkspace() {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 flex-1 space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
-            <Chip tone="neutral">{shift.organizationName}</Chip>
+            <span className="text-xs font-medium text-[var(--ev-muted)]">
+              {shift.organizationName} · {shift.registerLabel}
+            </span>
             <Chip tone={shift.status === "open" ? "success" : "warning"}>
               {shift.status === "open" ? "Turno abierto" : "Turno cerrado"}
             </Chip>
-            <Chip tone="neutral" mono>
-              {shift.registerLabel}
-            </Chip>
-            <Chip tone={syncMode === "api" ? "success" : "warning"}>
+            <Chip tone={syncMode === "api" ? "success" : "neutral"}>
               {syncMode === "api"
                 ? "Firma oficial Ed25519 servidor"
-                : "Modo demostración sin sesión"}
+                : "Vista previa local"}
             </Chip>
           </div>
 
@@ -1038,15 +1037,9 @@ export function BoxOfficeWorkspace() {
             Taquilla Presencial (Box Office)
           </h1>
 
-          <p className="m-0 max-w-3xl text-sm text-[var(--ev-secondary)]">
-            Emisión instantánea en puerta con{" "}
-            <strong className="font-semibold text-[var(--ev-on-bg)]">Efectivo MXN</strong> o{" "}
-            <strong className="font-semibold text-[var(--ev-on-bg)]">Tap-to-Pay NFC</strong>, firma
-            criptográfica{" "}
-            <strong className="font-semibold text-[var(--ev-on-bg)]">Ed25519</strong> verificada al
-            instante, impresión térmica{" "}
-            <strong className="font-semibold text-[var(--ev-on-bg)]">ESC/POS</strong> y corte de
-            caja exacto en centavos.
+          <p className="m-0 max-w-2xl text-sm text-[var(--ev-secondary)]">
+            Cobra en efectivo o Tap-to-Pay NFC, imprime boletos térmicos al instante y cuadra tu
+            corte de caja por turno.
           </p>
         </div>
       </div>
@@ -1107,9 +1100,7 @@ export function BoxOfficeWorkspace() {
         </Surface>
 
         <Surface elevation="lowest" className="min-w-0 space-y-1.5 p-4">
-          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">
-            Boletos Ed25519 en turno
-          </p>
+          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Boletos del turno</p>
           <p
             data-testid="bo-kpi-tickets"
             className="ev-tabular m-0 whitespace-nowrap text-base font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-lg"
@@ -1118,7 +1109,7 @@ export function BoxOfficeWorkspace() {
             revocados
           </p>
           <p className="ev-tabular m-0 text-xs text-[var(--ev-secondary)]">
-            Llave pública v{shift.keyVersion} {keyReadyVersion > 0 ? "activa" : "preparando"}
+            Firma v{shift.keyVersion} {keyReadyVersion > 0 ? "activa" : "preparando"}
           </p>
         </Surface>
       </section>
@@ -1133,8 +1124,7 @@ export function BoxOfficeWorkspace() {
                 Venta rápida en puerta
               </h2>
               <p className="m-0 text-xs text-[var(--ev-muted)]">
-                Selecciona evento y localidades, confirma cobro en efectivo o Tap-to-Pay y emite QR
-                Ed25519 + recibo térmico ESC/POS al instante.
+                Selecciona evento y localidades, confirma el cobro y emite boleto + recibo térmico.
               </p>
             </div>
 

@@ -500,14 +500,8 @@ function StudioOnboardingPage() {
       </div>
 
       {/* Encabezado operativo Promoter Studio (0ms motion) */}
-      <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
-        <div className="min-w-0 flex-1 space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <Chip tone="neutral">Onboarding Self-Serve B2B</Chip>
-            <Chip tone="live" liveDot>
-              Studio 0ms
-            </Chip>
-          </div>
+      <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-end">
+        <div className="min-w-0 flex-1 space-y-1.5">
           <h1
             className="m-0 text-2xl font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-3xl"
             style={{ fontFamily: "var(--ev-font-display)", textWrap: "balance" }}
@@ -515,26 +509,19 @@ function StudioOnboardingPage() {
             Activa tu organización y cobros no custodios
           </h1>
           <p className="m-0 max-w-2xl text-sm leading-relaxed text-[var(--ev-secondary)]">
-            Empieza publicando eventos gratuitos en{" "}
-            <strong className="font-semibold text-[var(--ev-on-bg)]">Tier 1</strong> al instante y
-            desbloquea boletos de pago en{" "}
-            <strong className="font-semibold text-[var(--ev-on-bg)]">Tier 2</strong> conectando
-            Stripe Connect Express o Mercado Pago OAuth directo a tu cuenta.
+            Publica eventos gratis al instante en Tier 1 y conecta Stripe Connect o Mercado Pago
+            para vender boletos directo a tu cuenta en Tier 2.
           </p>
         </div>
 
-        <div className="flex min-w-0 max-w-full flex-col items-start gap-2 sm:max-w-xs sm:items-end">
+        <div className="flex min-w-0 max-w-full flex-col items-start gap-1.5 sm:max-w-xs sm:items-end">
           <TrustTierBadge tier={activeTierLevel} variant="pill" />
           {organization ? (
             <p className="m-0 max-w-full text-xs text-[var(--ev-muted)] [overflow-wrap:anywhere] sm:text-right">
               Org activa:{" "}
               <span className="font-semibold text-[var(--ev-on-bg)]">{organization.displayName}</span>
             </p>
-          ) : (
-            <p className="ev-tabular m-0 text-xs text-[var(--ev-muted)]">
-              Sin espera manual · 0 ms
-            </p>
-          )}
+          ) : null}
         </div>
       </div>
 
@@ -591,8 +578,7 @@ function StudioOnboardingPage() {
                 Paso 1 · Crea tu organización (Tier 1 inmediato)
               </h2>
               <p className="m-0 text-sm text-[var(--ev-secondary)]">
-                Tu usuario verificado recibirá el rol <code className="font-mono text-xs text-[var(--ev-on-bg)]">owner</code>{" "}
-                y tu perfil público quedará reservado en{" "}
+                Tu perfil público quedará reservado en{" "}
                 <code className="font-mono text-xs text-[var(--ev-on-bg)] [overflow-wrap:anywhere]">
                   eventos.now/o/{previewSlug}
                 </code>
@@ -678,7 +664,7 @@ function StudioOnboardingPage() {
                   value={city}
                   onChange={(e) => setCity(e.target.value)}
                   required
-                  hint="Determina tu plaza inicial en el catálogo local de descubrimiento SEO."
+                  hint="Ciudad principal donde aparecerán tus eventos."
                 />
               </div>
 
@@ -701,7 +687,7 @@ function StudioOnboardingPage() {
                   value={supportWhatsapp}
                   onChange={setSupportWhatsapp}
                   defaultCountry="MX"
-                  hint="Formato E.164 México (+52). Nunca se expone en logs ni en auditoría."
+                  hint="Número de soporte en México (+52)."
                 />
               </div>
             </div>
@@ -918,17 +904,15 @@ function StudioOnboardingPage() {
                 Paso 3 · Conecta tus pasarelas no custodias
               </h2>
               <p className="m-0 text-sm text-[var(--ev-secondary)]">
-                Los fondos de tus boletos fluyen directo a tu cuenta Stripe Connect o Mercado Pago.
-                Todas las credenciales OAuth se cifran en servidor con{" "}
-                <code className="font-mono text-xs text-[var(--ev-on-bg)]">AES-256-GCM</code> y AAD
-                por organización.
+                Los fondos de tus boletos fluyen directo a tu cuenta Stripe Connect o Mercado Pago
+                con conexión OAuth cifrada.
               </p>
             </div>
 
             <Banner
               tone="info"
-              title="Control financiero estricto (RBAC + Step-Up)"
-              description="Solo el rol owner con reautenticación reciente (Passkey o código OTP <= 10 min) puede vincular o desconectar pasarelas. Cada acción queda registrada en audit_logs."
+              title="Control financiero protegido"
+              description="Solo el propietario con verificación reciente (Passkey o código OTP <= 10 min) puede vincular o desconectar pasarelas."
             />
 
             {!organization ? (

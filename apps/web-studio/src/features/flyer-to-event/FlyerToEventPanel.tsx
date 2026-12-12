@@ -713,32 +713,20 @@ export function FlyerToEventPanel({ onDraftCreated }: FlyerToEventPanelProps = {
       </div>
 
       {/* Encabezado operativo */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0 flex-1 space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <Chip tone="neutral" className="max-w-full">
-              <span dir="auto" className="truncate">
-                {state.organizationName}
-              </span>
-            </Chip>
-            <Chip tone="success">
-              Extracción rápida &lt;5s
-            </Chip>
-            <Chip tone="neutral">
-              Precios exactos MXN
-            </Chip>
-          </div>
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="min-w-0 flex-1 space-y-1">
+          <p dir="auto" className="m-0 text-xs font-medium text-[var(--ev-muted)]">
+            {state.organizationName}
+          </p>
           <h1
             className="m-0 text-2xl font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-3xl"
             style={{ fontFamily: "var(--ev-font-display)", textWrap: "balance" }}
           >
             Copiloto IA Operativo
           </h1>
-          <p className="m-0 max-w-3xl text-sm text-[var(--ev-secondary)]">
-            Extrae eventos estructurados desde un flyer en menos de 5 segundos vía{" "}
-            <strong className="font-semibold text-[var(--ev-on-bg)]">Cloudflare AI Gateway</strong>,
-            monitorea velocidad de sell-out y detecta ráfagas de card-testing sin exponer PII ni
-            datos de tarjeta.
+          <p className="m-0 max-w-2xl text-sm text-[var(--ev-secondary)]">
+            Crea el borrador de tu evento desde un flyer en segundos y revisa alertas de agotamiento
+            o actividad inusual.
           </p>
         </div>
 
@@ -766,7 +754,7 @@ export function FlyerToEventPanel({ onDraftCreated }: FlyerToEventPanelProps = {
         className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"
       >
         <Surface elevation="lowest" className="min-w-0 space-y-1 p-4">
-          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Latencia Vision LLM</p>
+          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Tiempo de extracción</p>
           <p
             data-testid="copilot-kpi-latency"
             className="ev-tabular m-0 text-2xl font-bold text-[var(--ev-on-bg)]"
@@ -774,8 +762,7 @@ export function FlyerToEventPanel({ onDraftCreated }: FlyerToEventPanelProps = {
             {formatIntegerCount(state.draft.latencyMs)} ms
           </p>
           <p className="ev-tabular m-0 text-xs text-[var(--ev-secondary)]">
-            Meta operativa: &lt;5,000 ms · Confianza{" "}
-            {Math.round(state.draft.confidenceScore * 100)}%
+            Meta: &lt;5 s · Confianza {Math.round(state.draft.confidenceScore * 100)}%
           </p>
         </Surface>
 
@@ -817,7 +804,7 @@ export function FlyerToEventPanel({ onDraftCreated }: FlyerToEventPanelProps = {
             {formatIntegerCount(criticalAlertsCount)}
           </p>
           <p className="m-0 text-xs text-[var(--ev-secondary)]">
-            Card-testing, BINs y bots de holds (0 PII)
+            Pagos sospechosos y reservas inusuales
           </p>
         </Surface>
       </section>
@@ -832,9 +819,7 @@ export function FlyerToEventPanel({ onDraftCreated }: FlyerToEventPanelProps = {
                   1. Subir flyer del evento
                 </h2>
                 <p className="m-0 text-xs text-[var(--ev-muted)]">
-                  Solo imágenes <code className="font-mono">JPEG</code>,{" "}
-                  <code className="font-mono">PNG</code> o <code className="font-mono">WebP</code>{" "}
-                  de hasta 5 MiB. Verificación real de magic bytes; SVG/HTML/JS bloqueados.
+                  Imágenes JPEG, PNG o WebP de hasta 5 MiB.
                 </p>
               </div>
 
@@ -904,10 +889,7 @@ export function FlyerToEventPanel({ onDraftCreated }: FlyerToEventPanelProps = {
                 placeholder="Ej. Festival Solaris Querétaro · Fase 1 $850.50 MXN · Fase 2 $1,200"
               />
 
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="ev-tabular text-xs text-[var(--ev-muted)]">
-                  Proveedor: <code className="font-mono">{state.draft.provider}</code>
-                </span>
+              <div className="flex flex-wrap items-center justify-end gap-2">
                 <Button
                   type="button"
                   variant="surface"
@@ -948,7 +930,7 @@ export function FlyerToEventPanel({ onDraftCreated }: FlyerToEventPanelProps = {
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0 space-y-1">
                 <h2 className="m-0 text-base font-semibold text-[var(--ev-on-bg)]">
-                  2. Vista previa editable del borrador (Zod estricto)
+                  2. Revisar y editar borrador
                 </h2>
                 <p className="m-0 font-mono text-xs text-[var(--ev-muted)] [overflow-wrap:anywhere]">
                   /e/{derivedSlug}
@@ -1010,7 +992,7 @@ export function FlyerToEventPanel({ onDraftCreated }: FlyerToEventPanelProps = {
                   <Select
                     id="copilot-event-city"
                     name="citySlug"
-                    label="Ciudad (taxonomía SEO)"
+                    label="Ciudad"
                     options={COPILOT_CITY_OPTIONS}
                     value={state.draft.citySlug}
                     onChange={(e) =>

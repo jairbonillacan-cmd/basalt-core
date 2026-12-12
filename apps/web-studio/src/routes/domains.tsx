@@ -294,13 +294,11 @@ function StudioDomainsPage() {
         ]}
       />
 
-      <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
-        <div className="min-w-0 flex-1 space-y-1.5">
+      <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-end">
+        <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <TrustTierBadge tier={workspace.organization.trustTier} />
-            <Chip tone={unlocked ? "success" : "warning"}>
-              {unlocked ? "Dominios propios habilitados" : "Requiere Trust Tier 3"}
-            </Chip>
+            <TrustTierBadge tier={workspace.organization.trustTier} variant="pill" />
+            {!unlocked ? <Chip tone="warning">Requiere Trust Tier 3</Chip> : null}
           </div>
           <h1
             className="m-0 text-2xl font-bold tracking-tight text-[var(--ev-on-bg)]"
@@ -309,8 +307,7 @@ function StudioDomainsPage() {
             Dominios personalizados
           </h1>
           <p className="m-0 max-w-2xl text-sm text-[var(--ev-secondary)]">
-            Publica tu cartelera y páginas de evento bajo tu propio subdominio con SSL automático y
-            verificación DNS por CNAME y registro TXT.
+            Publica tu cartelera y páginas de evento bajo tu propio subdominio con SSL automático.
           </p>
         </div>
       </div>

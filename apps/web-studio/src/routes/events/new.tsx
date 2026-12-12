@@ -305,22 +305,16 @@ function StudioNewEventPage() {
         ]}
       />
 
-      <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
+      <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-end">
         <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <Chip tone="neutral">Borrador inicial</Chip>
-            <Chip tone="success">Precios exactos MXN</Chip>
-          </div>
           <h1
             className="m-0 text-2xl font-bold tracking-tight text-[var(--ev-on-bg)]"
             style={{ fontFamily: "var(--ev-font-display)", textWrap: "balance" }}
           >
             Crear nuevo evento
           </h1>
-          <p className="m-0 max-w-2xl text-sm text-[var(--ev-secondary)]">
-            Configura metadatos, horario IANA de México y fases de boletos con{" "}
-            <code className="font-mono text-xs text-[var(--ev-on-bg)]">auto-advance</code> y precios
-            exactos en centavos MXN.
+          <p className="m-0 text-sm text-[var(--ev-secondary)]">
+            Define fecha, recinto y fases de boletos en MXN.
           </p>
         </div>
 
@@ -367,7 +361,7 @@ function StudioNewEventPage() {
                 minLength={3}
                 maxLength={140}
                 autoComplete="off"
-                hint="Visible en boletos QR, factura y descubrimiento local SEO (3 a 140 caracteres)."
+                hint="Visible en la cartelera pública y en cada boleto (3 a 140 caracteres)."
                 error={titleTouched ? titleError : undefined}
               />
             </div>
@@ -404,12 +398,12 @@ function StudioNewEventPage() {
               <Select
                 id="new-event-city"
                 name="city"
-                label="Ciudad (plaza MX)"
+                label="Ciudad"
                 options={STUDIO_CITY_OPTIONS}
                 value={city}
                 onChange={(e) => setCity(e.target.value)}
                 required
-                hint="Clasifica el evento en la taxonomía SEO local."
+                hint="Plaza principal donde aparece el show en cartelera."
               />
             </div>
 
@@ -463,7 +457,7 @@ function StudioNewEventPage() {
                 onChange={(e) => setStartsAtLocal(e.target.value)}
                 required
                 mono
-                hint="Se guarda junto con la zona horaria IANA seleccionada."
+                hint="Horario local del recinto."
               />
             </div>
 
@@ -471,7 +465,7 @@ function StudioNewEventPage() {
               <Select
                 id="new-event-timezone"
                 name="timezone"
-                label="Zona horaria IANA"
+                label="Zona horaria"
                 options={STUDIO_TIMEZONE_OPTIONS}
                 value={timezone}
                 onChange={(e) => setTimezone(e.target.value)}
