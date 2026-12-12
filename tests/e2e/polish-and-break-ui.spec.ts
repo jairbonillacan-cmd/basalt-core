@@ -344,4 +344,158 @@ test.describe("@polish-break-ui — Storefront Mobile-First Polish, Unslop, Stud
 
     expect(consoleErrors).toEqual([]);
   });
+
+  test("Ratchet devand-ui Flagship Motion: originEl sheets/snap-points, sliding Tabs, SlotText zero-CLS, ev-error-shake, IconSwapButton, reduced-motion & Studio 0ms", async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+    // 1. Mobile 390×844 on Home /: FilterPanel bottom sheet with snap points (half -> full) & Escape close
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${SF_ORIGIN}/`, { waitUntil: "load" });
+
+    // Confirm unique view-transition-name across posters on /
+    const vtStats = await page.evaluate(() => {
+      const names: string[] = [];
+      for (const el of document.querySelectorAll<HTMLElement>(".ev-poster-card")) {
+        const vtn = el.style.viewTransitionName;
+        if (vtn) names.push(vtn);
+      }
+      return { total: names.length, unique: new Set(names).size };
+    });
+    expect(vtStats.total).toBeGreaterThan(0);
+    expect(vtStats.unique).toBe(vtStats.total);
+
+    // IconSwapButton theme toggle morphs aria-pressed cleanly without layout shift
+    const themeBtn = page.getByRole("button", { name: /Cambiar a modo claro Alabastro/i });
+    await expect(themeBtn).toHaveAttribute("aria-pressed", "false");
+    await themeBtn.click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    const themeBtnDark = page.getByRole("button", { name: /Cambiar a modo oscuro OLED/i });
+    await expect(themeBtnDark).toHaveAttribute("aria-pressed", "true");
+    await themeBtnDark.click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+    // HomeFilterPanel bottom sheet opens with snap="half", expands to "full", and closes via Esc
+    const filterTrigger = page.getByRole("button", { name: /Abrir filtros de cartelera/i });
+    await filterTrigger.click();
+    const filterSheet = page.locator('dialog[open][data-placement="sheet"]');
+    await expect(filterSheet).toBeVisible();
+    await expect(filterSheet).toHaveAttribute("data-snap", "half");
+    await filterSheet.getByRole("button", { name: /Expandir panel/i }).click();
+    await expect(filterSheet).toHaveAttribute("data-snap", "full");
+    await page.keyboard.press("Escape");
+    await expect(filterSheet).toBeHidden();
+
+    // 2. /e/$slug: EventLightbox flip-morph, invalid promo triggers ev-error-shake keeping focus, SlotText updates with CLS <= 0.05
+    await page.goto(`${SF_ORIGIN}/e/solaris-sessions-vinicola-el-marques`, {
+      waitUntil: "load",
+    });
+    await page.evaluate(() => {
+      Reflect.set(window, "__evCls", 0);
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          const hadRecentInput = Reflect.get(entry, "hadRecentInput");
+          const value = Reflect.get(entry, "value");
+          if (hadRecentInput === false && typeof value === "number") {
+            const current = Reflect.get(window, "__evCls");
+            Reflect.set(window, "__evCls", (typeof current === "number" ? current : 0) + value);
+          }
+        }
+      }).observe({ type: "layout-shift", buffered: true });
+    });
+
+    await page
+      .locator('[data-tier-kind="general"]')
+      .first()
+      .getByRole("button", { name: /^Agregar$/i })
+      .click();
+
+    const promoInput = page.locator("#promo-code-input");
+    await promoInput.scrollIntoViewIfNeeded();
+    await promoInput.fill("INVALID99");
+    await page.getByRole("button", { name: /^Aplicar$/i }).click();
+    await expect(page.locator('.ev-field-box[data-error="true"]')).toBeVisible();
+    // Second invalid submit replays shake without losing focus
+    await page.getByRole("button", { name: /^Aplicar$/i }).click();
+    await expect(promoInput).toBeFocused();
+
+    const eventCls = await page.evaluate(() => {
+      const value = Reflect.get(window, "__evCls");
+      return typeof value === "number" ? value : 0;
+    });
+    expect(eventCls).toBeLessThanOrEqual(0.05);
+
+    // 3. /tickets?demo=1: ••• snap sheet (half -> full) + TicketActionsDialog (flow-in-blur) + invalid email error shake + sliding Tabs
+    await page.goto(`${SF_ORIGIN}/tickets?demo=1`, { waitUntil: "load" });
+    const moreBtn = page.getByTestId("ticket-more-btn-EV-9001-QRO");
+    await moreBtn.click();
+    const ticketSheet = page.locator('dialog[open][data-placement="sheet"]');
+    await expect(ticketSheet).toBeVisible();
+    await expect(ticketSheet).toHaveAttribute("data-snap", "half");
+    await ticketSheet.getByRole("button", { name: /Expandir panel/i }).click();
+    await expect(ticketSheet).toHaveAttribute("data-snap", "full");
+    await ticketSheet.getByTestId("transfer-ticket-btn-EV-9001-QRO").click();
+
+    const transferDialog = page.locator('dialog[open][data-anim="flow-in-blur"]');
+    await expect(transferDialog).toBeVisible();
+    await transferDialog.getByTestId("ticket-action-submit-transfer").click();
+    await expect(transferDialog.locator('.ev-field-box[data-error="true"]')).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(transferDialog).toBeHidden();
+
+    // Sliding Tabs indicator on /tickets
+    const pastTab = page.getByRole("tab", { name: /Pasados/i });
+    await pastTab.click();
+    await expect(pastTab).toHaveAttribute("aria-selected", "true");
+    const indicatorWidth = await page
+      .locator(".ev-tabs-indicator")
+      .first()
+      .evaluate((el) => el.getBoundingClientRect().width);
+    expect(indicatorWidth).toBeGreaterThan(40);
+
+    // 4. /fees: SlotText live updates + sliding Tabs filter (SPEI / Tarjeta)
+    await page.goto(`${SF_ORIGIN}/fees`, { waitUntil: "networkidle" });
+    await page.getByTestId("fees-tab-spei").click();
+    await expect(page.getByTestId("fees-tab-spei")).toHaveAttribute("aria-selected", "true");
+    await page.getByTestId("fees-tab-card").click();
+    await expect(page.getByTestId("fees-tab-card")).toHaveAttribute("aria-selected", "true");
+
+    // 5. /login: invalid email triggers ev-error-shake ([data-error="true"])
+    await page.goto(`${SF_ORIGIN}/login`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#login-email");
+    await page.waitForTimeout(300);
+    await page.locator("#login-email").fill("no-es-correo");
+    await page.getByRole("button", { name: /^Continuar$/i }).click();
+    await expect(page.locator('.ev-field-box[data-error="true"]')).toBeVisible();
+
+    // 6. Real OS prefers-reduced-motion: reduce resolves --ev-motion-scale to 0 and keeps dialogs non-blocking
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto(`${SF_ORIGIN}/e/solaris-sessions-vinicola-el-marques`, {
+      waitUntil: "load",
+    });
+    const reducedScale = await page.evaluate(() =>
+      getComputedStyle(document.documentElement).getPropertyValue("--ev-motion-scale").trim(),
+    );
+    expect(reducedScale).toBe("0");
+    await page.getByRole("button", { name: /Ampliar flyer/i }).click();
+    await expect(page.locator("dialog[open]")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("dialog[open]")).toBeHidden();
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+
+    // 7. Promoter Studio stays strictly data-motion="studio" (0ms)
+    await page.goto(`${ST_ORIGIN}/`, { waitUntil: "load" });
+    await expect(page.locator("html")).toHaveAttribute("data-motion", "studio");
+    const studioScale = await page.evaluate(() =>
+      getComputedStyle(document.documentElement).getPropertyValue("--ev-motion-scale").trim(),
+    );
+    expect(studioScale).toBe("0");
+
+    expect(consoleErrors).toEqual([]);
+  });
 });

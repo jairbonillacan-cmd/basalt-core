@@ -194,8 +194,21 @@ test.describe("@rf02-event — F1-005 Public Event Page /e/{slug}, Mixed Cart, 2
 
     await page.screenshot({ path: "test-results/rf02-event-mobile-390.png", fullPage: true });
 
-    // 9. Liberar reserva llama DELETE /api/v1/holds/:holdId
+    // 9. Liberar reserva abre confirmación danger-pop con HoldConfirmButton y llama DELETE /api/v1/holds/:holdId
     await page.getByRole("button", { name: /Liberar reserva/i }).click();
+    const confirmDialog = page.locator('dialog[open][data-anim="danger-pop"]');
+    await expect(confirmDialog).toBeVisible();
+    const holdConfirmBtn = confirmDialog.getByRole("button", { name: /Mantener para liberar/i });
+    await expect(holdConfirmBtn).toBeVisible();
+    const holdBtnBox = await holdConfirmBtn.boundingBox();
+    expect(holdBtnBox).not.toBeNull();
+    await page.mouse.move(
+      holdBtnBox!.x + holdBtnBox!.width / 2,
+      holdBtnBox!.y + holdBtnBox!.height / 2,
+    );
+    await page.mouse.down();
+    await page.waitForTimeout(720);
+    await page.mouse.up();
     await expect(page.locator('[data-hold-active="true"]')).toHaveCount(0);
     expect(deleteCalled).toBe(true);
 
