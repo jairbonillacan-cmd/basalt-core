@@ -185,7 +185,7 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
 
   return (
     <div
-      className={`relative mx-auto w-full max-w-[38rem] space-y-6 ${totalSelectedQty > 0 ? "pb-36 lg:pb-10" : "pb-10"}`}
+      className={`relative mx-auto w-full max-w-[38rem] space-y-6 ${totalSelectedQty > 0 ? "pb-24 lg:pb-10" : "pb-10"}`}
       style={
         event.accentColor
           ? ({ "--ev-event-tint": event.accentColor } as CSSProperties)
@@ -231,13 +231,7 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
 
         <header className="ev-stage-enter min-w-0 space-y-2.5">
           <div className="flex flex-wrap items-center gap-2">
-            {isPast ? (
-              <Chip tone="neutral">Finalizado</Chip>
-            ) : event.statusLabel ? (
-              <Chip liveDot={event.statusTag === "live"} tone={event.statusTag === "live" ? "live" : "neutral"}>
-                {event.statusLabel}
-              </Chip>
-            ) : null}
+            {isPast ? <Chip tone="neutral">Finalizado</Chip> : null}
             <Chip tone="neutral">{event.city}</Chip>
             <Chip tone="neutral">{detail.ageRestriction.split(" ")[0]}</Chip>
           </div>
@@ -384,7 +378,6 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
           ) : (
             <div className="space-y-3.5">
               {detail.ticketTypes.map((ticketType) => {
-                const hasMultiplePhases = ticketType.phases.length > 1;
                 const activePhase = ticketType.phases.find(
                   (p) => p.id === ticketType.activeReleaseId,
                 );
@@ -393,46 +386,14 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
                   <div
                     key={ticketType.id}
                     data-ticket-type={ticketType.kind}
-                    className="min-w-0 space-y-2"
+                    className="min-w-0"
                   >
-                    {hasMultiplePhases ? (
-                      <div
-                        role="group"
-                        aria-label={`Fases de ${ticketType.name}`}
-                        className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-xs text-[var(--ev-muted)]"
-                      >
-                        {ticketType.phases.map((phase) => (
-                          <span
-                            key={phase.id}
-                            data-phase-status={phase.status}
-                            data-auto-advance={phase.autoAdvanced ? "true" : undefined}
-                            className={
-                              phase.status === "active"
-                                ? "ev-tabular inline-flex items-center gap-1.5 font-medium text-[var(--ev-success)]"
-                                : phase.status === "sold_out" || phase.status === "ended"
-                                  ? "ev-tabular inline-flex items-center gap-1 text-[var(--ev-muted)] line-through"
-                                  : "ev-tabular inline-flex items-center gap-1 text-[var(--ev-secondary)]"
-                            }
-                          >
-                            {phase.status === "active" ? (
-                              <span
-                                aria-hidden="true"
-                                className="inline-block size-1.5 rounded-[22%] bg-current"
-                              />
-                            ) : null}
-                            {phase.name.replace(`${ticketType.name} · `, "")}
-                            {phase.status === "sold_out"
-                              ? " · Agotada"
-                              : phase.status === "active"
-                                ? " · Activa"
-                                : " · Próxima"}
-                          </span>
-                        ))}
-                      </div>
-                    ) : null}
-
                     {activePhase ? (
-                      <div data-tier-id={activePhase.id} data-tier-kind={ticketType.kind}>
+                      <div
+                        data-tier-id={activePhase.id}
+                        data-tier-kind={ticketType.kind}
+                        data-auto-advance={activePhase.autoAdvanced ? "true" : undefined}
+                      >
                         <TicketTierRow
                           name={activePhase.name}
                           subtitle={activePhase.note}
@@ -443,12 +404,10 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
                           }
                           badge={
                             activePhase.promo2x1
-                              ? { label: "2x1 en pares", tone: "success" }
+                              ? { label: "2×1", tone: "neutral" }
                               : ticketType.kind === "table"
-                                ? { label: `Mesa ${ticketType.seatsPerUnit} pax`, tone: "accent" }
-                                : activePhase.available <= 5
-                                  ? { label: `Últimos ${activePhase.available}`, tone: "neutral" }
-                                  : undefined
+                                ? { label: `${ticketType.seatsPerUnit} pax`, tone: "neutral" }
+                                : undefined
                           }
                           quantity={quantities[activePhase.id] ?? 0}
                           maxQuantity={Math.min(

@@ -169,6 +169,8 @@ export default function EventPurchasePanel({
   const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
   const promoInputRef = useRef<HTMLInputElement | null>(null);
   const holdPanelRef = useRef<HTMLDivElement | null>(null);
+  const summarySurfaceRef = useRef<HTMLDivElement | null>(null);
+  const [summaryInView, setSummaryInView] = useState(false);
 
   const holdTurnstile = useTurnstileWidget({
     containerRef: turnstileContainerRef,
@@ -176,6 +178,46 @@ export default function EventPurchasePanel({
     enabled: !isPast && hasSelection && !activeHold,
   });
   const resetTurnstileWidget = holdTurnstile.reset;
+
+  // Ocultar barra sticky móvil en cuanto el panel de resumen/checkout entra en pantalla
+  // (garantiza cero traslape sobre #promo-code-input y nunca dos botones de Reservar visibles)
+  useEffect(() => {
+    const target = summarySurfaceRef.current;
+    if (!target || typeof window === "undefined") {
+      setSummaryInView(false);
+      return;
+    }
+
+    const syncVisibility = () => {
+      const rect = target.getBoundingClientRect();
+      setSummaryInView(rect.top < window.innerHeight + 24 && rect.bottom > 0);
+    };
+
+    syncVisibility();
+
+    let observer: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== "undefined") {
+      observer = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          if (entry) {
+            setSummaryInView(entry.isIntersecting);
+          }
+        },
+        { threshold: 0.01, rootMargin: "0px 0px 48px 0px" },
+      );
+      observer.observe(target);
+    }
+
+    const controller = new AbortController();
+    window.addEventListener("scroll", syncVisibility, { passive: true, signal: controller.signal });
+    window.addEventListener("resize", syncVisibility, { passive: true, signal: controller.signal });
+
+    return () => {
+      observer?.disconnect();
+      controller.abort();
+    };
+  }, [hasSelection, activeHold]);
 
   // Limpiar estado de hold si cambia el carrito o el slug del evento
   useEffect(() => {
@@ -444,24 +486,23 @@ export default function EventPurchasePanel({
 
     rows.push({
       id: "platform-fee",
-      label: pricing.isMixedCart
-        ? "Servicio eventos.now (3% mesa / 5% general)"
-        : pricing.lines[0]?.kind === "table"
-          ? "Servicio eventos.now (3% + $5/u)"
-          : "Servicio eventos.now (5% + $5/u)",
+      label: "Cargo por servicio",
       amount: formatMxnCents(pricing.activeBreakdown.platformFeeCents),
-      tooltip:
-        "Comisión tecnológica transparente (CFDI 4.0) que cubre infraestructura, antifraude y emisión segura.",
+      tooltip: pricing.isMixedCart
+        ? "3% mesas / 5% general + $5 por boleto."
+        : pricing.lines[0]?.kind === "table"
+          ? "3% + $5 por mesa."
+          : "5% + $5 por boleto.",
     });
 
     rows.push({
       id: "gateway-fee",
-      label:
-        method === "spei"
-          ? "Procesamiento SPEI (tarifa fija $7)"
-          : "Procesamiento Tarjeta / Apple Pay (3.6% + $3)",
+      label: "Procesamiento",
       amount: formatMxnCents(pricing.activeBreakdown.gatewayFeeCents),
-      tone: method === "spei" ? "discount" : "default",
+      tooltip:
+        method === "spei"
+          ? "SPEI: tarifa fija de $7 MXN."
+          : "Tarjeta / Apple Pay: 3.6% + $3 MXN.",
     });
 
     const totalVat = addCents(
@@ -470,10 +511,10 @@ export default function EventPurchasePanel({
     );
     rows.push({
       id: "vat-16",
-      label: "IVA 16% (sobre comisiones)",
+      label: "IVA",
       amount: formatMxnCents(totalVat),
       tone: "muted",
-      tooltip: "IVA 16% aplicado exclusivamente sobre comisiones de servicio y pasarela.",
+      tooltip: "16% aplicado solo sobre cargos de servicio y procesamiento.",
     });
 
     return rows;
@@ -487,41 +528,46 @@ export default function EventPurchasePanel({
 
   return (
     <>
-      <Surface
-        elevation="low"
-        className="ev-stage-enter min-w-0 space-y-5 p-4 sm:p-6"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 id="summary-heading" className="m-0 text-lg font-semibold text-[var(--ev-on-bg)]">
-            Resumen
-          </h2>
-          {pricing?.isMixedCart ? <Chip tone="accent">Carrito mixto Mesa + General</Chip> : null}
-        </div>
+      <div ref={summarySurfaceRef} className="min-w-0 scroll-mt-20">
+        <Surface
+          elevation="low"
+          className="ev-stage-enter min-w-0 space-y-5 p-4 sm:p-6"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="summary-heading" className="m-0 text-lg font-semibold text-[var(--ev-on-bg)]">
+              Resumen
+            </h2>
+            {pricing?.isMixedCart ? <Chip tone="neutral">Carrito mixto Mesa + General</Chip> : null}
+          </div>
 
-        {holdFeedback ? (
-          <Banner
-            tone={holdFeedback.tone}
-            title={holdFeedback.title}
-            description={holdFeedback.description}
-            onDismiss={() => setHoldFeedback(null)}
-          />
-        ) : null}
+          {holdFeedback ? (
+            <Banner
+              tone={holdFeedback.tone}
+              title={holdFeedback.title}
+              description={holdFeedback.description}
+              onDismiss={() => setHoldFeedback(null)}
+            />
+          ) : null}
 
-        {activeHold ? (
-          <div
-            ref={holdPanelRef}
-            tabIndex={-1}
-            data-hold-active="true"
-            className="space-y-4 rounded-[var(--ev-radius-md)] border border-[var(--ev-success-bd)] bg-[var(--ev-surface-lowest)] p-4 outline-none"
-          >
-            <div>
-              <p className="m-0 text-xs font-semibold tracking-wide text-[var(--ev-success)] uppercase">
-                Lugares apartados · {activeHold.orderCode}
-              </p>
-              <p className="mt-0.5 mb-0 text-xs text-[var(--ev-secondary)]">
-                Completa tus datos antes de que termine el reloj.
-              </p>
-            </div>
+          {activeHold ? (
+            <div
+              ref={holdPanelRef}
+              tabIndex={-1}
+              data-hold-active="true"
+              className="space-y-4 rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-strong)] bg-[var(--ev-surface-lowest)] p-4 outline-none"
+            >
+              <div>
+                <p className="m-0 inline-flex items-center gap-2 text-xs font-semibold text-[var(--ev-on-bg)]">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-2 rounded-[22%] bg-[var(--ev-brand-signal)]"
+                  />
+                  <span>Lugares apartados · {activeHold.orderCode}</span>
+                </p>
+                <p className="mt-1 mb-0 text-xs text-[var(--ev-secondary)]">
+                  Completa tus datos antes de que termine el reloj.
+                </p>
+              </div>
 
             {!orderCompletedCode ? (
               <Countdown
@@ -595,8 +641,6 @@ export default function EventPurchasePanel({
                       clearable
                       onClear={handleClearPromo}
                       error={effectivePromoError}
-                      hint="Opcional · ej. NOCHE10 para 10% de descuento"
-                      hintPosition="top"
                     />
                   </div>
                   {pricing.promoCodeApplied ? (
@@ -628,15 +672,15 @@ export default function EventPurchasePanel({
             {lockedSeats && lockedSeats.seatLabels.length > 0 ? (
               <div
                 data-testid="purchase-panel-locked-seats"
-                className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--ev-radius-sm)] border border-[var(--ev-success-bd)] bg-[var(--ev-success-bg)] px-3 py-2 text-xs text-[var(--ev-on-bg)]"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-3 py-2 text-xs text-[var(--ev-on-bg)]"
               >
                 <span>
-                  Asientos apartados en plano:{" "}
+                  Asientos apartados:{" "}
                   <strong className="font-mono font-semibold">
                     {lockedSeats.seatLabels.join(", ")}
                   </strong>
                 </span>
-                <Chip tone="success">10 min</Chip>
+                <Chip tone="neutral">10 min</Chip>
               </div>
             ) : null}
 
@@ -647,10 +691,11 @@ export default function EventPurchasePanel({
                 </span>
                 <ChoiceGroup<StorefrontPaymentMethod>
                   label="Método de pago"
+                  tone="mono"
                   value={method}
                   onChange={onMethodChange}
                   options={[
-                    { value: "spei", label: "SPEI", badge: "$7 fijo" },
+                    { value: "spei", label: "SPEI", badge: "$7" },
                     { value: "card", label: "Tarjeta / Apple Pay", badge: "3.6% + $3" },
                   ]}
                 />
@@ -658,53 +703,48 @@ export default function EventPurchasePanel({
             ) : (
               <div
                 data-testid="free-event-badge"
-                className="rounded-[var(--ev-radius-sm)] border border-[var(--ev-success-bd)] bg-[var(--ev-success-bg)] px-3 py-2 text-xs text-[var(--ev-on-bg)]"
+                className="rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-3 py-2 text-xs text-[var(--ev-secondary)]"
               >
-                <strong className="font-semibold text-[var(--ev-success)]">
+                <strong className="font-semibold text-[var(--ev-on-bg)]">
                   Registro gratuito ($0.00 MXN)
                 </strong>{" "}
-                — Sin cargo de tarjeta ni comisiones de servicio.
+                · Sin cargos.
               </div>
             )}
 
             {!isFreeOrder &&
             (pricing.potentialSpeiSavingsCents > 0n || pricing.promo2x1DiscountCents > 0n) ? (
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 {pricing.potentialSpeiSavingsCents > 0n ? (
                   method === "spei" ? (
-                    <Chip tone="success">
+                    <span className="ev-tabular font-medium text-[var(--ev-secondary)]">
                       Ahorro SPEI: {formatMxnCents(pricing.potentialSpeiSavingsCents)}
-                    </Chip>
+                    </span>
                   ) : (
                     <button
                       type="button"
                       onClick={() => onMethodChange("spei")}
-                      className="ev-btn min-h-11 rounded-full border border-[var(--ev-success-bd)] bg-[var(--ev-success-bg)] px-3.5 py-1.5 text-xs font-semibold text-[var(--ev-success)]"
+                      className="ev-btn min-h-10 cursor-pointer rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface-high)]"
                     >
-                      Cambia a SPEI y ahorra {formatMxnCents(pricing.potentialSpeiSavingsCents)}
+                      Ahorra {formatMxnCents(pricing.potentialSpeiSavingsCents)} con SPEI
                     </button>
                   )
                 ) : null}
                 {pricing.promo2x1DiscountCents > 0n ? (
-                  <Chip tone="success">
-                    2x1 activo: -{formatMxnCents(pricing.promo2x1DiscountCents)}
-                  </Chip>
+                  <span className="ev-tabular font-medium text-[var(--ev-secondary)]">
+                    2×1 aplicado: -{formatMxnCents(pricing.promo2x1DiscountCents)}
+                  </span>
                 ) : null}
               </div>
             ) : null}
 
             <FeeBreakdown
               items={feeItems}
-              totalLabel="Total transparente"
+              totalLabel="Total"
               totalAmount={
                 isFreeOrder
                   ? "Gratis ($0.00 MXN)"
                   : formatMxnCents(pricing.activeBreakdown.buyerTotalCents)
-              }
-              footnote={
-                isFreeOrder
-                  ? "Acceso gratuito · Confirmación inmediata · Boleto QR listo al instante."
-                  : "Cobro directo al organizador · IVA 16% incluido en comisiones · Boleto QR al instante."
               }
             />
 
@@ -719,7 +759,7 @@ export default function EventPurchasePanel({
                 />
                 {holdTurnstile.status === "error" ? (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--ev-radius-sm)] border border-[var(--ev-warning-bd)] bg-[var(--ev-warning-bg)] px-3 py-2 text-xs text-[var(--ev-on-bg)]">
-                    <span>No pudimos cargar la verificación de seguridad.</span>
+                    <span>No pudimos cargar la verificación.</span>
                     <button
                       type="button"
                       onClick={holdTurnstile.retry}
@@ -751,24 +791,20 @@ export default function EventPurchasePanel({
             >
               {isFreeOrder ? "Reservar acceso gratuito (10 min)" : "Reservar lugares (10 min)"}
             </Button>
-            {!activeHold && (holdTurnstile.status === "loading" || holdTurnstile.status === "ready") ? (
-              <p className="m-0 text-center text-xs text-[var(--ev-muted)]">
-                Verificando seguridad anti-bot…
-              </p>
-            ) : null}
           </div>
         )}
-      </Surface>
+        </Surface>
+      </div>
 
-      {/* Barra fija inferior móvil — solo al seleccionar boletos o tener reserva activa */}
+      {/* Barra fija inferior móvil — visible solo cuando el resumen queda fuera de pantalla */}
       <div className="lg:hidden">
         <StickyActionBar
-          open={!isPast && Boolean(pricing || activeHold)}
+          open={!isPast && Boolean(pricing || activeHold) && !summaryInView}
           ariaLabel="Resumen rápido de reserva móvil"
           summary={
             activeHold ? (
               <div className="min-w-0">
-                <p className="m-0 text-xs font-medium text-[var(--ev-success)]">
+                <p className="m-0 text-xs font-medium text-[var(--ev-secondary)]">
                   {orderCompletedCode ? `Orden ${orderCompletedCode}` : `Reserva ${activeHold.orderCode}`}
                 </p>
                 <p className="ev-tabular m-0 text-base font-bold text-[var(--ev-on-bg)]">
@@ -804,7 +840,7 @@ export default function EventPurchasePanel({
                 size="md"
                 shape="pill"
                 onClick={() => {
-                  holdPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+                  holdPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
                   holdPanelRef.current?.focus();
                 }}
               >
@@ -816,28 +852,13 @@ export default function EventPurchasePanel({
                 variant="primary"
                 size="md"
                 shape="pill"
-                asyncState={holdSubmitState}
-                loadingText="Apartando…"
-                successText="10 min activos"
-                disabled={
-                  Boolean(activeHold) ||
-                  holdTurnstile.status === "loading" ||
-                  holdTurnstile.status === "ready"
-                }
-                onClick={handleReserveHold}
+                onClick={() => {
+                  summarySurfaceRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+                }}
               >
-                {isFreeOrder ? "Reservar gratis" : "Reservar (10 min)"}
+                Continuar
               </Button>
             ) : null
-          }
-          footnote={
-            activeHold
-              ? orderCompletedCode
-                ? "Boletos listos en Mis boletos"
-                : "Completa tu pago antes de 00:00"
-              : pricing && pricing.potentialSpeiSavingsCents > 0n && method === "spei"
-                ? `Ahorras ${formatMxnCents(pricing.potentialSpeiSavingsCents)} con SPEI`
-                : undefined
           }
         />
       </div>

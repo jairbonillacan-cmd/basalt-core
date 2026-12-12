@@ -10,7 +10,7 @@ import {
   type LineItemKind,
   type PaymentMethod,
 } from "@eventos/ticketing-domain/money";
-import { ChoiceGroup, Chip, Details, FeeBreakdown, Slider, Surface } from "@eventos/ui";
+import { ChoiceGroup, Details, FeeBreakdown, Slider, Surface } from "@eventos/ui";
 import { useMemo, useState } from "react";
 
 type SimPaymentMethod = Extract<PaymentMethod, "spei" | "card" | "mp_wallet" | "oxxo">;
@@ -34,18 +34,16 @@ const BENCHMARK_CASES: ReadonlyArray<{
 export const Route = createFileRoute("/fees")({
   head: () => ({
     meta: [
-      { title: "Tarifas transparentes y ahorro SPEI | eventos.now" },
+      { title: "Tarifas | eventos.now" },
       {
         name: "description",
-        content:
-          "Simula al centavo cuánto paga tu público y cuánto recibes al instante en MXN. IVA 16% explícito, cero cargos ocultos y ahorro SPEI.",
+        content: "Calcula cargos en MXN, IVA 16% y cuánto recibes por cada boleto.",
       },
       { property: "og:type", content: "website" },
-      { property: "og:title", content: "Tarifas transparentes y ahorro SPEI | eventos.now" },
+      { property: "og:title", content: "Tarifas | eventos.now" },
       {
         property: "og:description",
-        content:
-          "Simula al centavo cuánto paga tu público y cuánto recibes al instante en MXN. IVA 16% explícito, cero cargos ocultos y ahorro SPEI.",
+        content: "Calcula cargos en MXN, IVA 16% y cuánto recibes por cada boleto.",
       },
       { property: "og:url", content: "https://eventos.now/fees" },
     ],
@@ -105,26 +103,25 @@ function FeesCalculatorPage() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-12 py-2 sm:py-6">
-      {/* Encabezado editorial limpio */}
-      <header className="space-y-2.5">
+      {/* Encabezado limpio */}
+      <header className="space-y-2">
         <h1
           className="m-0 text-3xl font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-4xl"
           style={{ fontFamily: "var(--ev-font-display)", textWrap: "balance" }}
         >
-          Tarifas transparentes
+          Tarifas
         </h1>
 
-        <p className="m-0 max-w-2xl text-base leading-relaxed text-[var(--ev-secondary)]">
-          Vendes hoy, cobras hoy directamente en Stripe Connect o Mercado Pago. Simula al centavo
-          cuánto paga tu público, el IVA 16 % y el ahorro con SPEI.
+        <p className="m-0 max-w-xl text-sm leading-relaxed text-[var(--ev-secondary)] sm:text-base">
+          Calcula el total en MXN y cuánto recibes por cada boleto.
         </p>
       </header>
 
       {/* Simulador interactivo */}
       <section aria-labelledby="simulador-heading" className="grid min-w-0 gap-6 lg:grid-cols-[1.1fr_0.9fr]">
         <Surface elevation="low" className="min-w-0 space-y-6 p-4 sm:p-6">
-          <h2 id="simulador-heading" className="text-lg font-semibold text-[var(--ev-on-bg)]">
-            Configura tu boleto o mesa
+          <h2 id="simulador-heading" className="m-0 text-base font-semibold text-[var(--ev-on-bg)]">
+            Simulador
           </h2>
 
           <div className="space-y-2">
@@ -133,6 +130,7 @@ function FeesCalculatorPage() {
             </span>
             <ChoiceGroup<SimItemKind>
               label="Tipo de entrada"
+              tone="mono"
               value={kind}
               onChange={handleKindChange}
               options={[
@@ -143,7 +141,7 @@ function FeesCalculatorPage() {
           </div>
 
           <Slider
-            label={kind === "table" ? "Precio nominal de la mesa (MXN)" : "Precio nominal del boleto (MXN)"}
+            label={kind === "table" ? "Precio de la mesa (MXN)" : "Precio del boleto (MXN)"}
             value={effectivePriceMxn}
             min={kind === "table" ? 1500 : 100}
             max={kind === "table" ? 25000 : 5000}
@@ -155,7 +153,7 @@ function FeesCalculatorPage() {
 
           <div className="flex flex-wrap items-center justify-between gap-3">
             <span id="qty-label" className="text-[0.8125rem] font-medium text-[var(--ev-on-bg)]">
-              Cantidad en la orden
+              Cantidad
             </span>
             <div role="group" aria-labelledby="qty-label" className="inline-flex items-center gap-2">
               <button
@@ -187,33 +185,35 @@ function FeesCalculatorPage() {
 
           <div className="space-y-2">
             <span className="block text-[0.8125rem] font-medium text-[var(--ev-on-bg)]">
-              Método de pago del asistente
+              Método de pago
             </span>
             <ChoiceGroup<SimPaymentMethod>
-              label="Método de pago del asistente"
+              label="Método de pago"
+              tone="mono"
               value={method}
               onChange={setMethod}
               options={[
-                { value: "spei", label: "SPEI", badge: "$7 fijo" },
+                { value: "spei", label: "SPEI", badge: "$7" },
                 { value: "card", label: "Tarjeta / Apple Pay", badge: "3.6% + $3" },
                 { value: "mp_wallet", label: "Mercado Pago", badge: "3.49% + $4" },
-                { value: "oxxo", label: "OXXO", badge: "$12 fijo" },
+                { value: "oxxo", label: "OXXO", badge: "$12" },
               ]}
             />
           </div>
 
           <div className="space-y-2">
             <span className="block text-[0.8125rem] font-medium text-[var(--ev-on-bg)]">
-              ¿Quién cubre las comisiones?
+              ¿Quién paga los cargos?
             </span>
             <ChoiceGroup<FeeBearer>
-              label="Quién cubre las comisiones"
+              label="Quién paga los cargos"
+              tone="mono"
               value={feeBearer}
               onChange={setFeeBearer}
               options={[
-                { value: "buyer", label: "Comprador (100%)" },
-                { value: "split", label: "Dividido (50/50)" },
-                { value: "organizer", label: "Organizador (100%)" },
+                { value: "buyer", label: "Comprador" },
+                { value: "split", label: "50 / 50" },
+                { value: "organizer", label: "Organizador" },
               ]}
             />
           </div>
@@ -222,12 +222,12 @@ function FeesCalculatorPage() {
         {/* Recibo en tiempo real */}
         <Surface elevation="low" className="flex min-w-0 flex-col justify-between gap-5 p-4 sm:p-6">
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-lg font-semibold text-[var(--ev-on-bg)]">Desglose exacto MXN</h2>
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="m-0 text-base font-semibold text-[var(--ev-on-bg)]">Desglose</h2>
               {computation.ok && computation.breakdown.speiSavingsCents > 0n ? (
-                <Chip tone="success">
+                <span className="ev-tabular text-xs font-medium text-[var(--ev-secondary)]">
                   Ahorro SPEI: {formatMxnCents(computation.breakdown.speiSavingsCents)}
-                </Chip>
+                </span>
               ) : null}
             </div>
 
@@ -251,51 +251,46 @@ function FeesCalculatorPage() {
                     },
                     {
                       id: "platform-fee",
-                      label:
-                        kind === "table"
-                          ? "Servicio eventos.now (3% + $5/u)"
-                          : "Servicio eventos.now (5% + $5/u)",
+                      label: "Cargo por servicio",
                       amount: formatMxnCents(b.platformFeeCents),
                       tooltip:
-                        "Comisión tecnológica facturable (CFDI 4.0) que cubre infraestructura, antifraude y emisión segura de boletos.",
+                        kind === "table"
+                          ? "3% + $5 por unidad."
+                          : "5% + $5 por boleto.",
                     },
                     {
                       id: "gateway-fee",
-                      label:
-                        method === "spei"
-                          ? "Procesamiento SPEI (tarifa fija)"
-                          : method === "card"
-                            ? "Procesamiento Stripe (3.6% + $3)"
-                            : method === "mp_wallet"
-                              ? "Procesamiento Mercado Pago"
-                              : "Procesamiento OXXO",
+                      label: "Procesamiento",
                       amount: formatMxnCents(b.gatewayFeeCents),
-                      tone: method === "spei" ? "discount" : "default",
+                      tooltip:
+                        method === "spei"
+                          ? "SPEI: tarifa fija de $7 MXN."
+                          : method === "card"
+                            ? "Tarjeta / Apple Pay: 3.6% + $3 MXN."
+                            : method === "mp_wallet"
+                              ? "Mercado Pago: 3.49% + $4 MXN."
+                              : "OXXO: tarifa fija de $12 MXN.",
                     },
                     {
                       id: "vat",
-                      label: "IVA 16% (sobre comisiones)",
+                      label: "IVA",
                       amount: formatMxnCents(totalVatCents),
                       tone: "muted",
-                      tooltip: "Calculado al 16% únicamente sobre las comisiones de servicio y procesamiento.",
+                      tooltip: "16% aplicado solo sobre cargos de servicio y procesamiento.",
                     },
                     ...(organizerAbsorbedCents > 0n
                       ? [
                           {
                             id: "organizer-absorbed",
-                            label:
-                              feeBearer === "organizer"
-                                ? "Absorbido por organizador (100%)"
-                                : "Absorbido por organizador (50%)",
+                            label: "Cubierto por organizador",
                             amount: `-${formatMxnCents(cents(organizerAbsorbedCents))}`,
-                            tone: "discount" as const,
+                            tone: "muted" as const,
                           },
                         ]
                       : []),
                   ]}
-                  totalLabel="Total que paga el asistente"
+                  totalLabel="Total"
                   totalAmount={formatMxnCents(b.buyerTotalCents)}
-                  footnote={`Comisión tecnológica facturable (CFDI 4.0): ${formatMxnCents(b.applicationFeeCents)}.`}
                 />
               );
             })() : (
@@ -312,43 +307,77 @@ function FeesCalculatorPage() {
             <div className="rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] p-4">
               <div className="flex items-baseline justify-between gap-3">
                 <span className="text-sm font-medium text-[var(--ev-secondary)]">
-                  Neto directo al organizador
+                  Recibe el organizador
                 </span>
-                <span className="ev-tabular text-xl font-bold text-[var(--ev-success)]">
+                <span className="ev-tabular text-xl font-bold text-[var(--ev-on-bg)]">
                   {formatMxnCents(computation.breakdown.organizerNetCents)}
                 </span>
               </div>
-              <p className="mt-1 mb-0 text-xs text-[var(--ev-muted)]">
-                Liquidado directamente en la cuenta Stripe Connect / Mercado Pago del organizador.
-              </p>
             </div>
           ) : null}
         </Surface>
       </section>
 
-      {/* Tabla semántica oficial de benchmarks MX (PRD §7.2) */}
+      {/* Ejemplos comunes — tarjetas en móvil, tabla en escritorio */}
       <section id="benchmarks" aria-labelledby="benchmarks-heading" className="min-w-0 space-y-4">
-        <h2 id="benchmarks-heading" className="text-xl font-semibold text-[var(--ev-on-bg)]">
-          Comparativa transparente en México (Comprador absorbe comisiones)
+        <h2 id="benchmarks-heading" className="m-0 text-lg font-semibold text-[var(--ev-on-bg)]">
+          Ejemplos en MXN
         </h2>
+
+        <div className="grid grid-cols-1 gap-2.5 md:hidden">
+          {benchmarkRows.map((row) => (
+            <div
+              key={row.id}
+              className="rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] p-3.5"
+            >
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-sm font-semibold text-[var(--ev-on-bg)]">{row.label}</span>
+                <span className="ev-tabular shrink-0 text-sm font-bold text-[var(--ev-on-bg)]">
+                  {formatMxnCents(row.res.buyerTotalCents)}
+                </span>
+              </div>
+              <p className="mt-0.5 mb-2 text-xs text-[var(--ev-muted)]">{row.methodLabel}</p>
+              <dl className="m-0 grid grid-cols-3 gap-2 border-t border-[var(--ev-outline-variant)] pt-2 text-xs">
+                <div>
+                  <dt className="text-[var(--ev-muted)]">Servicio</dt>
+                  <dd className="ev-tabular m-0 font-medium text-[var(--ev-secondary)]">
+                    {formatMxnCents(row.res.platformFeeCents)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[var(--ev-muted)]">Pago</dt>
+                  <dd className="ev-tabular m-0 font-medium text-[var(--ev-secondary)]">
+                    {formatMxnCents(row.res.gatewayFeeCents)}
+                  </dd>
+                </div>
+                <div className="text-right">
+                  <dt className="text-[var(--ev-muted)]">IVA</dt>
+                  <dd className="ev-tabular m-0 font-medium text-[var(--ev-secondary)]">
+                    {formatMxnCents(row.totalVat)}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          ))}
+        </div>
 
         <div
           tabIndex={0}
           role="region"
-          aria-label="Comparativa transparente de tarifas en México"
-          className="max-w-full overflow-x-auto rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ev-ring)]"
+          aria-label="Ejemplos de tarifas en México"
+          className="hidden max-w-full overflow-x-auto rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ev-ring)] md:block"
         >
           <table className="w-full border-collapse text-left text-sm">
             <caption className="ev-sr-only">
-              Desglose oficial de tarifas de eventos.now en pesos mexicanos con IVA del 16 por ciento
+              Desglose de tarifas de eventos.now en pesos mexicanos con IVA del 16 por ciento
             </caption>
             <thead>
-              <tr className="border-b border-[var(--ev-outline-variant)] text-xs text-[var(--ev-muted)] uppercase">
+              <tr className="border-b border-[var(--ev-outline-variant)] text-xs text-[var(--ev-muted)]">
                 <th scope="col" className="px-4 py-3 font-semibold">Escenario</th>
                 <th scope="col" className="px-4 py-3 font-semibold">Método</th>
                 <th scope="col" className="px-4 py-3 text-right font-semibold">Servicio</th>
-                <th scope="col" className="px-4 py-3 text-right font-semibold">Pasarela</th>
-                <th scope="col" className="px-4 py-3 text-right font-semibold">IVA 16%</th>
+                <th scope="col" className="px-4 py-3 text-right font-semibold">Procesamiento</th>
+                <th scope="col" className="px-4 py-3 text-right font-semibold">IVA</th>
                 <th scope="col" className="px-4 py-3 text-right font-semibold">Total</th>
               </tr>
             </thead>
@@ -378,39 +407,34 @@ function FeesCalculatorPage() {
         </div>
       </section>
 
-      {/* FAQ nativo <details> (sin encabezados dentro de <summary>) */}
+      {/* FAQ nativo <details> */}
       <section id="profeco-faq" aria-labelledby="fees-faq-heading" className="space-y-4">
-        <h2 id="fees-faq-heading" className="text-xl font-semibold text-[var(--ev-on-bg)]">
-          Preguntas frecuentes sobre cobros e IVA
+        <h2 id="fees-faq-heading" className="m-0 text-lg font-semibold text-[var(--ev-on-bg)]">
+          Preguntas frecuentes
         </h2>
 
         <div className="space-y-2.5">
           <Details
             groupName="fees-faq"
             defaultOpen
-            summary="¿Por qué se muestra el desglose completo antes de pagar?"
+            summary="¿Cuándo veo el precio final?"
           >
-            Cumplimos estrictamente con las normas de transparencia de PROFECO en México: jamás
-            escondemos cargos por servicio ni impuestos hasta el último paso. El comprador ve el
-            desglose exacto desde el carrito y puede cambiar a SPEI con 1 toque para reducir el
-            total.
+            Siempre antes de pagar. Mostramos el precio del boleto, el cargo por servicio, el
+            procesamiento y el IVA en el mismo resumen.
           </Details>
 
           <Details
             groupName="fees-faq"
-            summary="¿Cómo funciona el cobro directo no custodio para organizadores?"
+            summary="¿Cómo recibe el dinero el organizador?"
           >
-            El pago de cada boleto fluye directamente hacia tu cuenta conectada de Stripe Connect
-            (Direct Charges) o Mercado Pago Split. eventos.now únicamente recibe su comisión
-            tecnológica (más IVA 16 %) y emite tu CFDI 4.0 mensual por ese concepto.
+            Cada compra se acredita directo en la cuenta Stripe o Mercado Pago del organizador.
           </Details>
 
           <Details
             groupName="fees-faq"
-            summary="¿Cuánto cuestan los eventos gratuitos y las cortesías?"
+            summary="¿Cuánto cuestan los eventos gratuitos?"
           >
-            Los eventos con entrada libre y las cortesías emitidas desde Promoter Studio tienen costo
-            de $0.00 MXN: cero comisiones, cero IVA y boletos QR verificados incluidos.
+            $0.00 MXN. Los eventos de entrada libre y cortesías no tienen cargos.
           </Details>
         </div>
       </section>

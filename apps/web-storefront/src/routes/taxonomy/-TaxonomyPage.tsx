@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { Chip, PosterCard } from "@eventos/ui";
+import { PosterCard } from "@eventos/ui";
 import { Suspense, lazy } from "react";
 import {
   CANONICAL_CATEGORIES,
@@ -128,16 +128,6 @@ export function TaxonomyPage({
                 priority={index < 2}
                 accentColor={ev.accentColor}
                 href={`/e/${ev.slug}`}
-                topRightBadge={
-                  ev.statusLabel ? (
-                    <Chip
-                      liveDot={ev.statusTag === "live"}
-                      tone={ev.statusTag === "live" ? "live" : "neutral"}
-                    >
-                      {ev.statusLabel}
-                    </Chip>
-                  ) : undefined
-                }
               />
             ))}
           </div>

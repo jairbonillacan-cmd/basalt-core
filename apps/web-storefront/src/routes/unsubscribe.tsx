@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 export const Route = createFileRoute("/unsubscribe")({
   head: () => ({
     meta: [
-      { title: "Cancelar suscripción de avisos | eventos.now" },
+      { title: "Cancelar correos | eventos.now" },
       { name: "robots", content: "noindex, nofollow" },
     ],
   }),
@@ -84,17 +84,16 @@ function UnsubscribePage() {
       className="mx-auto max-w-xl space-y-6 py-6 sm:py-10"
     >
       <div className="space-y-2">
-        <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Derechos ARCO · LFPDPPP</p>
         <h1
           id="unsubscribe-heading"
           className="m-0 text-2xl font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-3xl"
           style={{ fontFamily: "var(--ev-font-display)", textWrap: "balance" }}
         >
-          Cancelar suscripción de avisos
+          Cancelar correos
         </h1>
         <p className="m-0 text-sm leading-relaxed text-[var(--ev-secondary)]">
-          Al confirmar dejarás de recibir campañas promocionales de este organizador. Tus correos
-          transaccionales de boletos y accesos adquiridos no se verán afectados.
+          Dejarás de recibir avisos promocionales de este organizador. Seguirás recibiendo tus
+          boletos y confirmaciones de compra.
         </p>
       </div>
 

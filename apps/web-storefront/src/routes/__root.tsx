@@ -42,19 +42,9 @@ const NAV_SECTIONS = [
     id: "explorar",
     title: "Cartelera",
     links: [
-      { id: "home", label: "Explorar shows", description: "Cartelera en vivo en México", href: "/" },
-      {
-        id: "tickets",
-        label: "Mis boletos",
-        description: "Tus entradas verificadas sin señal",
-        href: "/tickets",
-      },
-      {
-        id: "fees",
-        label: "Tarifas transparentes",
-        description: "Simulador MXN + IVA 16% + ahorro SPEI",
-        href: "/fees",
-      },
+      { id: "home", label: "Explorar shows", href: "/" },
+      { id: "tickets", label: "Mis boletos", href: "/tickets" },
+      { id: "fees", label: "Tarifas", href: "/fees" },
     ],
   },
   {
@@ -64,16 +54,10 @@ const NAV_SECTIONS = [
       {
         id: "studio",
         label: "Promoter Studio",
-        description: "Panel operativo para productoras",
         href: STUDIO_URL,
         external: true,
       },
-      {
-        id: "login",
-        label: "Iniciar sesión",
-        description: "Passkey FaceID/TouchID u OTP sin contraseña",
-        href: "/login",
-      },
+      { id: "login", label: "Entrar", href: "/login" },
     ],
   },
 ] as const;
@@ -96,9 +80,9 @@ const FOOTER_COLUMNS = [
   {
     title: "Legal",
     links: [
-      { label: "Aviso de Privacidad (LFPDPPP)", href: "/privacy" },
-      { label: "Términos de uso", href: "/terms" },
-      { label: "Cancelar suscripción ARCO", href: "/unsubscribe" },
+      { label: "Privacidad", href: "/privacy" },
+      { label: "Términos", href: "/terms" },
+      { label: "Cancelar correos", href: "/unsubscribe" },
     ],
   },
 ] as const;
@@ -117,11 +101,10 @@ export const Route = createRootRoute({
       },
       { name: "color-scheme", content: "dark light" },
       { name: "text-scale", content: "scale" },
-      { title: "eventos.now — Boletera no custodia y tarifas transparentes" },
+      { title: "eventos.now — Boletos y shows en vivo" },
       {
         name: "description",
-        content:
-          "Boletos en segundos con cobro directo al instante para organizadores en México. Cero cargos ocultos, IVA 16% desglosado y ahorro SPEI.",
+        content: "Descubre conciertos, fiestas y shows en vivo en México. Boletos digitales al instante.",
       },
     ],
     links: [
@@ -224,14 +207,12 @@ function StorefrontRootLayout() {
           {
             id: "studio",
             label: "Promoter Studio",
-            description: "Panel operativo para organizadores",
             href: STUDIO_URL,
             external: true,
           },
           {
             id: "logout",
             label: "Cerrar sesión",
-            description: sessionUser.email ?? sessionUser.fullName,
             onClick: handleLogout,
           },
         ],
@@ -306,7 +287,6 @@ function StorefrontRootLayout() {
             </main>
 
             <SiteFooter
-              showPoweredBy
               columns={FOOTER_COLUMNS}
               copyright="© 2026 eventos.now"
             />

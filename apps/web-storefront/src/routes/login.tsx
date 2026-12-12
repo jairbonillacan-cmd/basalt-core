@@ -52,11 +52,10 @@ function extractApiErrorMessage(payload: unknown, fallback: string): string {
 export const Route = createFileRoute("/login")({
   head: () => ({
     meta: [
-      { title: "Inicia sesión | eventos.now" },
+      { title: "Entrar | eventos.now" },
       {
         name: "description",
-        content:
-          "Accede sin contraseñas a tus boletos y Promoter Studio con Passkey, Apple, Google o código único de 6 dígitos por correo.",
+        content: "Entra a eventos.now para ver tus boletos.",
       },
       { name: "robots", content: "noindex, nofollow" },
     ],
@@ -391,9 +390,8 @@ function LoginPage() {
       aria-labelledby="login-heading"
       className="mx-auto flex w-full max-w-md flex-col items-center py-4 sm:py-10"
     >
-      <Surface elevation="low" className="ev-stage-enter w-full min-w-0 space-y-6 p-5 sm:p-7">
-        {/* Encabezado limpio sin badge decorativo */}
-        <div className="flex flex-col items-center space-y-2.5 text-center">
+      <Surface elevation="low" className="ev-stage-enter w-full min-w-0 space-y-5 p-5 sm:p-7">
+        <div className="flex flex-col items-center space-y-2 text-center">
           <BrandCoreLogo variant="stacked" size="sm" decorative />
 
           <h1
@@ -405,14 +403,14 @@ function LoginPage() {
               ? "Verifica tu código"
               : step === "authenticated"
                 ? "Sesión verificada"
-                : "Entra a eventos.now"}
+                : "Entrar"}
           </h1>
 
-          <p className="m-0 max-w-xs text-sm leading-relaxed text-[var(--ev-secondary)]">
-            {step === "otp"
-              ? "Escribe el código de 6 dígitos que enviamos a tu correo."
-              : "Tus boletos aparecen automáticamente al verificar tu correo."}
-          </p>
+          {step === "otp" ? (
+            <p className="m-0 max-w-xs text-sm leading-relaxed text-[var(--ev-secondary)]">
+              Enviamos un código de 6 dígitos a tu correo.
+            </p>
+          ) : null}
         </div>
 
         {banner ? (
@@ -448,9 +446,9 @@ function LoginPage() {
               />
             </div>
 
-            <Divider label="o continúa con tu correo" />
+            <Divider label="o con tu correo" />
 
-            {/* Formulario de correo con Passkey Conditional UI (`autocomplete="username webauthn"`) */}
+            {/* Formulario de correo con Conditional UI (`autocomplete="username webauthn"`) */}
             <form
               id="login-email-form"
               method="POST"
@@ -462,7 +460,7 @@ function LoginPage() {
                 id="login-email"
                 name="email"
                 type="email"
-                label="Correo electrónico"
+                label="Correo"
                 placeholder="tu@correo.com"
                 value={email}
                 onChange={(e) => {
@@ -473,8 +471,6 @@ function LoginPage() {
                 autoFocus
                 required
                 enterKeyHint="next"
-                hint="Usa tu Passkey guardada o recibe un código único de 6 dígitos."
-                hintPosition="top"
                 error={emailError}
                 clearable
                 onClear={() => {
@@ -493,7 +489,7 @@ function LoginPage() {
               />
               {authTurnstile.status === "error" ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--ev-radius-sm)] border border-[var(--ev-warning-bd)] bg-[var(--ev-warning-bg)] px-3 py-2 text-xs text-[var(--ev-on-bg)]">
-                  <span>No pudimos cargar la verificación de seguridad.</span>
+                  <span>No pudimos cargar la verificación.</span>
                   <button
                     type="button"
                     onClick={authTurnstile.retry}
@@ -510,7 +506,7 @@ function LoginPage() {
                 size="lg"
                 shape="pill"
                 asyncState={submitState}
-                loadingText="Enviando código…"
+                loadingText="Enviando…"
                 successText="Código enviado"
                 disabled={
                   passkeyLoading ||
@@ -520,7 +516,7 @@ function LoginPage() {
                 }
                 className="w-full"
               >
-                Enviar código de 6 dígitos
+                Continuar
               </Button>
             </form>
           </div>
@@ -639,21 +635,21 @@ function LoginPage() {
         ) : null}
 
         <p className="m-0 border-t border-[var(--ev-outline-variant)] pt-4 text-center text-xs leading-relaxed text-[var(--ev-muted)]">
-          Al continuar aceptas el{" "}
+          Al continuar aceptas{" "}
           <Link
             to="/privacy"
             className="font-medium text-[var(--ev-secondary)] underline underline-offset-4 hover:text-[var(--ev-on-bg)]"
           >
-            Aviso de Privacidad (LFPDPPP)
+            Privacidad
           </Link>{" "}
-          y los{" "}
+          y{" "}
           <Link
             to="/terms"
             className="font-medium text-[var(--ev-secondary)] underline underline-offset-4 hover:text-[var(--ev-on-bg)]"
           >
-            Términos de uso
-          </Link>{" "}
-          de <span className="font-medium text-[var(--ev-secondary)]">eventos.now</span>.
+            Términos
+          </Link>
+          .
         </p>
       </Surface>
     </section>

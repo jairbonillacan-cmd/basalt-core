@@ -7,10 +7,19 @@
  * - Cumple Modern Web Guidance, WCAG 2.2 AA (0 violaciones dark/light) y mobile 390px 0px overflow.
  */
 
-import { cents, formatMxnCents } from "@eventos/ticketing-domain/money";
-import { Banner, Button, CopyButton, Surface, Tabs, TicketPass } from "@eventos/ui";
+import { Banner, Button, Dialog, Surface, Tabs, TicketPass } from "@eventos/ui";
 import { Link } from "@tanstack/react-router";
-import { ArrowRightLeft, Share2, Sun, Tag, Wallet } from "lucide-react";
+import {
+  ArrowRightLeft,
+  Check,
+  Copy,
+  ExternalLink,
+  MoreHorizontal,
+  Share2,
+  Sun,
+  Tag,
+  Wallet,
+} from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ShareTicketInput } from "../share-canvas/brand-draw";
 import { encodeQrSvgData } from "./qr-svg";
@@ -126,6 +135,8 @@ export default function TicketsWalletView({
   const [scope, setScope] = useState<WalletTabScope>("upcoming");
   const [gateBrightness, setGateBrightness] = useState(false);
   const [focusedTicketId, setFocusedTicketId] = useState<string | null>(null);
+  const [menuTicket, setMenuTicket] = useState<WalletTicketPass | null>(null);
+  const [copiedFolioCode, setCopiedFolioCode] = useState<string | null>(null);
   const [shareTicket, setShareTicket] = useState<ShareTicketInput | null>(null);
   const [actionDialog, setActionDialog] = useState<{
     readonly mode: "transfer" | "resale";
@@ -140,6 +151,7 @@ export default function TicketsWalletView({
   const [announcement, setAnnouncement] = useState("");
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
   const shareTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (forceEmpty) {
@@ -308,9 +320,24 @@ export default function TicketsWalletView({
     );
   };
 
-  const handleOpenShareDrawer = (ticket: WalletTicketPass, trigger: HTMLButtonElement) => {
+  const handleOpenShareDrawer = (ticket: WalletTicketPass, trigger: HTMLButtonElement | null) => {
     shareTriggerRef.current = trigger;
     setShareTicket(toPublicShareInput(ticket));
+  };
+
+  const handleCopyFolio = async (code: string) => {
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(code);
+      }
+      setCopiedFolioCode(code);
+      setAnnouncement(`Folio ${code} copiado.`);
+      window.setTimeout(() => {
+        setCopiedFolioCode((prev) => (prev === code ? null : prev));
+      }, 2000);
+    } catch {
+      // portapapeles no disponible
+    }
   };
 
   const handleCloseShareDrawer = useCallback(() => {
@@ -449,7 +476,7 @@ export default function TicketsWalletView({
           </h1>
 
           <p className="m-0 text-sm text-[var(--ev-secondary)]">
-            Toca cualquier QR para ampliarlo en puerta, incluso sin señal.
+            Toca el QR para ampliarlo en puerta.
           </p>
         </div>
 
@@ -465,7 +492,7 @@ export default function TicketsWalletView({
               leftIcon={<Sun className="size-4" aria-hidden="true" />}
               onClick={handleToggleGateBrightness}
             >
-              {gateBrightness ? "Brillo activo" : "Modo brillo de puerta"}
+              {gateBrightness ? "Brillo activo" : "Brillo en puerta"}
             </Button>
           </div>
         ) : null}
@@ -492,11 +519,10 @@ export default function TicketsWalletView({
         >
           <div className="mx-auto max-w-md space-y-2">
             <h2 className="m-0 text-lg font-bold text-[var(--ev-on-bg)]">
-              Inicia sesión para ver tus boletos
+              Entra para ver tus boletos
             </h2>
             <p className="m-0 text-sm leading-relaxed text-[var(--ev-secondary)]">
-              Accede con tu correo, Passkey, Apple o Google para abrir tu billetera y vincular
-              compras realizadas como invitado.
+              Inicia sesión con tu correo, Apple o Google para acceder a tus entradas.
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
@@ -622,15 +648,15 @@ export default function TicketsWalletView({
                   <dt className="font-semibold uppercase" style={{ color: "#3F3F46" }}>
                     Titular
                   </dt>
-                  <dd className="m-0 truncate font-bold" style={{ color: "#09090B" }}>
+                  <dd className="m-0 font-bold [overflow-wrap:break-word]" style={{ color: "#09090B" }}>
                     {spotlightTicket.holderName}
                   </dd>
                 </div>
                 <div className="min-w-0">
                   <dt className="font-semibold uppercase" style={{ color: "#3F3F46" }}>
-                    Recinto y acceso
+                    Acceso
                   </dt>
-                  <dd className="m-0 truncate font-bold" style={{ color: "#09090B" }}>
+                  <dd className="m-0 font-bold [overflow-wrap:break-word]" style={{ color: "#09090B" }}>
                     {spotlightTicket.seatLabel ?? spotlightTicket.venue}
                   </dd>
                 </div>
@@ -692,7 +718,12 @@ export default function TicketsWalletView({
                 className="m-0 grid list-none grid-cols-1 gap-5 p-0 lg:grid-cols-2"
               >
                 {visibleTickets.map((ticket) => {
-                  const isSpotlight = gateBrightness && spotlightTicket?.id === ticket.id;
+                  const isActivePass =
+                    ticket.scope === "upcoming" &&
+                    (ticket.status === "valid" ||
+                      ticket.status === "vip-table" ||
+                      ticket.status === "courtesy");
+
                   return (
                     <li key={ticket.id} className="ev-stage-enter flex min-w-0 flex-col">
                       <TicketPass
@@ -719,126 +750,47 @@ export default function TicketsWalletView({
                         }
                         actions={
                           <>
-                            <Button
-                              variant={isSpotlight ? "primary" : "surface"}
-                              size="sm"
-                              shape="pill"
-                              leftIcon={<Sun className="size-3.5" aria-hidden="true" />}
-                              aria-label={
-                                isSpotlight
-                                  ? `En brillo · ${ticket.eventTitle}`
-                                  : `Ampliar QR · ${ticket.eventTitle}`
-                              }
-                              onClick={() => handleFocusTicketInGateMode(ticket)}
-                            >
-                              {isSpotlight ? "En brillo" : "Ampliar QR"}
-                            </Button>
+                            {isActivePass ? (
+                              <Button
+                                type="button"
+                                variant="surface"
+                                size="sm"
+                                shape="pill"
+                                disabled={walletActionBusyId === `apple-${ticket.id}`}
+                                data-testid={`apple-wallet-btn-${ticket.shortCode}`}
+                                leftIcon={<Wallet className="size-3.5" aria-hidden="true" />}
+                                onClick={() => {
+                                  void handleDownloadAppleWallet(ticket);
+                                }}
+                              >
+                                Apple Wallet
+                              </Button>
+                            ) : (
+                              <Link
+                                to="/e/$slug"
+                                params={{ slug: ticket.eventSlug }}
+                                className="ev-btn inline-flex min-h-11 items-center justify-center rounded-full border border-[var(--ev-outline-variant)] bg-transparent px-3.5 py-1.5 text-xs font-medium text-[var(--ev-on-bg)] no-underline sm:min-h-9"
+                              >
+                                Ver show
+                                <span className="ev-sr-only"> {ticket.eventTitle}</span>
+                              </Link>
+                            )}
 
-                            <Button
-                              variant="surface"
-                              size="sm"
-                              shape="pill"
-                              data-testid={`share-ticket-btn-${ticket.shortCode}`}
-                              leftIcon={<Share2 className="size-3.5" aria-hidden="true" />}
-                              onClick={(event) =>
-                                handleOpenShareDrawer(ticket, event.currentTarget)
-                              }
+                            <button
+                              type="button"
+                              data-testid={`ticket-more-btn-${ticket.shortCode}`}
+                              aria-label={`Más opciones para ${ticket.eventTitle}`}
+                              onClick={(event) => {
+                                menuTriggerRef.current = event.currentTarget;
+                                setMenuTicket(ticket);
+                              }}
+                              className="ev-btn inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-2.5 text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface-high)] sm:min-h-9 sm:min-w-9"
                             >
-                              Compartir
-                              <span className="ev-sr-only">
-                                {" "}
-                                entrada / Story · {ticket.eventTitle}
-                              </span>
-                            </Button>
-
-                            <Link
-                              to="/e/$slug"
-                              params={{ slug: ticket.eventSlug }}
-                              className="ev-btn inline-flex min-h-11 items-center justify-center rounded-full border border-[var(--ev-outline-variant)] bg-transparent px-3 py-1.5 text-xs font-medium text-[var(--ev-on-bg)] no-underline sm:min-h-9"
-                            >
-                              Ver show
-                              <span className="ev-sr-only"> {ticket.eventTitle}</span>
-                            </Link>
+                              <MoreHorizontal className="size-4" aria-hidden="true" />
+                            </button>
                           </>
                         }
                       />
-
-                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-[var(--ev-muted)]">
-                        <span className="ev-tabular truncate">
-                          Orden {ticket.orderCode} · {ticket.paymentMethodLabel}
-                        </span>
-                        <div className="flex shrink-0 items-center gap-2">
-                          <CopyButton
-                            value={ticket.shortCode}
-                            label="Copiar folio"
-                            copiedLabel="Copiado"
-                            size="sm"
-                          />
-                          <span className="ev-tabular font-semibold text-[var(--ev-secondary)]">
-                            {formatMxnCents(cents(ticket.totalPaidCents))}
-                          </span>
-                        </div>
-                      </div>
-
-                      {ticket.scope === "upcoming" &&
-                      (ticket.status === "valid" ||
-                        ticket.status === "vip-table" ||
-                        ticket.status === "courtesy") ? (
-                        <div className="mt-2 flex flex-wrap items-center gap-1.5 px-1">
-                          <Button
-                            type="button"
-                            variant="surface"
-                            size="sm"
-                            shape="pill"
-                            disabled={walletActionBusyId === `apple-${ticket.id}`}
-                            data-testid={`apple-wallet-btn-${ticket.shortCode}`}
-                            leftIcon={<Wallet className="size-3.5" aria-hidden="true" />}
-                            onClick={() => {
-                              void handleDownloadAppleWallet(ticket);
-                            }}
-                          >
-                            Apple Wallet
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="surface"
-                            size="sm"
-                            shape="pill"
-                            disabled={walletActionBusyId === `google-${ticket.id}`}
-                            data-testid={`google-wallet-btn-${ticket.shortCode}`}
-                            leftIcon={<Wallet className="size-3.5" aria-hidden="true" />}
-                            onClick={() => {
-                              void handleOpenGoogleWallet(ticket);
-                            }}
-                          >
-                            Google Wallet
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            shape="pill"
-                            data-testid={`transfer-ticket-btn-${ticket.shortCode}`}
-                            leftIcon={<ArrowRightLeft className="size-3.5" aria-hidden="true" />}
-                            onClick={() => setActionDialog({ mode: "transfer", ticket })}
-                          >
-                            Transferir
-                          </Button>
-                          {ticket.subtotalCents > 0 ? (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              shape="pill"
-                              data-testid={`resale-ticket-btn-${ticket.shortCode}`}
-                              leftIcon={<Tag className="size-3.5" aria-hidden="true" />}
-                              onClick={() => setActionDialog({ mode: "resale", ticket })}
-                            >
-                              Reventa
-                            </Button>
-                          ) : null}
-                        </div>
-                      ) : null}
                     </li>
                   );
                 })}
@@ -846,40 +798,131 @@ export default function TicketsWalletView({
             )}
           </div>
 
-          {/* Resumen discreto de comprobantes debajo de los boletos (sin desplazar los pases del pliegue móvil) */}
-          {hasTickets ? (
-            <div className="min-w-0 border-t border-[var(--ev-outline-variant)] pt-4">
-              <dl
-                data-testid="wallet-order-summary"
-                className="m-0 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2 text-xs text-[var(--ev-secondary)]"
+          {/* Bottom sheet móvil con acciones secundarias del pase (físicas devand-ui) */}
+          <Dialog
+            open={Boolean(menuTicket)}
+            onClose={() => setMenuTicket(null)}
+            placement="sheet"
+            animation="sheet-slide"
+            title={menuTicket?.eventTitle ?? "Opciones del boleto"}
+            {...(menuTicket ? { description: `${menuTicket.tierLabel} · ${menuTicket.shortCode}` } : {})}
+          >
+            {menuTicket ? (
+              <div
+                data-testid={`ticket-actions-sheet-${menuTicket.shortCode}`}
+                className="space-y-1.5 pb-1"
               >
-                <div className="flex items-baseline gap-1.5">
-                  <dt className="text-[var(--ev-muted)]">Boletos:</dt>
-                  <dd className="ev-tabular m-0 font-semibold text-[var(--ev-on-bg)]">
-                    {summary.ticketCount}
-                  </dd>
-                </div>
-                <div className="flex items-baseline gap-1.5">
-                  <dt className="text-[var(--ev-muted)]">Subtotal:</dt>
-                  <dd className="ev-tabular m-0 font-medium text-[var(--ev-on-bg)]">
-                    {summary.subtotalFormatted}
-                  </dd>
-                </div>
-                <div className="flex items-baseline gap-1.5">
-                  <dt className="text-[var(--ev-muted)]">Servicio + IVA:</dt>
-                  <dd className="ev-tabular m-0 font-medium text-[var(--ev-on-bg)]">
-                    {summary.feesAndVatFormatted}
-                  </dd>
-                </div>
-                <div className="flex items-baseline gap-1.5">
-                  <dt className="text-[var(--ev-muted)]">Total pagado:</dt>
-                  <dd className="ev-tabular m-0 font-semibold text-[var(--ev-on-bg)]">
-                    {summary.totalPaidFormatted}
-                  </dd>
-                </div>
-              </dl>
-            </div>
-          ) : null}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = menuTicket;
+                    setMenuTicket(null);
+                    handleFocusTicketInGateMode(target);
+                  }}
+                  className="ev-btn flex min-h-12 w-full cursor-pointer items-center gap-3 rounded-[var(--ev-radius-md)] border border-transparent bg-transparent px-3 py-2.5 text-left text-sm font-medium text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface)]"
+                >
+                  <Sun className="size-4 shrink-0 text-[var(--ev-secondary)]" aria-hidden="true" />
+                  <span>Ampliar QR en puerta</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid={`share-ticket-btn-${menuTicket.shortCode}`}
+                  onClick={() => {
+                    const target = menuTicket;
+                    const trigger = menuTriggerRef.current;
+                    setMenuTicket(null);
+                    handleOpenShareDrawer(target, trigger);
+                  }}
+                  className="ev-btn flex min-h-12 w-full cursor-pointer items-center gap-3 rounded-[var(--ev-radius-md)] border border-transparent bg-transparent px-3 py-2.5 text-left text-sm font-medium text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface)]"
+                >
+                  <Share2 className="size-4 shrink-0 text-[var(--ev-secondary)]" aria-hidden="true" />
+                  <span>Compartir pase</span>
+                </button>
+
+                {menuTicket.scope === "upcoming" &&
+                (menuTicket.status === "valid" ||
+                  menuTicket.status === "vip-table" ||
+                  menuTicket.status === "courtesy") ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={walletActionBusyId === `google-${menuTicket.id}`}
+                      data-testid={`google-wallet-btn-${menuTicket.shortCode}`}
+                      onClick={() => {
+                        const target = menuTicket;
+                        setMenuTicket(null);
+                        void handleOpenGoogleWallet(target);
+                      }}
+                      className="ev-btn flex min-h-12 w-full cursor-pointer items-center gap-3 rounded-[var(--ev-radius-md)] border border-transparent bg-transparent px-3 py-2.5 text-left text-sm font-medium text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface)] disabled:opacity-50"
+                    >
+                      <Wallet className="size-4 shrink-0 text-[var(--ev-secondary)]" aria-hidden="true" />
+                      <span>Guardar en Google Wallet</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid={`transfer-ticket-btn-${menuTicket.shortCode}`}
+                      onClick={() => {
+                        const target = menuTicket;
+                        setMenuTicket(null);
+                        setActionDialog({ mode: "transfer", ticket: target });
+                      }}
+                      className="ev-btn flex min-h-12 w-full cursor-pointer items-center gap-3 rounded-[var(--ev-radius-md)] border border-transparent bg-transparent px-3 py-2.5 text-left text-sm font-medium text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface)]"
+                    >
+                      <ArrowRightLeft className="size-4 shrink-0 text-[var(--ev-secondary)]" aria-hidden="true" />
+                      <span>Transferir boleto</span>
+                    </button>
+
+                    {menuTicket.subtotalCents > 0 ? (
+                      <button
+                        type="button"
+                        data-testid={`resale-ticket-btn-${menuTicket.shortCode}`}
+                        onClick={() => {
+                          const target = menuTicket;
+                          setMenuTicket(null);
+                          setActionDialog({ mode: "resale", ticket: target });
+                        }}
+                        className="ev-btn flex min-h-12 w-full cursor-pointer items-center gap-3 rounded-[var(--ev-radius-md)] border border-transparent bg-transparent px-3 py-2.5 text-left text-sm font-medium text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface)]"
+                      >
+                        <Tag className="size-4 shrink-0 text-[var(--ev-secondary)]" aria-hidden="true" />
+                        <span>Publicar en reventa oficial</span>
+                      </button>
+                    ) : null}
+                  </>
+                ) : null}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleCopyFolio(menuTicket.shortCode);
+                  }}
+                  className="ev-btn flex min-h-12 w-full cursor-pointer items-center gap-3 rounded-[var(--ev-radius-md)] border border-transparent bg-transparent px-3 py-2.5 text-left text-sm font-medium text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface)]"
+                >
+                  {copiedFolioCode === menuTicket.shortCode ? (
+                    <Check className="size-4 shrink-0 text-[var(--ev-success)]" aria-hidden="true" />
+                  ) : (
+                    <Copy className="size-4 shrink-0 text-[var(--ev-secondary)]" aria-hidden="true" />
+                  )}
+                  <span>
+                    {copiedFolioCode === menuTicket.shortCode
+                      ? "Folio copiado"
+                      : `Copiar folio (${menuTicket.shortCode})`}
+                  </span>
+                </button>
+
+                <Link
+                  to="/e/$slug"
+                  params={{ slug: menuTicket.eventSlug }}
+                  onClick={() => setMenuTicket(null)}
+                  className="ev-btn flex min-h-12 w-full items-center gap-3 rounded-[var(--ev-radius-md)] border border-transparent bg-transparent px-3 py-2.5 text-left text-sm font-medium text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface)]"
+                >
+                  <ExternalLink className="size-4 shrink-0 text-[var(--ev-secondary)]" aria-hidden="true" />
+                  <span>Ver evento</span>
+                </Link>
+              </div>
+            ) : null}
+          </Dialog>
 
       {actionDialog ? (
         <Suspense fallback={null}>

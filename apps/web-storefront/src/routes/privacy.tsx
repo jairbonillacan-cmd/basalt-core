@@ -4,7 +4,7 @@ import { Link, createFileRoute } from "@tanstack/react-router";
 export const Route = createFileRoute("/privacy")({
   head: () => ({
     meta: [
-      { title: "Aviso de Privacidad (LFPDPPP) | eventos.now" },
+      { title: "Privacidad | eventos.now" },
       {
         name: "description",
         content:
@@ -22,21 +22,19 @@ function PrivacyPolicyPage() {
       <Breadcrumb
         items={[
           { label: "Cartelera", href: "/" },
-          { label: "Aviso de Privacidad" },
+          { label: "Privacidad" },
         ]}
       />
 
-      <header className="space-y-2.5">
-        <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">LFPDPPP · México · Derechos ARCO</p>
+      <header className="space-y-2">
         <h1
           className="m-0 text-3xl font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-4xl"
           style={{ fontFamily: "var(--ev-font-display)", textWrap: "balance" }}
         >
-          Aviso de Privacidad Integral
+          Aviso de Privacidad
         </h1>
-        <p className="m-0 text-sm leading-relaxed text-[var(--ev-secondary)]">
-          Última actualización: diciembre 2026 · Cumplimiento con la Ley Federal de Protección de
-          Datos Personales en Posesión de los Particulares (LFPDPPP).
+        <p className="m-0 text-sm text-[var(--ev-secondary)]">
+          Actualizado en diciembre de 2026.
         </p>
       </header>
 
@@ -67,7 +65,7 @@ function PrivacyPolicyPage() {
               to="/unsubscribe"
               className="font-medium text-[var(--ev-on-bg)] underline underline-offset-4"
             >
-              cancelación de suscripción ARCO
+              cancelar correos
             </Link>
             .
           </p>
@@ -108,13 +106,13 @@ function PrivacyPolicyPage() {
           to="/terms"
           className="font-medium text-[var(--ev-on-bg)] underline underline-offset-4"
         >
-          Consultar Términos de uso →
+          Términos →
         </Link>
         <Link
           to="/fees"
           className="font-medium text-[var(--ev-secondary)] underline-offset-4 hover:underline"
         >
-          Ver tarifas transparentes
+          Tarifas
         </Link>
       </div>
     </article>

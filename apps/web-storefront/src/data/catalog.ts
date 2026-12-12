@@ -753,7 +753,7 @@ export function buildSeoDirectoryTabs(): readonly DirectoryTab[] {
             {
               id: `o-${ev.organizer.slug}`,
               label: ev.organizer.name,
-              meta: `Tier ${ev.organizer.trustTier} · ${ev.city}`,
+              meta: ev.city,
               href: `/o/${ev.organizer.slug}`,
             },
           ]),

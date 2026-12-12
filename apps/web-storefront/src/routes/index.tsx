@@ -1,6 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import {
-  Chip,
   PosterCard,
   ScrollRail,
   SearchBar,
@@ -260,16 +259,6 @@ function StorefrontHomePage() {
                   captionPlacement="below"
                   accentColor={ev.accentColor}
                   href={`/e/${ev.slug}`}
-                  topRightBadge={
-                    ev.statusLabel ? (
-                      <Chip
-                        liveDot={ev.statusTag === "live"}
-                        tone={ev.statusTag === "live" ? "live" : "neutral"}
-                      >
-                        {ev.statusLabel}
-                      </Chip>
-                    ) : undefined
-                  }
                 />
               ))}
             </div>
@@ -304,16 +293,6 @@ function StorefrontHomePage() {
                   priority={index < 2}
                   accentColor={ev.accentColor}
                   href={`/e/${ev.slug}`}
-                  topRightBadge={
-                    ev.statusLabel ? (
-                      <Chip
-                        liveDot={ev.statusTag === "live"}
-                        tone={ev.statusTag === "live" ? "live" : "neutral"}
-                      >
-                        {ev.statusLabel}
-                      </Chip>
-                    ) : undefined
-                  }
                 />
               </div>
             ))}
@@ -356,16 +335,6 @@ function StorefrontHomePage() {
                   captionPlacement="below"
                   accentColor={ev.accentColor}
                   href={`/e/${ev.slug}`}
-                  topRightBadge={
-                    ev.statusLabel ? (
-                      <Chip
-                        liveDot={ev.statusTag === "live"}
-                        tone={ev.statusTag === "live" ? "live" : "neutral"}
-                      >
-                        {ev.statusLabel}
-                      </Chip>
-                    ) : undefined
-                  }
                 />
               ))}
             </div>

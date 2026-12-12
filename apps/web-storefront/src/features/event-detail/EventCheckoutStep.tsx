@@ -72,9 +72,9 @@ export interface EventCheckoutStepProps {
 }
 
 const CHECKOUT_METHOD_OPTIONS: readonly ChoiceOption<CheckoutGatewayChoice>[] = [
-  { value: "spei", label: "SPEI", badge: "$7 fijo" },
+  { value: "spei", label: "SPEI", badge: "$7" },
   { value: "card", label: "Tarjeta / Apple Pay", badge: "3.6% + $3" },
-  { value: "mercadopago", label: "Mercado Pago", badge: "MSI / Wallet" },
+  { value: "mercadopago", label: "Mercado Pago" },
 ];
 
 function resolveApiBase(): string {
@@ -754,6 +754,7 @@ export default function EventCheckoutStep({
           </span>
           <ChoiceGroup<CheckoutGatewayChoice>
             label="Método de pago final"
+            tone="mono"
             value={gatewayChoice}
             onChange={(next) => {
               setGatewayChoice(next);

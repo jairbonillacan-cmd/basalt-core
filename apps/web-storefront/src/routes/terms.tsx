@@ -22,20 +22,19 @@ function TermsOfUsePage() {
       <Breadcrumb
         items={[
           { label: "Cartelera", href: "/" },
-          { label: "Términos de uso" },
+          { label: "Términos" },
         ]}
       />
 
-      <header className="space-y-2.5">
-        <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Transparencia PROFECO · Boletera no custodia</p>
+      <header className="space-y-2">
         <h1
           className="m-0 text-3xl font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-4xl"
           style={{ fontFamily: "var(--ev-font-display)", textWrap: "balance" }}
         >
           Términos de uso
         </h1>
-        <p className="m-0 text-sm leading-relaxed text-[var(--ev-secondary)]">
-          Última actualización: diciembre 2026 · Aplicable a compradores y organizadores en México.
+        <p className="m-0 text-sm text-[var(--ev-secondary)]">
+          Actualizado en diciembre de 2026.
         </p>
       </header>
 
@@ -106,13 +105,13 @@ function TermsOfUsePage() {
           to="/privacy"
           className="font-medium text-[var(--ev-on-bg)] underline underline-offset-4"
         >
-          Leer Aviso de Privacidad (LFPDPPP) →
+          Privacidad →
         </Link>
         <Link
           to="/login"
           className="font-medium text-[var(--ev-secondary)] underline-offset-4 hover:underline"
         >
-          Volver a iniciar sesión
+          Entrar
         </Link>
       </div>
     </article>
