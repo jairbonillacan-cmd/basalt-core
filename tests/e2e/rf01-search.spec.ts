@@ -29,7 +29,7 @@ test.describe("@rf01-search — F1-002 Instant Search, '/' Shortcut, MX Synonyms
     await expect(page.getByRole("heading", { name: 'Resultados para "df"' })).toBeVisible();
     await expect(filteredSection.getByText("3 shows", { exact: true })).toBeVisible();
     await expect(
-      filteredSection.getByRole("button", { name: /Nocturna Fest 2027/i }).first(),
+      filteredSection.getByRole("link", { name: /Nocturna Fest 2027/i }).first(),
     ).toBeVisible();
 
     // Captura limpia de búsqueda activa con sinónimo MX en desktop
@@ -50,7 +50,7 @@ test.describe("@rf01-search — F1-002 Instant Search, '/' Shortcut, MX Synonyms
     ).toBeVisible();
     await expect(filteredSection.getByText("1 show", { exact: true })).toBeVisible();
     await expect(
-      filteredSection.getByRole("button", { name: /Nocturna Fest 2027/i }).first(),
+      filteredSection.getByRole("link", { name: /Nocturna Fest 2027/i }).first(),
     ).toBeVisible();
 
     // 4. Reset y sinónimo MX "mty" -> Monterrey Stand-Up
@@ -62,7 +62,7 @@ test.describe("@rf01-search — F1-002 Instant Search, '/' Shortcut, MX Synonyms
     await page.keyboard.type("mty");
     await expect(page.getByRole("heading", { name: 'Resultados para "mty"' })).toBeVisible();
     await expect(
-      filteredSection.getByRole("button", { name: /Stand-Up Sin Filtro/i }).first(),
+      filteredSection.getByRole("link", { name: /Stand-Up Sin Filtro/i }).first(),
     ).toBeVisible();
 
     // 5. Sinónimo multipalabra "ciudad de mexico" y tolerancia a typos ("noctruna")
@@ -72,7 +72,7 @@ test.describe("@rf01-search — F1-002 Instant Search, '/' Shortcut, MX Synonyms
 
     await searchInput.fill("noctruna");
     await expect(
-      filteredSection.getByRole("button", { name: /Nocturna Fest 2027/i }).first(),
+      filteredSection.getByRole("link", { name: /Nocturna Fest 2027/i }).first(),
     ).toBeVisible();
 
     // 6. Estrés móvil 390×844 con consulta larga sin espacios (0px overflow + estado vacío limpio)

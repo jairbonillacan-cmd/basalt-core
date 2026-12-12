@@ -7,7 +7,6 @@
 import { generateUuidV7 } from "@eventos/ticketing-domain/ids";
 import {
   addCents,
-  cents,
   formatMxnCents,
   toSafeNumber,
 } from "@eventos/ticketing-domain/money";
@@ -26,7 +25,7 @@ import {
   type ButtonAsyncState,
   type FeeLineItem,
 } from "@eventos/ui";
-import { ArrowDown, MapPin, ShieldCheck } from "lucide-react";
+import { ShieldCheck } from "lucide-react";
 import {
   Suspense,
   lazy,
@@ -123,7 +122,6 @@ interface EventPurchasePanelProps {
   readonly cartRevision: number;
   readonly lockedSeats?: LockedSeatsSync | null | undefined;
   readonly queuePassToken?: string | null | undefined;
-  readonly onOpenSeatMap?: (() => void) | undefined;
   readonly onAnnounce: (msg: string) => void;
 }
 
@@ -138,7 +136,6 @@ export default function EventPurchasePanel({
   cartRevision,
   lockedSeats,
   queuePassToken,
-  onOpenSeatMap,
   onAnnounce,
 }: EventPurchasePanelProps) {
   const { event } = detail;
@@ -473,17 +470,19 @@ export default function EventPurchasePanel({
 
   const effectivePromoError = promoSubmitError ?? pricing?.promoValidationError ?? undefined;
 
-  const showSurfaceOnMobile = Boolean(pricing || activeHold || holdFeedback);
+  if (!pricing && !activeHold && !holdFeedback) {
+    return null;
+  }
 
   return (
     <>
       <Surface
         elevation="low"
-        className={`min-w-0 space-y-5 p-4 sm:p-6 ${showSurfaceOnMobile ? "" : "hidden lg:block"}`}
+        className="ev-stage-enter min-w-0 space-y-5 p-4 sm:p-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 id="summary-heading" className="m-0 text-lg font-semibold text-[var(--ev-on-bg)]">
-            Resumen de reserva
+            Resumen
           </h2>
           {pricing?.isMixedCart ? <Chip tone="accent">Carrito mixto Mesa + General</Chip> : null}
         </div>
@@ -562,69 +561,7 @@ export default function EventPurchasePanel({
           </div>
         ) : null}
 
-        {!pricing ? (
-          <div className="space-y-4">
-            <div className="space-y-1 border-b border-[var(--ev-outline-variant)] pb-4">
-              <span className="text-xs text-[var(--ev-muted)]">
-                {isPast ? "Evento finalizado" : event.minPriceCents <= 0 ? "Acceso" : "Desde"}
-              </span>
-              <p className="ev-tabular m-0 text-2xl font-semibold tracking-tight text-[var(--ev-on-bg)]">
-                {event.minPriceCents <= 0
-                  ? "Entrada libre"
-                  : formatMxnCents(cents(event.minPriceCents)).replace(".00", "")}
-              </p>
-              {!isPast ? (
-                <p className="m-0 text-xs text-[var(--ev-secondary)]">
-                  {event.minPriceCents <= 0
-                    ? "Registro sin costo · Acceso QR al instante"
-                    : "Precios MXN con IVA 16% desglosado · SPEI tarifa fija $7"}
-                </p>
-              ) : null}
-            </div>
-
-            {!isPast ? (
-              <div className="space-y-2.5">
-                <a
-                  href="#tickets-section"
-                  className="ev-btn inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-[var(--ev-primary)] px-5 py-3 text-sm font-semibold text-[var(--ev-on-primary)] no-underline hover:bg-[var(--ev-primary-hover)]"
-                >
-                  <span>Elegir boletos</span>
-                  <ArrowDown className="size-4" aria-hidden="true" />
-                </a>
-                {onOpenSeatMap ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onOpenSeatMap();
-                      document
-                        .getElementById("tickets-section")
-                        ?.scrollIntoView({ behavior: "smooth", block: "start" });
-                    }}
-                    className="ev-btn inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-4 py-2 text-xs font-medium text-[var(--ev-on-bg)] hover:bg-[var(--ev-surface-high)]"
-                  >
-                    <MapPin className="size-3.5 text-[var(--ev-muted)]" aria-hidden="true" />
-                    <span>Ver mapa de asientos</span>
-                  </button>
-                ) : null}
-              </div>
-            ) : (
-              <p className="m-0 text-xs leading-relaxed text-[var(--ev-secondary)]">
-                Las ventas para esta fecha cerraron. Revisa próximas fechas de {event.organizer.name}.
-              </p>
-            )}
-
-            <ul className="m-0 list-none space-y-1.5 border-t border-[var(--ev-outline-variant)] pt-3.5 p-0 text-xs text-[var(--ev-secondary)]">
-              <li className="flex items-center gap-2">
-                <span aria-hidden="true" className="size-1.5 shrink-0 rounded-[22%] bg-[var(--ev-brand-signal)]" />
-                <span>Cobro directo a {event.organizer.name}</span>
-              </li>
-              <li className="flex items-center gap-2">
-                <span aria-hidden="true" className="size-1.5 shrink-0 rounded-[22%] bg-[var(--ev-muted)]" />
-                <span>Boletos QR verificables sin conexión en puerta</span>
-              </li>
-            </ul>
-          </div>
-        ) : (
+        {!pricing ? null : (
           <div className="space-y-5">
             {detail.promoRules.length > 0 ? (
               <form onSubmit={handleApplyPromo} noValidate className="space-y-2.5">
@@ -812,10 +749,10 @@ export default function EventPurchasePanel({
         )}
       </Surface>
 
-      {/* Barra fija inferior móvil en zona de pulgar (`StickyActionBar`, >= 44px y safe-area) */}
+      {/* Barra fija inferior móvil — solo al seleccionar boletos o tener reserva activa */}
       <div className="lg:hidden">
         <StickyActionBar
-          open={!isPast}
+          open={!isPast && Boolean(pricing || activeHold)}
           ariaLabel="Resumen rápido de reserva móvil"
           summary={
             activeHold ? (
@@ -832,8 +769,7 @@ export default function EventPurchasePanel({
             ) : pricing ? (
               <div className="min-w-0">
                 <p className="m-0 text-xs text-[var(--ev-secondary)]">
-                  {pricing.totalQty} {pricing.totalQty === 1 ? "lugar" : "lugares"}
-                  {pricing.isMixedCart ? " · Mixto" : ""}
+                  {pricing.totalQty} {pricing.totalQty === 1 ? "boleto" : "boletos"}
                 </p>
                 <p className="m-0 text-base font-bold text-[var(--ev-on-bg)]">
                   <SlotText
@@ -847,18 +783,7 @@ export default function EventPurchasePanel({
                   />
                 </p>
               </div>
-            ) : (
-              <div className="min-w-0">
-                <p className="m-0 text-xs text-[var(--ev-secondary)]">
-                  {event.minPriceCents <= 0 ? "Registro sin costo" : "Desde"}
-                </p>
-                <p className="ev-tabular m-0 text-base font-bold text-[var(--ev-on-bg)]">
-                  {event.minPriceCents <= 0
-                    ? "Entrada libre"
-                    : formatMxnCents(cents(event.minPriceCents)).replace(".00", "")}
-                </p>
-              </div>
-            )
+            ) : null
           }
           action={
             activeHold ? (
@@ -892,28 +817,16 @@ export default function EventPurchasePanel({
               >
                 {isFreeOrder ? "Reservar gratis" : "Reservar (10 min)"}
               </Button>
-            ) : (
-              <a
-                href="#tickets-section"
-                className="ev-btn inline-flex min-h-11 items-center gap-1.5 rounded-full bg-[var(--ev-primary)] px-4.5 py-2.5 text-sm font-semibold text-[var(--ev-on-primary)] no-underline hover:bg-[var(--ev-primary-hover)]"
-              >
-                <span>Elegir boletos</span>
-                <ArrowDown className="size-3.5" aria-hidden="true" />
-              </a>
-            )
+            ) : null
           }
           footnote={
             activeHold
               ? orderCompletedCode
-                ? "Boletos QR emitidos y listos en Mis boletos"
-                : "Tus lugares están protegidos · Completa tu pago"
+                ? "Boletos listos en Mis boletos"
+                : "Completa tu pago antes de 00:00"
               : pricing && pricing.potentialSpeiSavingsCents > 0n && method === "spei"
-                ? `Ahorras ${formatMxnCents(pricing.potentialSpeiSavingsCents)} pagando con SPEI`
-                : pricing
-                  ? "Reserva garantizada 10 min · Cero cargos ocultos"
-                  : event.minPriceCents <= 0
-                    ? "Acceso QR verificado sin señal · Sin comisiones"
-                    : "Cobro directo al organizador · SPEI $7 fijo"
+                ? `Ahorras ${formatMxnCents(pricing.potentialSpeiSavingsCents)} con SPEI`
+                : undefined
           }
         />
       </div>

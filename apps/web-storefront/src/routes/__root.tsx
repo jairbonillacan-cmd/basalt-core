@@ -84,21 +84,17 @@ const FOOTER_COLUMNS = [
     links: [
       { label: "Explorar shows", href: "/" },
       { label: "Mis boletos", href: "/tickets" },
-      { label: "Iniciar sesión", href: "/login" },
-      { label: "Tarifas transparentes", href: "/fees" },
-      { label: "Ahorro SPEI", href: "/fees#benchmarks" },
+      { label: "Tarifas", href: "/fees" },
     ],
   },
   {
     title: "Organizadores",
     links: [
       { label: "Promoter Studio", href: STUDIO_URL, external: true },
-      { label: "Cobro directo no custodio", href: "/fees#profeco-faq" },
-      { label: "Cumplimiento PROFECO", href: "/fees#profeco-faq" },
     ],
   },
   {
-    title: "Legal y Privacidad",
+    title: "Legal",
     links: [
       { label: "Aviso de Privacidad (LFPDPPP)", href: "/privacy" },
       { label: "Términos de uso", href: "/terms" },
@@ -302,11 +298,6 @@ function StorefrontRootLayout() {
                 </svg>
               </button>
             }
-            promoCta={{
-              prefix: "Sin cargos ocultos ·",
-              label: "Simular tarifas",
-              href: "/fees",
-            }}
           />
 
           <div className="mx-auto flex w-full max-w-[82rem] flex-1 flex-col gap-10 px-4 pt-5 pb-10 sm:px-6 sm:pt-6 lg:px-8">
@@ -317,12 +308,7 @@ function StorefrontRootLayout() {
             <SiteFooter
               showPoweredBy
               columns={FOOTER_COLUMNS}
-              promoterCta={{
-                prefix: "¿Organizas shows en México?",
-                label: "Abre Promoter Studio",
-                href: STUDIO_URL,
-              }}
-              copyright="© 2026 eventos.now · Cobro directo no custodio · México"
+              copyright="© 2026 eventos.now"
             />
           </div>
         </div>

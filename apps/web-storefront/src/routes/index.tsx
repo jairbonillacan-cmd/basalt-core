@@ -1,5 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { cents, formatMxnCents } from "@eventos/ticketing-domain/money";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import {
   Chip,
   PosterCard,
@@ -8,7 +7,7 @@ import {
   type SearchOption,
 } from "@eventos/ui";
 import { Calendar, ChevronRight, Ticket, TrendingUp } from "lucide-react";
-import { Suspense, lazy, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { Suspense, lazy, useMemo, useState } from "react";
 import {
   ACTIVE_STOREFRONT_EVENTS,
   FILTER_PANEL_GROUPS,
@@ -19,7 +18,6 @@ import {
 import { getMxCitySynonyms, getMxEventKeywords } from "../features/search/client";
 import { useInstantSearch } from "../features/search/useInstantSearch";
 
-const EventQuickPreview = lazy(() => import("../components/EventQuickPreview"));
 const CatalogEmptyState = lazy(() => import("../components/CatalogEmptyState"));
 const HomeSeoDirectory = lazy(() => import("../components/HomeSeoDirectory"));
 const HomeFilterPanel = lazy(() => import("../components/HomeFilterPanel"));
@@ -38,7 +36,7 @@ export const Route = createFileRoute("/")({
       {
         name: "description",
         content:
-          "Descubre conciertos, clubes, festivales y comedia en México. Compra en segundos con precios transparentes MXN, ahorro SPEI y boletos QR verificados.",
+          "Descubre conciertos, clubes, festivales y comedia en México. Boletos digitales en segundos.",
       },
     ],
     links: [{ rel: "canonical", href: `${SITE_ORIGIN}/` }],
@@ -46,22 +44,11 @@ export const Route = createFileRoute("/")({
   component: StorefrontHomePage,
 });
 
-function formatStartingPrice(minPriceCents: number): string {
-  if (minPriceCents <= 0) return "Entrada libre";
-  return `Desde ${formatMxnCents(cents(minPriceCents)).replace(".00", "")}`;
-}
-
 function StorefrontHomePage() {
+  const navigate = useNavigate();
   const [query, setQuery] = useState("");
   const [activeFilter, setActiveFilter] = useState("all");
   const [showPast, setShowPast] = useState(false);
-  const [selectedEvent, setSelectedEvent] = useState<StorefrontEvent | null>(null);
-  const [originEl, setOriginEl] = useState<HTMLElement | null>(null);
-
-  const openPreview = (event: StorefrontEvent, e?: ReactMouseEvent<HTMLElement>) => {
-    setOriginEl(e?.currentTarget ?? null);
-    setSelectedEvent(event);
-  };
 
   const upcomingEvents = ACTIVE_STOREFRONT_EVENTS;
 
@@ -77,11 +64,6 @@ function StorefrontHomePage() {
       subtitle: `${ev.dateLabel} · ${ev.venue.name} · ${ev.city}`,
       group: "Próximos shows",
       keywords: getMxEventKeywords(ev),
-      trailing: (
-        <span className="ev-tabular text-xs text-[var(--ev-muted)]">
-          {formatStartingPrice(ev.minPriceCents)}
-        </span>
-      ),
       event: ev,
     }));
     const cityOpts: EventSearchOption[] = QUICK_FILTER_PILLS.filter((p) =>
@@ -89,7 +71,7 @@ function StorefrontHomePage() {
     ).map((pill) => ({
       id: pill.id,
       title: pill.label,
-      subtitle: `${pill.count ?? 0} ${pill.count === 1 ? "show próximo" : "shows próximos"}`,
+      subtitle: `${pill.count ?? 0} ${pill.count === 1 ? "show" : "shows"}`,
       group: "Ciudades",
       keywords: [pill.label, ...getMxCitySynonyms(pill.id.slice(5))],
       filterId: pill.id,
@@ -157,7 +139,7 @@ function StorefrontHomePage() {
     <div className="space-y-8 pb-4">
       <h1 className="ev-sr-only">Cartelera de eventos y boletos en México — eventos.now</h1>
 
-      {/* Barra utilitaria de descubrimiento (SearchBar '/' + FilterPanel + Chips rápidos) */}
+      {/* Barra de búsqueda + chips rápidos */}
       <section aria-label="Buscar y filtrar cartelera" className="space-y-3 border-b border-[var(--ev-outline-variant)] pb-5">
         <div className="mx-auto w-full max-w-2xl">
           <SearchBar
@@ -165,12 +147,12 @@ function StorefrontHomePage() {
             onChange={setQuery}
             options={searchOptions}
             globalShortcut
-            placeholder="Buscar show, recinto, ciudad o artista"
+            placeholder="Buscar show, lugar o artista..."
             label="Buscar eventos en México"
             emptyMessage="No encontramos shows con esa búsqueda"
             onSelect={(opt) => {
               if (opt.event) {
-                openPreview(opt.event);
+                void navigate({ to: "/e/$slug", params: { slug: opt.event.slug } });
               } else if (opt.filterId) {
                 setActiveFilter(opt.filterId);
                 setQuery("");
@@ -192,7 +174,6 @@ function StorefrontHomePage() {
           </p>
         </div>
 
-        {/* Riel horizontal de accesos rápidos (monocromo invertido activo, cero morado) */}
         <div
           role="region"
           tabIndex={0}
@@ -251,11 +232,10 @@ function StorefrontHomePage() {
                 {filteredEvents.length} {filteredEvents.length === 1 ? "show" : "shows"}
               </span>
             </div>
-
             <button
               type="button"
               onClick={resetFilters}
-              className="ev-btn min-h-11 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-3.5 text-xs font-medium text-[var(--ev-on-bg)] sm:min-h-9"
+              className="ev-btn min-h-11 shrink-0 rounded-full border border-[var(--ev-outline-variant)] bg-[var(--ev-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--ev-on-bg)] sm:min-h-9"
             >
               Ver toda la cartelera
             </button>
@@ -274,13 +254,12 @@ function StorefrontHomePage() {
                   dateLabel={ev.dateLabel}
                   venue={ev.venue.name}
                   city={ev.city}
-                  priceLabel={formatStartingPrice(ev.minPriceCents)}
-                  isFree={ev.minPriceCents <= 0}
                   imageSrc={ev.imageSrc}
                   imageAlt={ev.imageAlt}
                   aspect="portrait"
                   captionPlacement="below"
                   accentColor={ev.accentColor}
+                  href={`/e/${ev.slug}`}
                   topRightBadge={
                     ev.statusLabel ? (
                       <Chip
@@ -291,7 +270,6 @@ function StorefrontHomePage() {
                       </Chip>
                     ) : undefined
                   }
-                  onClick={(e) => openPreview(ev, e)}
                 />
               ))}
             </div>
@@ -299,7 +277,7 @@ function StorefrontHomePage() {
         </section>
       ) : (
         <>
-          {/* Sección 1: Trending en México — Carrusel 16:9 con peek móvil y hover-tilt-glare en desktop */}
+          {/* Trending en México — Carrusel 16:9 */}
           <ScrollRail
             title="Trending en México"
             headingAs="h2"
@@ -318,8 +296,6 @@ function StorefrontHomePage() {
                   dateLabel={ev.dateLabel}
                   venue={ev.venue.name}
                   city={ev.city}
-                  priceLabel={formatStartingPrice(ev.minPriceCents)}
-                  isFree={ev.minPriceCents <= 0}
                   imageSrc={ev.imageSrc}
                   imageAlt={ev.imageAlt}
                   aspect="video"
@@ -327,6 +303,7 @@ function StorefrontHomePage() {
                   featured
                   priority={index < 2}
                   accentColor={ev.accentColor}
+                  href={`/e/${ev.slug}`}
                   topRightBadge={
                     ev.statusLabel ? (
                       <Chip
@@ -337,13 +314,12 @@ function StorefrontHomePage() {
                       </Chip>
                     ) : undefined
                   }
-                  onClick={(e) => openPreview(ev, e)}
                 />
               </div>
             ))}
           </ScrollRail>
 
-          {/* Sección 2: Esta semana en México — Grilla editorial 4:5 (2 cols móvil / 5 cols desktop) */}
+          {/* Esta semana en México — Grilla 4:5 */}
           <section aria-labelledby="this-week-heading" className="min-w-0 space-y-4">
             <div className="flex items-center justify-between gap-3">
               <div className="flex min-w-0 items-center gap-2">
@@ -374,13 +350,12 @@ function StorefrontHomePage() {
                   dateLabel={ev.dateLabel}
                   venue={ev.venue.name}
                   city={ev.city}
-                  priceLabel={formatStartingPrice(ev.minPriceCents)}
-                  isFree={ev.minPriceCents <= 0}
                   imageSrc={ev.imageSrc}
                   imageAlt={ev.imageAlt}
                   aspect="portrait"
                   captionPlacement="below"
                   accentColor={ev.accentColor}
+                  href={`/e/${ev.slug}`}
                   topRightBadge={
                     ev.statusLabel ? (
                       <Chip
@@ -391,13 +366,12 @@ function StorefrontHomePage() {
                       </Chip>
                     ) : undefined
                   }
-                  onClick={(e) => openPreview(ev, e)}
                 />
               ))}
             </div>
           </section>
 
-          {/* Sección 3: Próximos shows + archivo histórico */}
+          {/* Próximos shows + archivo histórico */}
           <section aria-labelledby="upcoming-heading" className="min-w-0 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex min-w-0 items-center gap-2">
@@ -408,9 +382,6 @@ function StorefrontHomePage() {
                 >
                   Próximos shows
                 </h2>
-                <span className="hidden text-[0.8125rem] text-[var(--ev-muted)] sm:inline">
-                  · Dic 2026 – Ene 2027
-                </span>
               </div>
 
               <button
@@ -435,24 +406,19 @@ function StorefrontHomePage() {
                   dateLabel={ev.dateLabel}
                   venue={ev.venue.name}
                   city={ev.city}
-                  priceLabel={formatStartingPrice(ev.minPriceCents)}
-                  isFree={ev.minPriceCents <= 0}
                   imageSrc={ev.imageSrc}
                   imageAlt={ev.imageAlt}
                   aspect="portrait"
                   captionPlacement="below"
                   accentColor={ev.accentColor}
-                  onClick={(e) => openPreview(ev, e)}
+                  href={`/e/${ev.slug}`}
                 />
               ))}
             </div>
 
             {showPast ? (
               <div className="ev-stage-enter space-y-3 pt-4">
-                <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">
-                  Archivo reciente · Eventos finalizados
-                </p>
-                <div className="grid grid-cols-2 gap-3.5 opacity-75 sm:grid-cols-3 sm:gap-5 lg:grid-cols-5">
+                <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 sm:gap-5 lg:grid-cols-5">
                   {pastEvents.map((ev) => (
                     <PosterCard
                       key={ev.id}
@@ -465,7 +431,7 @@ function StorefrontHomePage() {
                       aspect="portrait"
                       captionPlacement="below"
                       accentColor={ev.accentColor}
-                      onClick={(e) => openPreview(ev, e)}
+                      href={`/e/${ev.slug}`}
                     />
                   ))}
                 </div>
@@ -475,21 +441,10 @@ function StorefrontHomePage() {
         </>
       )}
 
-      {/* Directorio SEO multi-tab con enlaces crawlables canónicos (paridad shows.link + RF-01) */}
+      {/* Directorio SEO multi-tab */}
       <Suspense fallback={null}>
         <HomeSeoDirectory />
       </Suspense>
-
-      {/* Quick Preview táctil con físicas devand-ui (carga diferida bajo demanda al tocar un póster) */}
-      {selectedEvent ? (
-        <Suspense fallback={null}>
-          <EventQuickPreview
-            event={selectedEvent}
-            originEl={originEl}
-            onClose={() => setSelectedEvent(null)}
-          />
-        </Suspense>
-      ) : null}
     </div>
   );
 }

@@ -142,11 +142,10 @@ test.describe("@oleada4 — Editorial Polish, Legal Routes, OLED TrustTierBadge,
     );
     await expect(footer.getByRole("link", { name: /Términos de uso/i })).toHaveAttribute("href", "/terms");
 
-    // 2. Event detail: human timezone, deduplicated lightbox caption, single TrustTierBadge
+    // 2. Event detail: clean shows.link-style single column, deduplicated lightbox caption, no B2B badge slop
     await page.goto("/e/solaris-sessions-vinicola-el-marques", { waitUntil: "networkidle" });
-    await expect(page.getByText("Hora del Centro (CDMX)")).toBeVisible();
-    await expect(page.getByText(/Apartado 10 min/i)).toBeVisible();
-    await expect(page.getByText("TIER 3 · ESTABLECIDO")).toHaveCount(1);
+    await expect(page.getByText(/Presentado por/i)).toBeVisible();
+    await expect(page.getByText("TIER 3 · ESTABLECIDO")).toHaveCount(0);
 
     await page.getByRole("button", { name: /Ampliar flyer/i }).click();
     const lightboxDialog = page.locator("dialog[open]");

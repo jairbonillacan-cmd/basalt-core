@@ -38,20 +38,15 @@ test.describe("eventos.now — Discovery Home (/) E2E + WCAG 2.2 AA", () => {
       .analyze();
     expect(axeDesktop.violations).toEqual([]);
 
-    // Interacción 1: abrir Quick Preview desde un póster Trending y validar cálculo SPEI
-    await page.getByRole("button", { name: /Solaris Sessions/i }).first().click();
-    const dialog = page.locator("dialog[open]");
-    await expect(dialog).toBeVisible();
-    await expect(dialog.getByText(/Ahorras .* con SPEI/)).toBeVisible();
-    await page.screenshot({ path: "test-results/home-preview-modal.png" });
-    await dialog.getByRole("button", { name: "Cerrar", exact: true }).click();
-    await expect(dialog).toBeHidden();
-
-    // Interacción 2: filtrar por ciudad CDMX vía chip rápido
+    // Interacción 1: filtrar por ciudad CDMX vía chip rápido y regresar a toda la cartelera
     await page.getByRole("button", { name: "CDMX 3", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Ciudad de México" })).toBeVisible();
     await page.getByRole("button", { name: "Ver toda la cartelera" }).click();
     await expect(page.getByRole("heading", { name: "Trending en México" })).toBeVisible();
+
+    // Interacción 2: tocar póster Trending navega directo a /e/$slug (sin modal intermedio slop)
+    const solarisLink = page.getByRole("link", { name: /Solaris Sessions/i }).first();
+    await expect(solarisLink).toHaveAttribute("href", "/e/solaris-sessions-vinicola-el-marques");
 
     // Vista móvil 390×844: 0px overflow + WCAG 2.2 AA + screenshot
     await page.setViewportSize({ width: 390, height: 844 });

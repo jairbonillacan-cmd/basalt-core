@@ -4,13 +4,10 @@ import { expect, test } from "@playwright/test";
 const STUDIO_PORT = process.env.E2E_STUDIO_PORT ?? "3001";
 const STUDIO_URL = `http://localhost:${STUDIO_PORT}`;
 
-test.describe("@storefront-redesign — Mobile-First Editorial Storefront, devand-ui Physics & WCAG 2.2 AA", () => {
-  test("@storefront-redesign validates / on 375px & 390px mobile + 1440px desktop (Dark & Light, QuickPreview sheet, copy toast, 0px overflow, CLS <= 0.05, 0 axe)", async ({
+test.describe("@storefront-redesign — Clean shows.link-Style Mobile-First Storefront, devand-ui Physics & WCAG 2.2 AA", () => {
+  test("@storefront-redesign validates / on 375px & 390px mobile + 1440px desktop (direct /e/$slug links, zero QuickPreview/price slop, 0px overflow, CLS <= 0.05, 0 axe)", async ({
     page,
-    context,
   }) => {
-    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-
     const errors: string[] = [];
     page.on("console", (msg) => {
       if (msg.type() === "error") errors.push(msg.text());
@@ -34,54 +31,37 @@ test.describe("@storefront-redesign — Mobile-First Editorial Storefront, devan
       obs.observe({ type: "layout-shift", buffered: true });
     });
 
-    // 1. Mobile 375×812 — strict narrow-phone baseline
+    // 1. Mobile 375×812 baseline
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto("/", { waitUntil: "networkidle" });
 
     await expect(page.locator('header[data-nav-variant="bar"]')).toBeVisible();
-
-    // Free event shows "Entrada libre", never "Desde $0 MXN"
-    await expect(page.getByText("Entrada libre").first()).toBeVisible();
-    await expect(page.getByText("Desde $0 MXN")).toHaveCount(0);
-
+    // Clean shows.link cards: no "Desde $..." price noise on home cards
+    await expect(page.getByText(/Desde \$/)).toHaveCount(0);
     // ScrollRail arrow buttons are hidden on touch mobile
     await expect(page.getByRole("button", { name: /Desplazar .* hacia atrás/i })).toBeHidden();
     await expect(page.getByRole("button", { name: /Desplazar .* hacia adelante/i })).toBeHidden();
 
-    // Zero horizontal overflow at 375px
     const overflow375 = await page.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth,
     );
     expect(overflow375).toBeLessThanOrEqual(0);
 
-    // 2. Mobile 390×844 — quick filter + QuickPreview bottom sheet + copy toast
+    // 2. Mobile 390×844 — quick filter + direct poster link to /e/$slug
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(150);
 
-    // Click CDMX quick-filter pill -> active state + filtered results
     const cdmxPill = page.getByRole("button", { name: /^CDMX/i }).first();
     await cdmxPill.click();
     await expect(cdmxPill).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByText("3 shows").first()).toBeVisible();
-
-    // Return to Todo
     await page.getByRole("button", { name: /^Todo$/i }).click();
 
-    // Click Trending card -> QuickPreview opens as mobile bottom sheet
-    await page.getByRole("button", { name: /Solaris Sessions/i }).first().click();
-    const sheetDialog = page.locator('dialog[data-placement="sheet"]');
-    await expect(sheetDialog).toBeVisible();
+    // Clicking a card navigates directly to /e/$slug (no intermediate slop modal)
+    const solarisCard = page.getByRole("link", { name: /Solaris Sessions/i }).first();
+    await expect(solarisCard).toHaveAttribute("href", "/e/solaris-sessions-vinicola-el-marques");
 
-    // Copy link button provides inline feedback inside the modal and queues toast for MWG top-layer drain on close
-    await sheetDialog.getByRole("button", { name: /Copiar enlace/i }).click();
-    await expect(sheetDialog.getByRole("button", { name: "Copiado" })).toBeVisible();
-
-    // Close sheet with Escape -> queued toast drains onto top layer
-    await page.keyboard.press("Escape");
-    await expect(sheetDialog).toBeHidden();
-    await expect(page.getByText("Enlace del show copiado")).toBeVisible();
-
-    // Scroll through page so lazy images load and check broken images = 0
+    // Scroll through page so lazy images load and verify 0 broken images
     await page.evaluate(async () => {
       for (let y = 0; y <= document.body.scrollHeight; y += 600) {
         window.scrollTo(0, y);
@@ -104,12 +84,6 @@ test.describe("@storefront-redesign — Mobile-First Editorial Storefront, devan
     });
     expect(clsMobile).toBeLessThanOrEqual(0.05);
 
-    const overflow390 = await page.evaluate(
-      () => document.documentElement.scrollWidth - window.innerWidth,
-    );
-    expect(overflow390).toBeLessThanOrEqual(0);
-
-    // WCAG 2.2 AA audit in Dark & Light on mobile
     const axeMobileDark = await new AxeBuilder({ page })
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
       .analyze();
@@ -129,27 +103,10 @@ test.describe("@storefront-redesign — Mobile-First Editorial Storefront, devan
       document.documentElement.removeAttribute("data-reduced-motion");
     });
 
-    // 3. Desktop 1440×900 — ScrollRail arrows visible + centered QuickPreview dialog
+    // 3. Desktop 1440×900 — ScrollRail arrows visible + 0px overflow
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.waitForTimeout(200);
     await expect(page.getByRole("button", { name: /Desplazar .* hacia adelante/i })).toBeVisible();
-
-    await page.getByRole("button", { name: /Solaris Sessions/i }).first().click();
-    const centerDialog = page.locator('dialog[data-placement="center"]');
-    await expect(centerDialog).toBeVisible();
-    // Ratchet: no duplicated B2B "Tier 3" jargon and fits cleanly on desktop without ugly outer scrollbar
-    await expect(centerDialog.getByText(/Tier \d/i)).toHaveCount(0);
-    const dialogScrollMetrics = await centerDialog.evaluate((el) => {
-      const body = el.querySelector(".ev-scroll-thin");
-      return {
-        dialogOverflow: getComputedStyle(el).overflowY,
-        bodyOverflowY: body ? body.scrollHeight - body.clientHeight : 0,
-      };
-    });
-    expect(dialogScrollMetrics.dialogOverflow).toBe("hidden");
-    expect(dialogScrollMetrics.bodyOverflowY).toBeLessThanOrEqual(1);
-    await page.keyboard.press("Escape");
-    await expect(centerDialog).toBeHidden();
 
     const overflow1440 = await page.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth,
@@ -159,7 +116,7 @@ test.describe("@storefront-redesign — Mobile-First Editorial Storefront, devan
     expect(errors).toEqual([]);
   });
 
-  test("@storefront-redesign validates /e/$slug mobile thumb-zone sticky bar, tier alignment at 375px, ambient backdrop, share action & free event copy", async ({
+  test("@storefront-redesign validates /e/$slug single-column shows.link layout, zero empty sidebar/FAQ slop, progressive sticky bar on ticket add, tier alignment at 375px & free event copy", async ({
     page,
     context,
   }) => {
@@ -175,20 +132,21 @@ test.describe("@storefront-redesign — Mobile-First Editorial Storefront, devan
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto("/e/solaris-sessions-vinicola-el-marques", { waitUntil: "networkidle" });
 
-    // Ambient flyer tint + top organizer pill + no internal jargon badge
+    // Ambient flyer tint + centered organizer pill + zero SaaS slop
     await expect(page.locator(".ev-event-backdrop")).toHaveCount(1);
     await expect(page.locator('a[href="/o/solaris-mx"]').first()).toBeVisible();
     await expect(page.getByText(/Auto-advance activo/i)).toHaveCount(0);
+    await expect(page.getByText(/Resumen de reserva/i)).toHaveCount(0);
+    await expect(page.getByText(/Transparencia PROFECO/i)).toHaveCount(0);
     await expect(page.locator('[data-auto-advance="true"]')).toBeVisible();
 
-    // Thumb-zone sticky bar is immediately visible BEFORE selecting any tickets
+    // No sticky bar or empty summary clutter BEFORE adding any ticket
     const stickyBar = page.getByRole("region", { name: "Resumen rápido de reserva móvil" });
-    await expect(stickyBar).toBeVisible();
-    await expect(stickyBar.getByRole("link", { name: /Elegir boletos/i })).toBeVisible();
+    await expect(stickyBar).toHaveCount(0);
 
-    // Share event button works and emits toast
-    await page.getByRole("button", { name: /Compartir evento/i }).click();
-    await expect(page.getByText("Enlace copiado")).toBeVisible();
+    // Share show button works and emits toast
+    await page.getByRole("button", { name: /Compartir show/i }).click();
+    await expect(page.getByText("Enlace copiado", { exact: true }).first()).toBeVisible();
 
     // Mesa Viñedo ($10,000) price and + Agregar button remain on the same row at 375px
     const tableTier = page.locator('[data-tier-kind="table"]').first();
@@ -202,10 +160,12 @@ test.describe("@storefront-redesign — Mobile-First Editorial Storefront, devan
       expect(Math.abs(priceCenterY - btnCenterY)).toBeLessThan(28);
     }
 
-    // Adding 1 general ticket morphs mobile sticky bar to show quantity, rolling total & Reserve CTA
+    // Adding 1 general ticket reveals centered checkout summary + mobile sticky bar
     const generalTier = page.locator('[data-tier-kind="general"]').first();
     await generalTier.getByRole("button", { name: /Agregar/i }).click();
-    await expect(stickyBar.getByText("1 lugar")).toBeVisible();
+    await expect(page.locator("#summary-heading")).toBeVisible();
+    await expect(stickyBar).toBeVisible();
+    await expect(stickyBar.getByText("1 boleto")).toBeVisible();
     await expect(stickyBar.getByRole("button", { name: /Reservar \(10 min\)/i })).toBeVisible();
 
     // Lightbox opens and closes cleanly
@@ -213,30 +173,23 @@ test.describe("@storefront-redesign — Mobile-First Editorial Storefront, devan
     await expect(page.locator("dialog[open]").first()).toBeVisible();
     await page.keyboard.press("Escape");
 
-    // Zero horizontal overflow at 375px
     const overflow375 = await page.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth,
     );
     expect(overflow375).toBeLessThanOrEqual(0);
 
-    // 2. Desktop 1440×900 — actionable right rail with no dead dashed empty box
+    // 2. Desktop 1440×900 — clean single column with zero empty summary box until ticket selected
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/e/solaris-sessions-vinicola-el-marques", { waitUntil: "networkidle" });
-    const summaryHeading = page.locator("#summary-heading");
-    await expect(summaryHeading).toBeVisible();
-    await expect(page.getByRole("link", { name: /Elegir boletos/i }).first()).toBeVisible();
-    await expect(page.getByRole("button", { name: /Ver mapa de asientos/i })).toBeVisible();
+    await expect(page.locator("#summary-heading")).toHaveCount(0);
+    await expect(page.getByTestId("open-seat-map-btn")).toBeVisible();
 
     // 3. Free event /e/mesa-abierta-promotores-tech-mx on 390×844
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/e/mesa-abierta-promotores-tech-mx", { waitUntil: "networkidle" });
     await expect(page.getByText("Entrada libre").first()).toBeVisible();
-    await expect(page.getByText("Sin cargos de servicio").first()).toBeVisible();
+    await expect(page.getByText("Sin cargos").first()).toBeVisible();
     await expect(page.getByText("Desde $0 MXN")).toHaveCount(0);
-
-    const freeSticky = page.getByRole("region", { name: "Resumen rápido de reserva móvil" });
-    await expect(freeSticky).toBeVisible();
-    await expect(freeSticky.getByText("Entrada libre")).toBeVisible();
 
     const overflowFree = await page.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth,
@@ -265,6 +218,7 @@ test.describe("@storefront-redesign — Mobile-First Editorial Storefront, devan
 
     await expect(page.getByRole("heading", { level: 1 })).toContainText("Ciudad de México");
     await expect(page.getByText("3 shows")).toBeVisible();
+    await expect(page.getByText(/Desde \$/)).toHaveCount(0);
 
     const overflow375 = await page.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth,

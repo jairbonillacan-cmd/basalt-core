@@ -1,36 +1,22 @@
 /**
- * F1-009 (🟡 Tier Amarillo) — Perfil Público Link-in-Bio de Organizador `/o/{slug}`.
- * Compuesto con primitivos oficiales `@eventos/ui` Brand v2.2.0 (OLED `#000000` + Alabastro + Signal Green <=5%):
- * `Avatar`, `Breadcrumb`, `Button`, `Chip`, `PosterCard`, `SocialLinkPill`, `Surface`, `TrustTierBadge`.
- *
- * - Cero layout shift (CLS = 0.00): pósteres `4:5` con `width`/`height` fijos, `priority` en el primer card LCP,
- *   `<Button asyncState>` con grilla superpuesta para "Compartir perfil".
- * - Resiliencia worst-case (`break-ui`): `min-w-0`, `shrink-0` en avatares/badges, `[overflow-wrap:anywhere]`,
- *   pluralización exacta y enlaces sociales estrictamente `https://`.
+ * Perfil Público de Organizador `/o/{slug}` — diseño limpio estilo shows.link bajo Brand v2.2.0.
  */
 
-import { cents, formatMxnCents } from "@eventos/ticketing-domain/money";
 import {
   Avatar,
-  Breadcrumb,
   Button,
   Chip,
   PosterCard,
   SocialLinkPill,
-  Surface,
   TrustTierBadge,
 } from "@eventos/ui";
-import { Calendar, MapPin, Share2 } from "lucide-react";
+import { Calendar, Share2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { sanitizeHttpsUrl, type PublicOrganizerProfile } from "./org-data";
 
 interface OrgProfileViewProps {
   readonly org: PublicOrganizerProfile;
   readonly origin: string;
-}
-
-function formatFromPrice(minPriceCents: number): string {
-  return `Desde ${formatMxnCents(cents(minPriceCents)).replace(".00", "")}`;
 }
 
 export function OrgProfileView({ org, origin }: OrgProfileViewProps) {
@@ -47,8 +33,7 @@ export function OrgProfileView({ org, origin }: OrgProfileViewProps) {
 
   const canonicalProfileUrl = `${origin}/o/${org.slug}`;
   const upcomingCount = org.upcomingEvents.length;
-  const featuredEvent = org.upcomingEvents[0] ?? null;
-
+  const totalShows = upcomingCount + org.pastEventsCount;
   const validatedSocials = org.socials.filter((item) => sanitizeHttpsUrl(item.url) !== null);
 
   const handleCopyProfileLink = async () => {
@@ -57,7 +42,7 @@ export function OrgProfileView({ org, origin }: OrgProfileViewProps) {
         await navigator.clipboard.writeText(canonicalProfileUrl);
       }
     } catch {
-      // Silencioso en entornos sin permisos de portapapeles
+      // Silencioso si no hay permisos
     }
     setCopyState("success");
     if (copyTimerRef.current !== null) {
@@ -69,231 +54,149 @@ export function OrgProfileView({ org, origin }: OrgProfileViewProps) {
   };
 
   return (
-    <div className="min-w-0 space-y-8 pb-8">
-      <Breadcrumb
-        items={[
-          { label: "Cartelera", href: "/" },
-          { label: org.city, href: `/${org.citySlug}` },
-          { label: org.name },
-        ]}
-      />
-
-      {/* Cabecera Link-in-Bio estilo OLED v2.2.0 */}
-      <Surface elevation="lowest" className="min-w-0 p-5 sm:p-7">
-        <div className="grid min-w-0 items-start gap-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,0.65fr)]">
-          <div className="min-w-0 space-y-4">
-            <div className="flex min-w-0 items-start gap-4">
-              <Avatar
-                name={org.name}
-                size="xl"
-                shape="squircle"
-                className="shrink-0"
-              />
-              <div className="min-w-0 flex-1 space-y-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Chip
-                    tone="neutral"
-                    icon={<MapPin className="size-3" aria-hidden="true" />}
-                  >
-                    {org.city}
-                  </Chip>
-                  {upcomingCount > 0 ? (
-                    <Chip liveDot tone="live">
-                      {upcomingCount === 1
-                        ? "1 show próximo"
-                        : `${upcomingCount} shows próximos`}
-                    </Chip>
-                  ) : null}
+    <div className="mx-auto w-full max-w-3xl min-w-0 space-y-8 pb-8">
+      {/* Cabecera minimalista centrada */}
+      <header className="space-y-5 border-b border-[var(--ev-outline-variant)] pb-6">
+        <div className="flex min-w-0 items-start gap-4">
+          <Avatar name={org.name} size="xl" shape="squircle" className="shrink-0" />
+          <div className="min-w-0 flex-1 space-y-2">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="m-0 min-w-0 [overflow-wrap:anywhere] text-2xl leading-tight font-bold tracking-[-0.03em] text-[var(--ev-on-bg)] sm:text-3xl">
+                {org.name}
+              </h1>
+              <div data-testid="org-trust-tier-badge" className="inline-flex">
+                <div className="inline-flex rounded-full bg-[var(--ev-surface-high)]">
+                  <TrustTierBadge tier={org.trustTier} variant="pill" className="!bg-[var(--ev-surface-high)] !text-[var(--ev-on-bg)] !border-[var(--ev-outline-variant)]" />
                 </div>
-
-                <h1 className="m-0 min-w-0 [overflow-wrap:anywhere] text-2xl leading-tight font-bold tracking-[-0.03em] text-[var(--ev-on-bg)] sm:text-3xl">
-                  {org.name}
-                </h1>
-
-                <p className="ev-tabular m-0 truncate text-xs text-[var(--ev-muted)]">
-                  eventos.now/o/{org.slug}
-                </p>
               </div>
             </div>
 
-            <p
-              className="m-0 max-w-2xl [overflow-wrap:anywhere] text-sm leading-relaxed text-[var(--ev-secondary)] sm:text-[0.9375rem]"
-              style={{ textWrap: "pretty" }}
-            >
-              {org.bio}
-            </p>
-
-            {/* Enlaces sociales estrictamente https:// y acciones primarias */}
-            <div className="flex flex-wrap items-center gap-2.5 pt-1">
-              {featuredEvent ? (
-                <a
-                  href={`/e/${featuredEvent.slug}`}
-                  className="ev-btn inline-flex min-h-11 items-center justify-center rounded-full bg-[var(--ev-primary)] px-5 py-2.5 text-sm font-semibold text-[var(--ev-on-primary)] no-underline shadow-[var(--ev-shadow-xs)]"
-                >
-                  Ver próximo show
-                </a>
-              ) : null}
-
-              <Button
-                variant="surface"
-                size="md"
-                shape="pill"
-                asyncState={copyState}
-                successText="Enlace copiado"
-                leftIcon={<Share2 className="size-3.5" aria-hidden="true" />}
-                onClick={() => {
-                  void handleCopyProfileLink();
-                }}
-              >
-                Compartir perfil
-              </Button>
-
-              {validatedSocials.length > 0 ? (
-                <nav
-                  aria-label={`Enlaces oficiales de ${org.name}`}
-                  className="flex min-w-0 flex-wrap items-center gap-2"
-                >
-                  {validatedSocials.map((social) => (
-                    <SocialLinkPill
-                      key={social.id}
-                      label={social.label}
-                      href={social.url}
-                      className="min-h-9"
-                    />
-                  ))}
-                </nav>
-              ) : null}
+            <div className="ev-tabular flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-[var(--ev-secondary)]">
+              <span>
+                <strong className="font-semibold text-[var(--ev-on-bg)]">{totalShows}</strong> shows
+              </span>
+              <span>{org.city}</span>
             </div>
-          </div>
-
-          {/* Bloque derecho: Trust Tier oficial (único badge sin duplicidad) + métricas tabulares */}
-          <div className="min-w-0 space-y-3">
-            <div data-testid="org-trust-tier-badge">
-              <TrustTierBadge tier={org.trustTier} variant="card" />
-            </div>
-
-            <dl className="m-0 grid grid-cols-3 gap-2 rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)] p-3.5">
-              <div className="min-w-0">
-                <dt className="truncate text-[0.6875rem] font-medium text-[var(--ev-secondary)]">
-                  Próximos
-                </dt>
-                <dd className="ev-tabular m-0 mt-0.5 text-base font-bold text-[var(--ev-on-bg)]">
-                  {upcomingCount}
-                </dd>
-              </div>
-              <div className="min-w-0">
-                <dt className="truncate text-[0.6875rem] font-medium text-[var(--ev-secondary)]">
-                  Pasados
-                </dt>
-                <dd className="ev-tabular m-0 mt-0.5 text-base font-bold text-[var(--ev-on-bg)]">
-                  {org.pastEventsCount}
-                </dd>
-              </div>
-              <div className="min-w-0">
-                <dt className="truncate text-[0.6875rem] font-medium text-[var(--ev-secondary)]">
-                  Plaza
-                </dt>
-                <dd className="m-0 mt-0.5 truncate text-sm font-semibold text-[var(--ev-on-bg)]">
-                  {org.city}
-                </dd>
-              </div>
-            </dl>
           </div>
         </div>
-      </Surface>
 
-      {/* Próximos shows con acceso directo a cada /e/{slug} */}
-      <section aria-labelledby="org-upcoming-heading" className="min-w-0 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-2">
-            <Calendar className="size-4 shrink-0 text-[var(--ev-accent)]" aria-hidden="true" />
-            <h2
-              id="org-upcoming-heading"
-              className="m-0 text-lg font-semibold tracking-[-0.02em] text-[var(--ev-on-bg)] sm:text-xl"
+        <div className="flex flex-wrap items-center gap-2">
+          {validatedSocials.length > 0 ? (
+            <nav
+              aria-label={`Enlaces oficiales de ${org.name}`}
+              className="flex min-w-0 flex-wrap items-center gap-2"
             >
-              Próximos shows
-            </h2>
-            <span className="ev-tabular shrink-0 text-xs text-[var(--ev-muted)]">
-              {upcomingCount} {upcomingCount === 1 ? "evento" : "eventos"}
-            </span>
-          </div>
+              {validatedSocials.map((social) => (
+                <SocialLinkPill
+                  key={social.id}
+                  label={social.label}
+                  href={social.url}
+                  className="min-h-10 sm:min-h-9"
+                />
+              ))}
+            </nav>
+          ) : null}
+
+          <Button
+            variant="surface"
+            size="sm"
+            shape="pill"
+            asyncState={copyState}
+            successText="Copiado"
+            leftIcon={<Share2 className="size-3.5" aria-hidden="true" />}
+            onClick={() => {
+              void handleCopyProfileLink();
+            }}
+          >
+            Compartir
+          </Button>
+        </div>
+
+        {org.bio ? (
+          <p
+            className="m-0 max-w-xl [overflow-wrap:anywhere] text-sm leading-relaxed text-[var(--ev-secondary)]"
+            style={{ textWrap: "pretty" }}
+          >
+            {org.bio}
+          </p>
+        ) : null}
+      </header>
+
+      {/* Próximos shows */}
+      <section aria-labelledby="org-upcoming-heading" className="min-w-0 space-y-4">
+        <div className="flex items-center gap-2">
+          <Calendar className="size-4 shrink-0 text-[var(--ev-muted)]" aria-hidden="true" />
+          <h2
+            id="org-upcoming-heading"
+            className="m-0 text-lg font-semibold tracking-[-0.02em] text-[var(--ev-on-bg)]"
+          >
+            Próximos shows
+          </h2>
         </div>
 
         {upcomingCount === 0 ? (
-          <Surface elevation="low" className="p-6 text-center">
-            <p className="m-0 text-sm text-[var(--ev-secondary)]">
-              {org.name} aún no tiene fechas próximas publicadas.
+          <div className="rounded-[var(--ev-radius-lg)] border border-dashed border-[var(--ev-outline-variant)] p-8 text-center">
+            <p className="m-0 text-sm text-[var(--ev-muted)]">
+              No hay shows programados por el momento.
             </p>
-          </Surface>
+          </div>
         ) : (
-          <div className="grid min-w-0 grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="ev-stagger-grid grid min-w-0 grid-cols-2 gap-3.5 sm:grid-cols-3 sm:gap-5">
             {org.upcomingEvents.map((ev, index) => (
-              <div key={ev.id} className="min-w-0 space-y-1.5">
-                <PosterCard
-                  title={ev.title}
-                  dateLabel={ev.dateLabel}
-                  venue={ev.venue.name}
-                  city={ev.city}
-                  imageSrc={ev.imageSrc}
-                  imageAlt={ev.imageAlt}
-                  aspect="portrait"
-                  captionPlacement="below"
-                  accentColor={ev.accentColor}
-                  priority={index === 0}
-                  href={`/e/${ev.slug}`}
-                  topRightBadge={
-                    ev.statusLabel ? (
-                      <Chip
-                        liveDot={ev.statusTag === "live"}
-                        tone={ev.statusTag === "live" ? "live" : "neutral"}
-                      >
-                        {ev.statusLabel}
-                      </Chip>
-                    ) : undefined
-                  }
-                />
-                <p className="ev-tabular m-0 px-0.5 text-xs font-medium text-[var(--ev-muted)]">
-                  {formatFromPrice(ev.minPriceCents)}
-                </p>
-              </div>
+              <PosterCard
+                key={ev.id}
+                title={ev.title}
+                dateLabel={ev.dateLabel}
+                venue={ev.venue.name}
+                city={ev.city}
+                imageSrc={ev.imageSrc}
+                imageAlt={ev.imageAlt}
+                aspect="portrait"
+                captionPlacement="below"
+                accentColor={ev.accentColor}
+                priority={index === 0}
+                href={`/e/${ev.slug}`}
+                topRightBadge={
+                  ev.statusLabel ? (
+                    <Chip
+                      liveDot={ev.statusTag === "live"}
+                      tone={ev.statusTag === "live" ? "live" : "neutral"}
+                    >
+                      {ev.statusLabel}
+                    </Chip>
+                  ) : undefined
+                }
+              />
             ))}
           </div>
         )}
       </section>
 
-      {/* Ediciones anteriores (crawlable SEO sin ocultar contenido) */}
+      {/* Shows pasados */}
       {org.pastEvents.length > 0 ? (
         <section aria-labelledby="org-past-heading" className="min-w-0 space-y-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2
-              id="org-past-heading"
-              className="m-0 text-base font-semibold tracking-[-0.02em] text-[var(--ev-on-bg)] sm:text-lg"
-            >
-              Ediciones anteriores
-            </h2>
-            <span className="ev-tabular text-xs text-[var(--ev-muted)]">
-              {org.pastEvents.length}{" "}
-              {org.pastEvents.length === 1 ? "edición" : "ediciones"}
-            </span>
-          </div>
+          <h2
+            id="org-past-heading"
+            className="m-0 text-base font-semibold tracking-[-0.02em] text-[var(--ev-muted)]"
+          >
+            Shows pasados
+          </h2>
 
-          <div className="grid min-w-0 grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid min-w-0 grid-cols-2 gap-3.5 sm:grid-cols-3 sm:gap-5">
             {org.pastEvents.map((ev) => (
-              <div key={ev.id} className="min-w-0">
-                <PosterCard
-                  title={ev.title}
-                  dateLabel={ev.dateLabel}
-                  venue={ev.venue.name}
-                  city={ev.city}
-                  imageSrc={ev.imageSrc}
-                  imageAlt={ev.imageAlt}
-                  aspect="portrait"
-                  captionPlacement="below"
-                  accentColor={ev.accentColor}
-                  href={`/e/${ev.slug}`}
-                  topRightBadge={<Chip tone="neutral">Finalizado</Chip>}
-                />
-              </div>
+              <PosterCard
+                key={ev.id}
+                title={ev.title}
+                dateLabel={ev.dateLabel}
+                venue={ev.venue.name}
+                city={ev.city}
+                imageSrc={ev.imageSrc}
+                imageAlt={ev.imageAlt}
+                aspect="portrait"
+                captionPlacement="below"
+                accentColor={ev.accentColor}
+                href={`/e/${ev.slug}`}
+              />
             ))}
           </div>
         </section>
