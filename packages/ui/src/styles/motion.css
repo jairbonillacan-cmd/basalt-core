@@ -421,13 +421,18 @@ dialog.ev-dialog {
   box-shadow: var(--ev-shadow-lg);
   max-width: min(92vw, 34rem);
   width: 100%;
-  max-height: min(88svh, 46rem);
-  overflow: auto;
+  max-height: min(90svh, 48rem);
+  overflow: hidden;
   opacity: 0;
   transition-property: opacity, transform, filter, display, overlay;
   transition-duration: var(--ev-dur-exit);
   transition-timing-function: var(--ev-ease-out);
   transition-behavior: allow-discrete;
+}
+
+dialog.ev-dialog[open] {
+  display: flex;
+  flex-direction: column;
 }
 
 dialog.ev-dialog[data-anim="instant-kbd"] { transition-duration: 0ms; }
@@ -439,7 +444,7 @@ dialog.ev-dialog[data-placement="sheet"] {
   margin: 0 auto;
   max-width: min(100vw, 36rem);
   max-height: 85dvh;
-  overflow-y: auto;
+  overflow: hidden;
   overscroll-behavior: contain;
   border-bottom-left-radius: 0;
   border-bottom-right-radius: 0;

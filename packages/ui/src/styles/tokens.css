@@ -53,6 +53,8 @@
   --ev-outline: light-dark(#75777e, #7e8088);
   --ev-outline-variant: light-dark(oklch(0 0 0 / 0.09), oklch(1 0 0 / 0.11));
   --ev-outline-strong: light-dark(oklch(0 0 0 / 0.18), oklch(1 0 0 / 0.2));
+  --ev-scrollbar-thumb: light-dark(#767984, #636773);
+  --ev-scrollbar-track: transparent;
 
   /* Semánticos WCAG 2.2 AA (>= 4.5:1 incluso sobre tintes semánticos) */
   --ev-success: light-dark(#006d2c, #00c853);
@@ -202,6 +204,41 @@ html {
   text-rendering: optimizeLegibility;
   scroll-padding-bottom: calc(6rem + env(safe-area-inset-bottom, 0px));
   scroll-padding-top: calc(4.75rem + env(safe-area-inset-top, 0px));
+  scrollbar-width: thin;
+  scrollbar-color: var(--ev-scrollbar-thumb) var(--ev-scrollbar-track);
+}
+
+.ev-scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ev-scrollbar-thumb) var(--ev-scrollbar-track);
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --ev-scrollbar-thumb: light-dark(#000000, #ffffff);
+    --ev-scrollbar-track: light-dark(#ffffff, #000000);
+  }
+}
+
+@supports not (scrollbar-color: auto) {
+  html,
+  .ev-scroll-thin {
+    scrollbar-width: auto;
+  }
+  html::-webkit-scrollbar,
+  .ev-scroll-thin::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  html::-webkit-scrollbar-thumb,
+  .ev-scroll-thin::-webkit-scrollbar-thumb {
+    background: var(--ev-scrollbar-thumb);
+    border-radius: 9999px;
+  }
+  html::-webkit-scrollbar-track,
+  .ev-scroll-thin::-webkit-scrollbar-track {
+    background: var(--ev-scrollbar-track);
+  }
 }
 
 @media (pointer: fine) {

@@ -137,6 +137,17 @@ test.describe("@storefront-redesign — Mobile-First Editorial Storefront, devan
     await page.getByRole("button", { name: /Solaris Sessions/i }).first().click();
     const centerDialog = page.locator('dialog[data-placement="center"]');
     await expect(centerDialog).toBeVisible();
+    // Ratchet: no duplicated B2B "Tier 3" jargon and fits cleanly on desktop without ugly outer scrollbar
+    await expect(centerDialog.getByText(/Tier \d/i)).toHaveCount(0);
+    const dialogScrollMetrics = await centerDialog.evaluate((el) => {
+      const body = el.querySelector(".ev-scroll-thin");
+      return {
+        dialogOverflow: getComputedStyle(el).overflowY,
+        bodyOverflowY: body ? body.scrollHeight - body.clientHeight : 0,
+      };
+    });
+    expect(dialogScrollMetrics.dialogOverflow).toBe("hidden");
+    expect(dialogScrollMetrics.bodyOverflowY).toBeLessThanOrEqual(1);
     await page.keyboard.press("Escape");
     await expect(centerDialog).toBeHidden();
 

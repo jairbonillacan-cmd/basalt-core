@@ -14,13 +14,16 @@ export default function EventOrganizerSection({ detail }: EventOrganizerSectionP
       aria-labelledby="event-about-heading"
       className="min-w-0 space-y-5 border-t border-[var(--ev-outline-variant)] pt-6"
     >
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2
-          id="event-about-heading"
-          className="m-0 text-xl font-semibold tracking-[-0.02em] text-[var(--ev-on-bg)]"
-        >
-          Acerca del show
-        </h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h2
+            id="event-about-heading"
+            className="m-0 text-xl font-semibold tracking-[-0.02em] text-[var(--ev-on-bg)]"
+          >
+            Acerca del show
+          </h2>
+          <TrustTierBadge tier={event.organizer.trustTier} variant="pill" />
+        </div>
         <a
           href={`/o/${event.organizer.slug}`}
           className="inline-flex min-h-11 items-center text-xs font-medium text-[var(--ev-secondary)] no-underline hover:text-[var(--ev-on-bg)] sm:min-h-9"
@@ -48,8 +51,6 @@ export default function EventOrganizerSection({ detail }: EventOrganizerSectionP
           </div>
         </div>
       ) : null}
-
-      <TrustTierBadge tier={event.organizer.trustTier} variant="card" />
 
       <div className="space-y-2.5">
         <Details
