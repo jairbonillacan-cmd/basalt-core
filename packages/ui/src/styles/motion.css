@@ -822,13 +822,15 @@ progress.ev-progress:indeterminate { --ev-progress-anim: ev-progress-indet var(-
 }
 
 .ev-shimmer { position: relative; overflow: hidden; background-color: var(--ev-surface); }
-.ev-shimmer::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  transform: translateX(-100%);
-  background: linear-gradient(90deg, transparent 0%, var(--ev-subtle-bg) 50%, transparent 100%);
-  animation: ev-shimmer-sweep 1.5s linear infinite;
+@media (prefers-reduced-motion: no-preference) {
+  .ev-shimmer::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(90deg, transparent 0%, var(--ev-subtle-bg) 50%, transparent 100%);
+    animation: ev-shimmer-sweep 1.5s linear infinite;
+  }
 }
 @keyframes ev-shimmer-sweep { to { transform: translateX(100%); } }
 
@@ -837,15 +839,20 @@ progress.ev-progress:indeterminate { --ev-progress-anim: ev-progress-indet var(-
   color: transparent !important;
   user-select: none;
   border-radius: var(--ev-radius-xs);
-  background: linear-gradient(
-    90deg,
-    color-mix(in oklab, var(--ev-on-bg) 10%, var(--ev-surface-low)) 25%,
-    color-mix(in oklab, var(--ev-on-bg) 18%, var(--ev-surface-low)) 50%,
-    color-mix(in oklab, var(--ev-on-bg) 10%, var(--ev-surface-low)) 75%
-  ) !important;
-  background-size: 200% 100% !important;
-  animation: ev-skel-bg 1.5s ease-in-out infinite;
+  background-color: color-mix(in oklab, var(--ev-on-bg) 11%, var(--ev-surface-low)) !important;
   box-shadow: none !important;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ev-skeleton-host[aria-busy="true"] .ev-skel-target {
+    background-image: linear-gradient(
+      90deg,
+      color-mix(in oklab, var(--ev-on-bg) 10%, var(--ev-surface-low)) 25%,
+      color-mix(in oklab, var(--ev-on-bg) 18%, var(--ev-surface-low)) 50%,
+      color-mix(in oklab, var(--ev-on-bg) 10%, var(--ev-surface-low)) 75%
+    ) !important;
+    background-size: 200% 100% !important;
+    animation: ev-skel-bg 1.5s ease-in-out infinite;
+  }
 }
 @keyframes ev-skel-bg {
   from { background-position: 100% 0; }
@@ -1162,8 +1169,28 @@ input[type="range"].ev-slider::-moz-range-thumb { inline-size: var(--ev-slider-t
   75%, 100% { transform: scale(2); opacity: 0; }
 }
 
-/* --- 18. Reduced Motion real y Dual Mode simulado --- */
+/* --- 18. View Transitions Progresivos + Reduced Motion real y Dual Mode --- */
+@media (prefers-reduced-motion: no-preference) {
+  @view-transition {
+    navigation: auto;
+  }
+  ::view-transition { pointer-events: none; }
+  ::view-transition-group(*) {
+    animation-duration: var(--ev-dur-slow);
+    animation-timing-function: var(--ev-ease-out);
+  }
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: var(--ev-dur-fast);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
   .ev-flow-in, .ev-flow-in[data-flow-variant="scale"], .ev-stage-enter, .ev-stagger-grid > * { animation-name: ev-fade-only; animation-duration: 120ms; animation-delay: 0ms; }
   .ev-slot-enter-up, .ev-slot-enter-down, .ev-slot-exit-up, .ev-slot-exit-down { animation-duration: 1ms; animation-delay: 0ms; }
   .ev-field-box[data-error="true"], .ev-error-shake, .ev-checkbox-input[data-error="true"], .ev-ambient-blob-a, .ev-ambient-blob-b, .ev-shimmer::after, .ev-ripple-wave, .ev-spring-pop, .ev-pill-active, .ev-live-ping, .ev-skeleton-host[aria-busy="true"] .ev-skel-target { animation: none; }
@@ -1175,6 +1202,9 @@ input[type="range"].ev-slider::-moz-range-thumb { inline-size: var(--ev-slider-t
 :root[data-reduced-motion="true"] *,
 :root[data-motion="studio"] * {
   transition-duration: 0ms !important;
+}
+:root[data-motion="studio"] .ev-tilt-card::after {
+  display: none;
 }
 :root[data-reduced-motion="true"] :where(.ev-ambient-blob-a, .ev-ambient-blob-b, .ev-shimmer::after, .ev-live-ping, .ev-pill-active, .ev-skeleton-host[aria-busy="true"] .ev-skel-target),
 :root[data-motion="studio"] :where(.ev-ambient-blob-a, .ev-ambient-blob-b, .ev-live-ping, .ev-pill-active) {

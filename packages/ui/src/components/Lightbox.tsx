@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { X, ZoomIn, ZoomOut } from "lucide-react";
 import { cn } from "../utils/cn";
-import { runModalOpenAnimation } from "../utils/motion";
+import { runModalCloseAnimation, runModalOpenAnimation } from "../utils/motion";
 
 export interface LightboxProps {
   open: boolean;
@@ -29,7 +29,33 @@ export function Lightbox({
 }: LightboxProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
+  const closingRef = useRef(false);
   const [zoomed, setZoomed] = useState(false);
+
+  const requestClose = useCallback(() => {
+    const dialog = dialogRef.current;
+    if (!dialog || !dialog.open || closingRef.current) {
+      onClose();
+      return;
+    }
+    closingRef.current = true;
+    void runModalCloseAnimation(dialog, frameRef.current, {
+      animation: originEl ? "flip-morph" : "fade-scale",
+      originEl,
+    })
+      .finally(() => {
+        if (dialog.open) dialog.close();
+        closingRef.current = false;
+        onClose();
+        if (originEl && originEl.isConnected) {
+          window.requestAnimationFrame(() => {
+            if (originEl.isConnected && (document.activeElement === document.body || document.activeElement === null)) {
+              originEl.focus();
+            }
+          });
+        }
+      });
+  }, [onClose, originEl]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -37,13 +63,14 @@ export function Lightbox({
     let cleanupAnim: (() => void) | undefined;
 
     if (open) {
+      closingRef.current = false;
       setZoomed(false);
       if (!dialog.open) dialog.showModal();
       cleanupAnim = runModalOpenAnimation(dialog, frameRef.current, {
         animation: originEl ? "flip-morph" : "fade-scale",
         originEl,
       });
-    } else if (dialog.open) {
+    } else if (dialog.open && !closingRef.current) {
       dialog.close();
     }
 
@@ -56,17 +83,25 @@ export function Lightbox({
     const controller = new AbortController();
     const { signal } = controller;
 
-    dialog.addEventListener("close", () => { if (open) onClose(); }, { signal });
+    dialog.addEventListener(
+      "cancel",
+      (event) => {
+        event.preventDefault();
+        requestClose();
+      },
+      { signal },
+    );
+    dialog.addEventListener("close", () => { if (open && !closingRef.current) onClose(); }, { signal });
     dialog.addEventListener(
       "click",
       (event) => {
-        if (event.target === dialog) onClose();
+        if (event.target === dialog) requestClose();
       },
       { signal },
     );
 
     return () => controller.abort();
-  }, [onClose, open]);
+  }, [onClose, open, requestClose]);
 
   const closedByProp = { closedby: "any" } as Record<string, string>;
 
@@ -91,7 +126,7 @@ export function Lightbox({
           </button>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             aria-label={closeLabel}
             className="ev-btn size-11 rounded-full bg-[var(--ev-inverted-bg)] p-0 text-[var(--ev-inverted-fg)] backdrop-blur-xl"
           >
@@ -99,7 +134,7 @@ export function Lightbox({
           </button>
         </div>
 
-        <div className="max-h-[78svh] w-[min(92vw,52rem)] overflow-auto rounded-[var(--ev-radius-lg)] border border-[oklch(1_0_0/0.14)] bg-black shadow-[var(--ev-shadow-lg)]">
+        <div className="ev-scroll-thin max-h-[78svh] w-[min(92vw,52rem)] overflow-auto rounded-[var(--ev-radius-lg)] border border-[oklch(1_0_0/0.14)] bg-black shadow-[var(--ev-shadow-lg)]">
           <img
             src={src}
             alt={alt}

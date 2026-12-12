@@ -223,6 +223,15 @@ export interface IconSwapButtonProps {
   swappedIcon: ReactNode;
   label: string;
   swappedLabel: string;
+  /** Estado controlado opcional (ej. selector de tema claro/oscuro) */
+  active?: boolean | undefined;
+  /** Renderiza botón circular solo con ícono y `aria-label` accesible */
+  iconOnly?: boolean;
+  /** Tono al estar activo: "success" (confirmaciones) o "neutral" (toggles monocromos) */
+  tone?: "success" | "neutral";
+  /** Elemento auxiliar derecho opcional (ej. chevron en fila de acción) */
+  trailing?: ReactNode;
+  ariaLabel?: string | undefined;
   /** Duración del estado confirmado antes de volver (0 = controlado por toggle) */
   revertMs?: number;
   onSwap?: (active: boolean) => void;
@@ -238,13 +247,20 @@ export function IconSwapButton({
   swappedIcon,
   label,
   swappedLabel,
+  active,
+  iconOnly = false,
+  tone = "success",
+  trailing,
+  ariaLabel,
   revertMs = 1600,
   onSwap,
   variant = "surface",
   className,
 }: IconSwapButtonProps) {
-  const [swapped, setSwapped] = useState(false);
+  const [internalSwapped, setInternalSwapped] = useState(false);
   const timerRef = useRef<number | null>(null);
+  const isControlled = active !== undefined;
+  const swapped = isControlled ? active : internalSwapped;
 
   useEffect(() => {
     return () => {
@@ -254,31 +270,40 @@ export function IconSwapButton({
 
   const handleClick = () => {
     triggerHaptic(12);
+    if (isControlled) {
+      onSwap?.(!swapped);
+      return;
+    }
     if (revertMs === 0) {
-      setSwapped((prev) => {
+      setInternalSwapped((prev) => {
         const next = !prev;
         onSwap?.(next);
         return next;
       });
       return;
     }
-    setSwapped(true);
+    setInternalSwapped(true);
     onSwap?.(true);
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => {
-      setSwapped(false);
+      setInternalSwapped(false);
     }, revertMs);
   };
+
+  const resolvedAriaLabel = ariaLabel ?? (iconOnly ? (swapped ? swappedLabel : label) : undefined);
 
   return (
     <button
       type="button"
-      aria-pressed={revertMs === 0 ? swapped : undefined}
+      aria-label={resolvedAriaLabel}
+      aria-pressed={isControlled || revertMs === 0 ? swapped : undefined}
       onClick={handleClick}
       data-variant={variant}
+      data-swapped={swapped ? "true" : undefined}
       className={cn(
-        "ev-btn rounded-full border px-4 py-2 text-sm font-medium",
-        swapped
+        "ev-btn rounded-full border text-sm font-medium",
+        iconOnly ? "size-11 shrink-0 p-0 sm:size-10" : "px-4 py-2",
+        swapped && tone === "success"
           ? "border-[var(--ev-success-bd)] bg-[var(--ev-success-bg)] text-[var(--ev-success)]"
           : variant === "outline"
             ? "border-[var(--ev-outline-strong)] bg-transparent text-[var(--ev-on-bg)]"
@@ -296,7 +321,8 @@ export function IconSwapButton({
           {swappedIcon}
         </span>
       </span>
-      <span className="truncate">{swapped ? swappedLabel : label}</span>
+      {!iconOnly ? <span className="min-w-0 flex-1 truncate text-left">{swapped ? swappedLabel : label}</span> : null}
+      {trailing ? <span className="inline-flex shrink-0 items-center">{trailing}</span> : null}
     </button>
   );
 }

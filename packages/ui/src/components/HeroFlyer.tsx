@@ -10,6 +10,8 @@ export interface HeroFlyerProps {
   /** "cover" para flyers 16:9; "contain" para pósters cuadrados/verticales sobre halo difuminado */
   fit?: "cover" | "contain";
   accentColor?: string | undefined;
+  /** Nombre único opcional para CSS View Transitions (debe coincidir con `PosterCard`) */
+  viewTransitionName?: string | undefined;
   onExpand?: ((originEl: HTMLElement) => void) | undefined;
   expandLabel?: string;
   className?: string;
@@ -24,6 +26,7 @@ export function HeroFlyer({
   alt,
   fit = "cover",
   accentColor,
+  viewTransitionName,
   onExpand,
   expandLabel = "Ver flyer en pantalla completa",
   className,
@@ -40,7 +43,14 @@ export function HeroFlyer({
         "ev-poster-card relative aspect-video w-full overflow-hidden rounded-[var(--ev-radius-xl)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)] shadow-[var(--ev-shadow-md)]",
         className,
       )}
-      style={accentColor ? ({ "--ev-accent": accentColor } as CSSProperties) : undefined}
+      style={
+        accentColor || viewTransitionName
+          ? ({
+              ...(accentColor ? { "--ev-accent": accentColor } : {}),
+              ...(viewTransitionName ? { viewTransitionName } : {}),
+            } as CSSProperties)
+          : undefined
+      }
     >
       {hasImg ? (
         fit === "contain" ? (

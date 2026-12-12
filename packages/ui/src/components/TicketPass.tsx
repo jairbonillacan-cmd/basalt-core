@@ -33,7 +33,7 @@ export interface TicketPassProps {
   /** Slot para renderizar el QR real Ed25519 */
   qrSlot?: ReactNode;
   /** Acción opcional al tocar el código QR (ej. abrir modo brillo en puerta) */
-  onQrClick?: (() => void) | undefined;
+  onQrClick?: ((originEl: HTMLElement) => void) | undefined;
   qrActionLabel?: string | undefined;
   actions?: ReactNode;
   className?: string;
@@ -199,7 +199,7 @@ export function TicketPass({
           {onQrClick && !meta.dimQr ? (
             <button
               type="button"
-              onClick={onQrClick}
+              onClick={(event) => onQrClick(event.currentTarget)}
               aria-label={qrActionLabel ?? `Ampliar código QR de ${eventTitle}`}
               className="ev-btn relative flex size-24 shrink-0 cursor-pointer items-center justify-center rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-white p-2 text-black"
             >

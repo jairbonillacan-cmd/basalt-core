@@ -124,9 +124,9 @@
 
   /* Duraciones UI escaladas por --ev-motion-scale (<300ms frecuentes; 360ms sheets) */
   --ev-dur-press: calc(110ms * var(--ev-motion-scale, 1));
-  --ev-dur-fast: calc(150ms * var(--ev-motion-scale, 1));
+  --ev-dur-fast: calc(145ms * var(--ev-motion-scale, 1));
   --ev-dur-base: calc(220ms * var(--ev-motion-scale, 1));
-  --ev-dur-exit: calc(165ms * var(--ev-motion-scale, 1));
+  --ev-dur-exit: calc(150ms * var(--ev-motion-scale, 1));
   --ev-dur-slow: calc(280ms * var(--ev-motion-scale, 1));
   --ev-dur-sheet: calc(360ms * var(--ev-motion-scale, 1));
 }
@@ -134,9 +134,9 @@
 [data-motion],
 [data-reduced-motion] {
   --ev-dur-press: calc(110ms * var(--ev-motion-scale, 1));
-  --ev-dur-fast: calc(150ms * var(--ev-motion-scale, 1));
+  --ev-dur-fast: calc(145ms * var(--ev-motion-scale, 1));
   --ev-dur-base: calc(220ms * var(--ev-motion-scale, 1));
-  --ev-dur-exit: calc(165ms * var(--ev-motion-scale, 1));
+  --ev-dur-exit: calc(150ms * var(--ev-motion-scale, 1));
   --ev-dur-slow: calc(280ms * var(--ev-motion-scale, 1));
   --ev-dur-sheet: calc(360ms * var(--ev-motion-scale, 1));
 }

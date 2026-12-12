@@ -27,6 +27,8 @@ export interface PosterCardProps {
   featured?: boolean;
   /** Color de acento del flyer para fallback/borde */
   accentColor?: string | undefined;
+  /** Nombre único opcional para CSS View Transitions (ej. `ev-poster-${slug}`) */
+  viewTransitionName?: string | undefined;
   href?: string | undefined;
   onClick?: ((event: ReactMouseEvent<HTMLElement>) => void) | undefined;
   className?: string;
@@ -52,6 +54,7 @@ export function PosterCard({
   priority = false,
   featured = false,
   accentColor,
+  viewTransitionName,
   href,
   onClick,
   className,
@@ -77,7 +80,14 @@ export function PosterCard({
           featured && "ev-tilt-card",
           aspect === "video" ? "aspect-video" : "aspect-[4/5]",
         )}
-        style={accentColor ? ({ "--ev-accent": accentColor } as CSSProperties) : undefined}
+        style={
+          accentColor || viewTransitionName
+            ? ({
+                ...(accentColor ? { "--ev-accent": accentColor } : {}),
+                ...(viewTransitionName ? { viewTransitionName } : {}),
+              } as CSSProperties)
+            : undefined
+        }
       >
         {showImage ? (
           <img

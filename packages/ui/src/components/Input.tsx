@@ -1,10 +1,13 @@
-import { forwardRef, useId, type InputHTMLAttributes, type ReactNode } from "react";
+import { forwardRef, useEffect, useId, useRef, type InputHTMLAttributes, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { cn } from "../utils/cn";
+import { isReducedMotion } from "../utils/tilt";
 
 export interface InputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "size"> {
   label: string;
   error?: string | undefined;
+  /** Incrementa este contador en envíos inválidos repetidos para reproducir `ev-error-shake` sin perder foco */
+  errorNonce?: number | undefined;
   hint?: string | undefined;
   /** Coloca pistas arriba del campo por defecto para que autofill/teclado móvil no las tape */
   hintPosition?: "top" | "bottom";
@@ -21,6 +24,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
   {
     label,
     error,
+    errorNonce = 0,
     hint,
     hintPosition = "top",
     surfaceStyle = "elevated",
@@ -45,10 +49,35 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
   ref,
 ) {
   const autoId = useId();
+  const boxRef = useRef<HTMLDivElement | null>(null);
   const inputId = id ?? autoId;
   const hintId = `${inputId}-hint`;
   const errorId = `${inputId}-error`;
   const hasError = Boolean(error);
+
+  useEffect(() => {
+    if (!hasError || errorNonce <= 0 || isReducedMotion()) return;
+    const box = boxRef.current;
+    if (!box || typeof box.animate !== "function") return;
+    const anim = box.animate(
+      [
+        { transform: "translateX(0)" },
+        { transform: "translateX(-5px)" },
+        { transform: "translateX(5px)" },
+        { transform: "translateX(-3.5px)" },
+        { transform: "translateX(3px)" },
+        { transform: "translateX(0)" },
+      ],
+      { duration: 280, easing: "cubic-bezier(0.23, 1, 0.32, 1)" },
+    );
+    return () => {
+      try {
+        anim.cancel();
+      } catch {
+        // noop
+      }
+    };
+  }, [errorNonce, hasError]);
 
   const resolvedType = otp ? "text" : (type ?? "text");
   const isIdentifier =
@@ -69,6 +98,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
       ) : null}
 
       <div
+        ref={boxRef}
         className="ev-field-box"
         data-surface={surfaceStyle !== "elevated" ? surfaceStyle : undefined}
         data-error={hasError ? "true" : undefined}

@@ -16,6 +16,7 @@ export interface TabItem<T extends string> {
   label: string;
   icon?: ReactNode;
   badge?: string;
+  testId?: string | undefined;
 }
 
 export interface TabsProps<T extends string> {
@@ -190,6 +191,7 @@ export function Tabs<T extends string>({
             role="tab"
             aria-selected={selected}
             tabIndex={selected ? 0 : -1}
+            data-testid={item.testId}
             onClick={() => {
               if (selected) return;
               setInstant(false);

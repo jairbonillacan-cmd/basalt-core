@@ -6,6 +6,7 @@ export type ModalAnimationVariant =
   | "radial-origin"
   | "flip-morph"
   | "flow-in-blur"
+  | "list-unfold"
   | "sheet-slide"
   | "danger-pop"
   | "liquid-goo"
@@ -190,6 +191,47 @@ export function runModalOpenAnimation(
         },
       );
       if (ca) animations.push(ca);
+    });
+    return cleanup;
+  }
+
+  if (ctx.animation === "list-unfold") {
+    let startTransform = "translate3d(0, 8px, 0) scale(0.96)";
+    if (originEl) {
+      const oRect = originEl.getBoundingClientRect();
+      const tRect = dialogEl.getBoundingClientRect();
+      if (oRect.width > 0 && tRect.width > 0) {
+        const dx = Math.max(-40, Math.min(40, (oRect.left + oRect.width / 2 - (tRect.left + tRect.width / 2)) * 0.25));
+        const dy = Math.max(-32, Math.min(32, (oRect.top + oRect.height / 2 - (tRect.top + tRect.height / 2)) * 0.25));
+        startTransform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(0.95)`;
+      }
+    }
+    const a = safeAnimate(
+      dialogEl,
+      [
+        { opacity: 0, transform: startTransform },
+        { opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" },
+      ],
+      { duration: 220 * scale, easing: "cubic-bezier(0.23, 1, 0.32, 1)", fill: "backwards" },
+    );
+    if (a) animations.push(a);
+
+    const items = target.querySelectorAll<HTMLElement>("[data-unfold-item]");
+    items.forEach((item, idx) => {
+      const ia = safeAnimate(
+        item,
+        [
+          { opacity: 0, transform: "translateY(6px)" },
+          { opacity: 1, transform: "translateY(0)" },
+        ],
+        {
+          duration: 185 * scale,
+          delay: Math.min(idx * 22, 140) * scale,
+          easing: "cubic-bezier(0.23, 1, 0.32, 1)",
+          fill: "backwards",
+        },
+      );
+      if (ia) animations.push(ia);
     });
     return cleanup;
   }
@@ -384,12 +426,23 @@ export async function runModalCloseAnimation(
       { opacity: 1, transform: dialogEl.style.transform || "translate3d(0, 0, 0)" },
       { opacity: 0.4, transform: "translate3d(0, 100%, 0)" },
     ];
-  } else if ((ctx.animation === "flip-morph" || ctx.animation === "liquid-goo") && originEl) {
+  } else if (ctx.animation === "flow-in-blur") {
+    keyframes = [
+      { opacity: 1, transform: "translateY(0) scale(1)", filter: "blur(0px)" },
+      { opacity: 0, transform: "translateY(6px) scale(0.97)", filter: "blur(5px)" },
+    ];
+  } else if (
+    (ctx.animation === "flip-morph" ||
+      ctx.animation === "liquid-goo" ||
+      ctx.animation === "radial-origin" ||
+      ctx.animation === "list-unfold") &&
+    originEl
+  ) {
     const oRect = originEl.getBoundingClientRect();
     const tRect = target.getBoundingClientRect();
     if (oRect.width > 0 && tRect.width > 0) {
-      const dx = (oRect.left + oRect.width / 2 - (tRect.left + tRect.width / 2)) * 0.45;
-      const dy = (oRect.top + oRect.height / 2 - (tRect.top + tRect.height / 2)) * 0.45;
+      const dx = (oRect.left + oRect.width / 2 - (tRect.left + tRect.width / 2)) * 0.4;
+      const dy = (oRect.top + oRect.height / 2 - (tRect.top + tRect.height / 2)) * 0.4;
       keyframes = [
         { opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" },
         { opacity: 0, transform: `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(0.92)` },
@@ -398,7 +451,7 @@ export async function runModalCloseAnimation(
   }
 
   const anim = safeAnimate(dialogEl, keyframes, {
-    duration: 155 * scale,
+    duration: 145 * scale,
     easing: "cubic-bezier(0.23, 1, 0.32, 1)",
     fill: "forwards",
   });

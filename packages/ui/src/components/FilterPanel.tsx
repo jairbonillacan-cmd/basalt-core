@@ -164,7 +164,7 @@ export function FilterPanel({
   const renderGroups = () => (
     <div className="space-y-3">
       {groups.map((group) => (
-        <div key={group.id} className="space-y-1">
+        <div key={group.id} data-unfold-item="" className="space-y-1">
           <p className="m-0 px-2.5 py-1 text-xs font-semibold text-[var(--ev-muted)]">
             {group.label}
           </p>
@@ -266,6 +266,7 @@ export function FilterPanel({
             onClose={() => setSheetOpen(false)}
             placement="sheet"
             animation="sheet-slide"
+            originEl={triggerRef.current}
             snapPoints={["half", "full"]}
             title={title}
             footer={

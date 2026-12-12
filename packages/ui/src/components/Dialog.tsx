@@ -85,6 +85,7 @@ export function Dialog({
 }: DialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
   const closingRef = useRef(false);
   const openCleanupRef = useRef<(() => void) | null>(null);
   const titleId = useId();
@@ -161,6 +162,12 @@ export function Dialog({
 
     if (open) {
       closingRef.current = false;
+      previousFocusRef.current =
+        originEl instanceof HTMLElement && originEl.isConnected
+          ? originEl
+          : document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
       setSnap(initialSnap);
       dialog.removeAttribute("data-closing");
       dialog.style.transform = "";
@@ -205,7 +212,19 @@ export function Dialog({
         dialog.returnValue = "";
         dialog.style.transform = "";
         dialog.removeAttribute("data-dragging");
+        const restoreEl = previousFocusRef.current;
+        previousFocusRef.current = null;
         if (open) onClose();
+        if (restoreEl && restoreEl.isConnected) {
+          window.requestAnimationFrame(() => {
+            if (
+              restoreEl.isConnected &&
+              (document.activeElement === document.body || document.activeElement === null)
+            ) {
+              restoreEl.focus();
+            }
+          });
+        }
       },
       { signal },
     );
