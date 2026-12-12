@@ -4,8 +4,9 @@ import { EventDetailView } from "../../features/event-detail/EventDetailView";
 import {
   buildEventDetailJsonLd,
   resolveStorefrontEventDetail,
-} from "../../features/event-detail/event-pricing";
+} from "../../features/event-detail/event-detail-data";
 import { serializeJsonLdSafe } from "../../utils/jsonld-safe";
+import { resolveEventHeadMeta } from "./-meta";
 
 const NotFoundEmptyState = lazy(() => import("../../components/NotFoundState"));
 
@@ -13,9 +14,8 @@ const SITE_ORIGIN = "https://eventos.now";
 
 export const Route = createFileRoute("/e/$slug")({
   head: ({ params }) => {
-    const slug = params.slug.trim().toLowerCase();
-    const detail = resolveStorefrontEventDetail(slug);
-    if (!detail) {
+    const meta = resolveEventHeadMeta(params.slug);
+    if (!meta) {
       return {
         meta: [
           { title: "Evento no encontrado | eventos.now" },
@@ -25,11 +25,10 @@ export const Route = createFileRoute("/e/$slug")({
       };
     }
 
-    const { event } = detail;
-    const canonical = `${SITE_ORIGIN}/e/${event.slug}`;
-    const ogImage = `${SITE_ORIGIN}/og/event/${event.slug}`;
-    const title = `${event.title} · Boletos MXN | eventos.now`;
-    const description = `${event.dateLabel} en ${event.venue.name}, ${event.city}. Boletos MXN con IVA 16% explícito y ahorro SPEI en eventos.now.`;
+    const canonical = `${SITE_ORIGIN}/e/${meta.slug}`;
+    const ogImage = `${SITE_ORIGIN}/og/event/${meta.slug}`;
+    const title = `${meta.title} · Boletos MXN | eventos.now`;
+    const description = `${meta.dateLabel} en ${meta.venueName}, ${meta.city}. Boletos MXN con IVA 16% explícito y ahorro SPEI en eventos.now.`;
 
     return {
       meta: [

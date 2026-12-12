@@ -6,6 +6,7 @@ import {
   resolvePublicOrganizer,
 } from "../../features/org-profile/org-data";
 import { serializeJsonLdSafe } from "../../utils/jsonld-safe";
+import { resolveOrgHeadMeta } from "./-meta";
 
 const NotFoundEmptyState = lazy(() => import("../../components/NotFoundState"));
 
@@ -13,8 +14,7 @@ const SITE_ORIGIN = "https://eventos.now";
 
 export const Route = createFileRoute("/o/$slug")({
   head: ({ params }) => {
-    const slug = params.slug.trim().toLowerCase();
-    const org = resolvePublicOrganizer(slug);
+    const org = resolveOrgHeadMeta(params.slug);
     if (!org) {
       return {
         meta: [

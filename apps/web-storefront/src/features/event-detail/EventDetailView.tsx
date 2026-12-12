@@ -5,24 +5,22 @@
  * se cargan de forma diferida bajo demanda.
  */
 
-import { cents, formatMxnCents } from "@eventos/ticketing-domain/money";
 import {
   Chip,
   DateBadge,
   EventMetaRow,
   HeroFlyer,
-  Surface,
   TicketTierRow,
 } from "@eventos/ui";
 import { ChevronRight, MapPin, Share2 } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
-  computeEventCartPricing,
+  formatTierDisplayPrice,
   parseDateBadgeParts,
   type StorefrontEventDetail,
-  type StorefrontPaymentMethod,
-} from "./event-pricing";
+} from "./event-detail-data";
 import type { LockedSeatsSync } from "./EventPurchasePanel";
+import type { StorefrontPaymentMethod } from "./event-pricing";
 
 const EventLightbox = lazy(() => import("./EventLightbox"));
 const EventOrganizerSection = lazy(() => import("./EventOrganizerSection"));
@@ -54,6 +52,7 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
   const [queueAdmitted, setQueueAdmitted] = useState(false);
   const [queuePassToken, setQueuePassToken] = useState<string | null>(null);
   const [lockedSeats, setLockedSeats] = useState<LockedSeatsSync | null>(null);
+  const [purchasePanelActivated, setPurchasePanelActivated] = useState(false);
   const [liveAnnouncement, setLiveAnnouncement] = useState("");
   const [shareCopied, setShareCopied] = useState(false);
 
@@ -65,6 +64,7 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
     setSeatMapOpen(false);
     setWaitlistResaleOpen(false);
     setLockedSeats(null);
+    setPurchasePanelActivated(false);
     setQueueAdmitted(false);
     setQueuePassToken(null);
     if (typeof window !== "undefined") {
@@ -73,18 +73,16 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
     }
   }, [event.slug]);
 
-  const pricing = useMemo(
-    () =>
-      computeEventCartPricing({
-        detail,
-        quantities,
-        method,
-        appliedPromoCode,
-      }),
-    [appliedPromoCode, detail, method, quantities],
+  const totalSelectedQty = useMemo(
+    () => Object.values(quantities).reduce((sum, q) => sum + (q > 0 ? q : 0), 0),
+    [quantities],
   );
 
-  const totalSelectedQty = pricing?.totalQty ?? 0;
+  useEffect(() => {
+    if (totalSelectedQty > 0 || lockedSeats) {
+      setPurchasePanelActivated(true);
+    }
+  }, [lockedSeats, totalSelectedQty]);
 
   const updatePhaseQuantity = useCallback(
     (phaseId: string, nextQty: number, phaseName: string) => {
@@ -183,16 +181,11 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
     [detail.ticketTypes],
   );
 
-  const formatTierPrice = (priceCents: number): string => {
-    if (priceCents <= 0) return "Entrada libre";
-    return formatMxnCents(cents(priceCents)).replace(".00", "");
-  };
-
   const [dateDayPart, dateTimePart] = event.dateLabel.split(" · ");
 
   return (
     <div
-      className={`relative mx-auto w-full max-w-[38rem] space-y-6 ${pricing ? "pb-36 lg:pb-10" : "pb-10"}`}
+      className={`relative mx-auto w-full max-w-[38rem] space-y-6 ${totalSelectedQty > 0 ? "pb-36 lg:pb-10" : "pb-10"}`}
       style={
         event.accentColor
           ? ({ "--ev-event-tint": event.accentColor } as CSSProperties)
@@ -333,11 +326,11 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
           {!isPast && waitingRoomActive && !queueAdmitted ? (
             <Suspense
               fallback={
-                <Surface elevation="low" className="min-h-[12rem] p-5">
+                <div className="min-h-[12rem] rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)] p-5">
                   <p className="m-0 text-sm font-medium text-[var(--ev-on-bg)]">
                     Conectando con la sala de espera…
                   </p>
-                </Surface>
+                </div>
               }
             >
               <WaitingRoomPanel
@@ -355,11 +348,15 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
           {seatMapOpen && !isPast ? (
             <Suspense
               fallback={
-                <Surface elevation="low" role="status" aria-live="polite" className="min-h-[22rem] p-5">
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="min-h-[22rem] rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)] p-5"
+                >
                   <p className="m-0 text-sm font-medium text-[var(--ev-on-bg)]">
                     Cargando mapa del recinto…
                   </p>
-                </Surface>
+                </div>
               }
             >
               <SeatMapPanel
@@ -440,7 +437,7 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
                           name={activePhase.name}
                           subtitle={activePhase.note}
                           description={ticketType.description}
-                          priceLabel={formatTierPrice(activePhase.priceCents)}
+                          priceLabel={formatTierDisplayPrice(activePhase.priceCents)}
                           feeHint={
                             activePhase.priceCents <= 0 ? "Sin cargos" : "+ cargos"
                           }
@@ -469,7 +466,7 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
                       <TicketTierRow
                         name={ticketType.name}
                         subtitle="Agotado"
-                        priceLabel={formatTierPrice(
+                        priceLabel={formatTierDisplayPrice(
                           ticketType.phases[0]?.priceCents ?? event.minPriceCents,
                         )}
                         soldOut
@@ -505,11 +502,11 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
               {waitlistResaleOpen ? (
                 <Suspense
                   fallback={
-                    <Surface elevation="low" className="min-h-[10rem] p-4">
+                    <div className="min-h-[10rem] rounded-[var(--ev-radius-lg)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-low)] p-4">
                       <p className="m-0 text-sm text-[var(--ev-secondary)]">
                         Cargando lista de espera…
                       </p>
-                    </Surface>
+                    </div>
                   }
                 >
                   <EventWaitlistResalePanel
@@ -526,22 +523,24 @@ export function EventDetailView({ detail }: EventDetailViewProps) {
           )}
         </section>
 
-        {/* Checkout interactivo: aparece suavemente solo al seleccionar boletos */}
-        <Suspense fallback={null}>
-          <EventPurchasePanel
-            detail={detail}
-            isPast={isPast}
-            pricing={pricing}
-            method={method}
-            onMethodChange={setMethod}
-            appliedPromoCode={appliedPromoCode}
-            onAppliedPromoChange={setAppliedPromoCode}
-            cartRevision={cartRevision}
-            lockedSeats={lockedSeats}
-            queuePassToken={queuePassToken}
-            onAnnounce={setLiveAnnouncement}
-          />
-        </Suspense>
+        {/* Checkout interactivo: se carga y aparece suavemente solo al seleccionar boletos */}
+        {purchasePanelActivated ? (
+          <Suspense fallback={null}>
+            <EventPurchasePanel
+              detail={detail}
+              isPast={isPast}
+              quantities={quantities}
+              method={method}
+              onMethodChange={setMethod}
+              appliedPromoCode={appliedPromoCode}
+              onAppliedPromoChange={setAppliedPromoCode}
+              cartRevision={cartRevision}
+              lockedSeats={lockedSeats}
+              queuePassToken={queuePassToken}
+              onAnnounce={setLiveAnnouncement}
+            />
+          </Suspense>
+        ) : null}
 
         <Suspense fallback={null}>
           <EventOrganizerSection detail={detail} />

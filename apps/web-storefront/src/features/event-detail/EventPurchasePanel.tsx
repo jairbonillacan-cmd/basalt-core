@@ -7,6 +7,7 @@
 import { generateUuidV7 } from "@eventos/ticketing-domain/ids";
 import {
   addCents,
+  cents,
   formatMxnCents,
   toSafeNumber,
 } from "@eventos/ticketing-domain/money";
@@ -36,10 +37,10 @@ import {
   type FormEvent,
 } from "react";
 import { useTurnstileWidget } from "../../utils/turnstile-loader";
-import type {
-  CartPricingSummary,
-  StorefrontEventDetail,
-  StorefrontPaymentMethod,
+import {
+  computeEventCartPricing,
+  type StorefrontEventDetail,
+  type StorefrontPaymentMethod,
 } from "./event-pricing";
 
 const EventCheckoutStep = lazy(() => import("./EventCheckoutStep"));
@@ -114,7 +115,7 @@ function parseHoldSuccessPayload(
 interface EventPurchasePanelProps {
   readonly detail: StorefrontEventDetail;
   readonly isPast: boolean;
-  readonly pricing: CartPricingSummary | null;
+  readonly quantities: Readonly<Record<string, number>>;
   readonly method: StorefrontPaymentMethod;
   readonly onMethodChange: (next: StorefrontPaymentMethod) => void;
   readonly appliedPromoCode: string | null;
@@ -128,7 +129,7 @@ interface EventPurchasePanelProps {
 export default function EventPurchasePanel({
   detail,
   isPast,
-  pricing,
+  quantities,
   method,
   onMethodChange,
   appliedPromoCode,
@@ -139,6 +140,16 @@ export default function EventPurchasePanel({
   onAnnounce,
 }: EventPurchasePanelProps) {
   const { event } = detail;
+  const pricing = useMemo(
+    () =>
+      computeEventCartPricing({
+        detail,
+        quantities,
+        method,
+        appliedPromoCode,
+      }),
+    [appliedPromoCode, detail, method, quantities],
+  );
   const hasSelection = Boolean(pricing);
   const isFreeOrder = Boolean(pricing && pricing.activeBreakdown.buyerTotalCents === 0n);
 
@@ -232,9 +243,9 @@ export default function EventPurchasePanel({
 
     if (pricing) {
       const eligible = pricing.ticketSubtotalCents - pricing.promo2x1DiscountCents;
-      if (eligible < rule.minPurchaseCents) {
+      if (eligible < cents(rule.minPurchaseCents)) {
         setPromoSubmitError(
-          `El código "${rule.code}" requiere una compra mínima de ${formatMxnCents(rule.minPurchaseCents)}.`,
+          `El código "${rule.code}" requiere una compra mínima de ${formatMxnCents(cents(rule.minPurchaseCents))}.`,
         );
         onAppliedPromoChange(null);
         promoInputRef.current?.focus();
@@ -508,7 +519,7 @@ export default function EventPurchasePanel({
                 Lugares apartados · {activeHold.orderCode}
               </p>
               <p className="mt-0.5 mb-0 text-xs text-[var(--ev-secondary)]">
-                Inventario protegido contra sobreventa por 10 minutos.
+                Completa tus datos antes de que termine el reloj.
               </p>
             </div>
 
@@ -692,8 +703,8 @@ export default function EventPurchasePanel({
               }
               footnote={
                 isFreeOrder
-                  ? "Acceso gratuito · Confirmación inmediata · Boleto QR verificable sin conexión."
-                  : "Cobro directo al organizador · IVA 16% explícito · Boleto QR sin internet."
+                  ? "Acceso gratuito · Confirmación inmediata · Boleto QR listo al instante."
+                  : "Cobro directo al organizador · IVA 16% incluido en comisiones · Boleto QR al instante."
               }
             />
 
