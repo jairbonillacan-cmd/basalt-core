@@ -58,8 +58,10 @@ test.describe("@oleada4 — Editorial Polish, Legal Routes, OLED TrustTierBadge,
     const privacyRes = await page.goto("/privacy", { waitUntil: "networkidle" });
     expect(privacyRes?.status()).toBe(200);
     expect(privacyRes?.headers()["set-cookie"]).toBeUndefined();
-    await expect(page.getByRole("heading", { level: 1, name: /Aviso de Privacidad Integral/i })).toBeVisible();
-    await expect(page.getByRole("link", { name: /cancelación de suscripción ARCO/i })).toHaveAttribute(
+    await expect(page.getByRole("heading", { level: 1, name: /Aviso de Privacidad/i })).toBeVisible();
+    await expect(
+      page.locator("main").getByRole("link", { name: /cancelar correos/i }),
+    ).toHaveAttribute(
       "href",
       "/unsubscribe",
     );
@@ -87,7 +89,7 @@ test.describe("@oleada4 — Editorial Polish, Legal Routes, OLED TrustTierBadge,
     page.on("pageerror", (err) => consoleErrors.push(err.message));
 
     await page.goto("/login", { waitUntil: "domcontentloaded" });
-    const passkeyBtn = page.getByRole("button", { name: /Passkey/i });
+    const passkeyBtn = page.getByRole("button", { name: /Acceso biométrico/i });
     const appleBtn = page.getByRole("button", { name: /Apple/i });
     const googleBtn = page.getByRole("button", { name: /Google/i });
     await expect(passkeyBtn).toBeVisible();
@@ -102,9 +104,9 @@ test.describe("@oleada4 — Editorial Polish, Legal Routes, OLED TrustTierBadge,
     expect(passkeyBg).not.toBe(appleBg);
     expect(appleBg).toBe(googleBg);
 
-    await page.getByRole("link", { name: /Aviso de Privacidad \(LFPDPPP\)/i }).first().click();
+    await page.getByRole("link", { name: /^Privacidad$/i }).first().click();
     await page.waitForURL(/\/privacy$/);
-    await expect(page.getByRole("heading", { level: 1, name: /Aviso de Privacidad Integral/i })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: /Aviso de Privacidad/i })).toBeVisible();
 
     expect(consoleErrors).toEqual([]);
   });
@@ -136,11 +138,16 @@ test.describe("@oleada4 — Editorial Polish, Legal Routes, OLED TrustTierBadge,
     expect(posterCheck.broken).toEqual([]);
 
     const footer = page.locator("footer");
-    await expect(footer.getByRole("link", { name: /Aviso de Privacidad \(LFPDPPP\)/i })).toHaveAttribute(
+    await expect(footer.getByRole("link", { name: /^Privacidad$/i })).toHaveAttribute(
       "href",
       "/privacy",
     );
-    await expect(footer.getByRole("link", { name: /Términos de uso/i })).toHaveAttribute("href", "/terms");
+    await expect(footer.getByRole("link", { name: /^Términos$/i })).toHaveAttribute("href", "/terms");
+    await expect(footer.getByRole("link", { name: /^Cancelar correos$/i })).toHaveAttribute(
+      "href",
+      "/unsubscribe",
+    );
+    await expect(footer.getByText(/Powered by/i)).toHaveCount(0);
 
     // 2. Event detail: clean shows.link-style single column, deduplicated lightbox caption, no B2B badge slop
     await page.goto("/e/solaris-sessions-vinicola-el-marques", { waitUntil: "networkidle" });
@@ -186,7 +193,7 @@ test.describe("@oleada4 — Editorial Polish, Legal Routes, OLED TrustTierBadge,
     await page.goto(`${STUDIO_ORIGIN}/events/${SEEDED_EVENT_ID}`, { waitUntil: "networkidle" });
     await page.getByRole("tab", { name: /Órdenes/i }).click();
     const ordersRegion = page.locator("main");
-    await expect(ordersRegion.getByText("SPEI", { exact: false }).first()).toBeVisible();
+    await expect(ordersRegion.getByRole("table").getByText("SPEI", { exact: false }).first()).toBeVisible();
     const ordersText = await ordersRegion.innerText();
     expect(ordersText).not.toContain("APPLE_PAY");
     expect(ordersText).not.toContain("ExportContainerDO");

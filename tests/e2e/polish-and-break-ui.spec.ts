@@ -236,4 +236,112 @@ test.describe("@polish-break-ui — Storefront Mobile-First Polish, Unslop, Stud
 
     expect(consoleErrors).toEqual([]);
   });
+
+  test("Ratchet Anti-Slop & True Mobile-First: unclipped checkout fees, zero sticky overlap on promo input, Apple-Wallet /tickets, 2x2 Studio mobile KPIs & unclipped Studio nav", async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+    // 1. Storefront /e/$slug on 375×812: zero truncated fee labels, zero slop copy, zero sticky overlap on promo input
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto(`${SF_ORIGIN}/e/solaris-sessions-vinicola-el-marques`, {
+      waitUntil: "networkidle",
+    });
+
+    await page
+      .locator('[data-tier-kind="general"]')
+      .first()
+      .getByRole("button", { name: /^Agregar$/i })
+      .click();
+
+    await page.locator("#summary-heading").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+
+    // Sticky bar MUST hide when summary/promo input is visible (zero overlap, zero duplicate Reserve CTA)
+    const stickyPanel = page.locator(
+      '[aria-label="Resumen rápido de reserva móvil"] [data-open]',
+    );
+    await expect(stickyPanel).toHaveAttribute("data-open", "false");
+    const visibleReserveButtons = await page
+      .getByRole("button", { name: /Reservar/i })
+      .evaluateAll(
+        (els) =>
+          els.filter((el) => {
+            const s = getComputedStyle(el);
+            const r = el.getBoundingClientRect();
+            return s.visibility !== "hidden" && Number(s.opacity) > 0.1 && r.height > 0;
+          }).length,
+      );
+    expect(visibleReserveButtons).toBe(1);
+
+    // Fee labels must fit cleanly with zero ellipsis clipping on 375px
+    const mainText = await page.locator("main").innerText();
+    expect(mainText).not.toMatch(
+      /Total transparente|Verificando seguridad anti-bot|Los fondos se liquidan directamente|Cobro directo al organizador/i,
+    );
+    for (const label of ["Cargo por servicio", "Procesamiento", "IVA", "Total"]) {
+      await expect(page.locator("dl dt", { hasText: label }).first()).toBeVisible();
+    }
+
+    // Footer has clean links and zero duplicate Powered by logo
+    const footerText = await page.locator("footer").innerText();
+    expect(footerText).not.toMatch(/LFPDPPP|ARCO|Powered by/i);
+
+    // 2. Storefront /tickets?demo=1 on 390×844: clean Apple Wallet pass, zero accounting summary, ••• sheet
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${SF_ORIGIN}/tickets?demo=1`, { waitUntil: "networkidle" });
+    await expect(page.getByTestId("wallet-order-summary")).toHaveCount(0);
+    await expect(page.getByTestId("ticket-more-btn-EV-9001-QRO")).toBeVisible();
+    await expectZeroOverflow(page, "/tickets?demo=1 Apple Wallet mobile 390");
+
+    // 3. Promoter Studio on 375×812 & 390×844: unclipped mobile nav + "Más" sheet + 2×2 KPI grid + mobile touch cards + zero B2B jargon/UUIDs
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto(`${ST_ORIGIN}/`, { waitUntil: "networkidle" });
+
+    const navOverflow = await page.evaluate(() => {
+      const nav = document.querySelector<HTMLElement>(
+        'nav[aria-label="Navegación principal de Studio"]',
+      );
+      if (!nav) return { missing: true, clipped: 99 };
+      const items = Array.from(nav.querySelectorAll<HTMLElement>("a, button")).filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+      const clipped = items.filter((el) => el.getBoundingClientRect().right > window.innerWidth + 1);
+      return { missing: false, count: items.length, clipped: clipped.length };
+    });
+    expect(navOverflow).toEqual({ missing: false, count: 4, clipped: 0 });
+
+    // Open mobile "Más" sheet at 0ms
+    await page.getByTestId("studio-mobile-more-nav").click();
+    const moreDialog = page.locator("dialog[open]");
+    await expect(moreDialog).toBeVisible();
+    await expect(moreDialog.getByRole("link", { name: "Copiloto IA" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(moreDialog).toBeHidden();
+
+    // 2×2 mobile KPI grid (first two KPIs share top row)
+    const kpi1Box = await page.getByTestId("kpi-gross-sales").boundingBox();
+    const kpi2Box = await page.getByTestId("kpi-organizer-net").boundingBox();
+    expect(kpi1Box).not.toBeNull();
+    expect(kpi2Box).not.toBeNull();
+    expect(Math.abs(kpi1Box!.y - kpi2Box!.y)).toBeLessThan(12);
+
+    // Mobile cards visible instead of cramped HTML table + zero internal jargon/UUIDs
+    await expect(page.getByTestId("studio-events-mobile-cards")).toBeVisible();
+    await expect(page.getByTestId("studio-orders-mobile-cards")).toBeVisible();
+    const studioMainText = await page.locator("main").innerText();
+    expect(studioMainText).not.toMatch(
+      /TIER 3 · ESTABLECIDO|Atribución RP|event\.published|Entidad:\s*019b/i,
+    );
+
+    await expectZeroOverflow(page, "Studio Dashboard mobile 375");
+    await expectWcagDarkAndLight(page, "Studio Dashboard mobile 375");
+
+    expect(consoleErrors).toEqual([]);
+  });
 });

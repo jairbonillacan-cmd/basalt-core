@@ -154,13 +154,14 @@ test.describe("@rf10-studio — F1-010 Promoter Studio Core (0ms motion, CRUD Ev
     // 7. Pestaña Órdenes en evento sembrado + wrapper scrollable accesible en móvil 390px
     await page.goto(`${STUDIO_ORIGIN}/events/${SEEDED_EVENT_ID}`, { waitUntil: "networkidle" });
     await page.getByRole("tab", { name: /Órdenes/i }).click();
-    await expect(page.getByText("EV-2026-9012")).toBeVisible();
-    await expect(page.getByText("EV-2026-9018")).toBeVisible();
+    const ordersTable = page.getByRole("table");
+    await expect(ordersTable.getByText("EV-2026-9012")).toBeVisible();
+    await expect(ordersTable.getByText("EV-2026-9018")).toBeVisible();
 
     await page.locator("#orders-status-filter").selectOption("paid");
     await page.locator("#orders-rp-filter").selectOption("valeria-qro");
-    await expect(page.getByText("EV-2026-9012")).toBeVisible();
-    await expect(page.getByText("EV-2026-9018")).toHaveCount(0);
+    await expect(ordersTable.getByText("EV-2026-9012")).toBeVisible();
+    await expect(ordersTable.getByText("EV-2026-9018")).toHaveCount(0);
 
     // Verificar scrollable region focusable (tabIndex=0 + role=region)
     const tableRegion = page.locator('[role="region"][tabindex="0"]').first();

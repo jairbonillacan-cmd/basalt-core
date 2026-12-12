@@ -3,7 +3,6 @@ import {
   Chip,
   DataTable,
   Surface,
-  TrustTierBadge,
   type DataTableColumn,
 } from "@eventos/ui";
 import {
@@ -47,26 +46,28 @@ function orderStatusChip(status: StudioOrderItem["status"]) {
   return <Chip tone="neutral">Cancelada</Chip>;
 }
 
+const AUDIT_ACTION_LABELS: Readonly<Record<StudioAuditLogItem["action"], string>> = {
+  "event.created": "Evento creado",
+  "event.published": "Evento publicado",
+  "event.cancelled_and_revoked": "Evento cancelado",
+  "tier.updated": "Fase actualizada",
+  "tier.price_updated": "Precio actualizado",
+  "courtesy.issued": "Cortesía emitida",
+  "courtesy.csv_batch_issued": "Cortesías por CSV",
+  "rp.created": "Enlace RP creado",
+  "order.refunded_and_revoked": "Orden reembolsada",
+  "report.export_generated": "Exportación CSV",
+};
+
 function auditActionChip(action: StudioAuditLogItem["action"]) {
+  const label = AUDIT_ACTION_LABELS[action];
   if (action === "tier.price_updated" || action === "tier.updated") {
-    return (
-      <Chip tone="warning" mono>
-        {action}
-      </Chip>
-    );
+    return <Chip tone="warning">{label}</Chip>;
   }
-  if (action === "courtesy.issued" || action === "courtesy.csv_batch_issued") {
-    return (
-      <Chip tone="accent" mono>
-        {action}
-      </Chip>
-    );
+  if (action === "order.refunded_and_revoked" || action === "event.cancelled_and_revoked") {
+    return <Chip tone="danger">{label}</Chip>;
   }
-  return (
-    <Chip tone="neutral" mono>
-      {action}
-    </Chip>
-  );
+  return <Chip tone="neutral">{label}</Chip>;
 }
 
 function StudioDashboardPage() {
@@ -191,14 +192,11 @@ function StudioDashboardPage() {
   return (
     <div className="space-y-6 pb-8">
       {/* Encabezado limpio y directo (0ms) */}
-      <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-end">
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-medium text-[var(--ev-muted)]">
-              {organization.displayName}
-            </span>
-            <TrustTierBadge tier={organization.trustTier} variant="pill" />
-          </div>
+      <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-end">
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">
+            {organization.displayName}
+          </p>
           <h1
             className="m-0 text-2xl font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-3xl"
             style={{ fontFamily: "var(--ev-font-display)", textWrap: "balance" }}
@@ -207,59 +205,59 @@ function StudioDashboardPage() {
           </h1>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex w-full items-center gap-2 sm:w-auto">
           <Link
             to="/events/venue-map"
-            className="inline-flex min-h-11 items-center justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-3.5 text-sm font-medium whitespace-nowrap text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)] sm:min-h-10"
+            className="inline-flex min-h-11 flex-1 items-center justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-3.5 text-sm font-medium whitespace-nowrap text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)] sm:min-h-10 sm:flex-none"
           >
             Mapa de asientos
           </Link>
           <Link
             to="/events/new"
-            className="inline-flex min-h-11 items-center justify-center rounded-[var(--ev-radius-sm)] bg-[var(--ev-primary)] px-4 text-sm font-semibold whitespace-nowrap text-[var(--ev-on-primary)] no-underline hover:bg-[var(--ev-primary-hover)] sm:min-h-10"
+            className="inline-flex min-h-11 flex-1 items-center justify-center rounded-[var(--ev-radius-sm)] bg-[var(--ev-primary)] px-4 text-sm font-semibold whitespace-nowrap text-[var(--ev-on-primary)] no-underline hover:bg-[var(--ev-primary-hover)] sm:min-h-10 sm:flex-none"
           >
             Nuevo evento
           </Link>
         </div>
       </div>
 
-      {/* KPIs agregados en enteros Cents (tabular-nums) */}
-      <section aria-label="Indicadores clave de ventas" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Surface elevation="lowest" className="min-w-0 space-y-1.5 p-4">
+      {/* KPIs agregados en enteros Cents: 2×2 compacto en móvil, 4 cols en desktop */}
+      <section aria-label="Indicadores clave de ventas" className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
+        <Surface elevation="lowest" className="min-w-0 space-y-1 p-3 sm:p-4">
           <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Ventas brutas</p>
           <p
             data-testid="kpi-gross-sales"
-            className="ev-tabular m-0 text-xl font-bold tracking-tight text-[var(--ev-on-bg)]"
+            className="ev-tabular m-0 text-base font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-xl"
           >
             {formatMxnCents(kpis.grossSalesCents)}
           </p>
           <p className="ev-tabular m-0 text-xs text-[var(--ev-secondary)]">
             {pluralizeEs(
               kpis.activeEventsCount,
-              "evento activo",
-              "eventos activos",
+              "activo",
+              "activos",
             )}
           </p>
         </Surface>
 
-        <Surface elevation="lowest" className="min-w-0 space-y-1.5 p-4">
+        <Surface elevation="lowest" className="min-w-0 space-y-1 p-3 sm:p-4">
           <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Neto organizador</p>
           <p
             data-testid="kpi-organizer-net"
-            className="ev-tabular m-0 text-xl font-bold tracking-tight text-[var(--ev-success)]"
+            className="ev-tabular m-0 text-base font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-xl"
           >
             {formatMxnCents(kpis.organizerNetCents)}
           </p>
           <p className="m-0 text-xs text-[var(--ev-secondary)]">
-            Directo a tu cuenta
+            A tu cuenta
           </p>
         </Surface>
 
-        <Surface elevation="lowest" className="min-w-0 space-y-1.5 p-4">
-          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Boletos emitidos</p>
+        <Surface elevation="lowest" className="min-w-0 space-y-1 p-3 sm:p-4">
+          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Boletos</p>
           <p
             data-testid="kpi-tickets-sold"
-            className="ev-tabular m-0 text-xl font-bold tracking-tight text-[var(--ev-on-bg)]"
+            className="ev-tabular m-0 text-base font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-xl"
           >
             {formatIntegerCount(kpis.ticketsSold)}
           </p>
@@ -268,22 +266,21 @@ function StudioDashboardPage() {
           </p>
         </Surface>
 
-        <Surface elevation="lowest" className="min-w-0 space-y-1.5 p-4">
-          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Atribución RP</p>
+        <Surface elevation="lowest" className="min-w-0 space-y-1 p-3 sm:p-4">
+          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Ventas por RP</p>
           <p
             data-testid="kpi-rp-attributed"
-            className="ev-tabular m-0 text-xl font-bold tracking-tight text-[var(--ev-on-bg)]"
+            className="ev-tabular m-0 text-base font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-xl"
           >
             {formatMxnCents(kpis.rpAttributedCents)}
           </p>
           <p className="ev-tabular m-0 text-xs text-[var(--ev-secondary)]">
-            Comisión {formatMxnCents(kpis.rpCommissionCents)} ·{" "}
-            {pluralizeEs(rpLinks.length, "enlace", "enlaces")}
+            {pluralizeEs(rpLinks.length, "promotor", "promotores")}
           </p>
         </Surface>
       </section>
 
-      {/* Tabla operativa de eventos */}
+      {/* Eventos: tarjetas táctiles en móvil (< md), tabla en escritorio (>= md) */}
       <section aria-labelledby="studio-events-heading" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 id="studio-events-heading" className="m-0 text-lg font-bold text-[var(--ev-on-bg)]">
@@ -297,17 +294,64 @@ function StudioDashboardPage() {
           </Link>
         </div>
 
-        <DataTable
-          caption="Eventos operativos de Promoter Studio"
-          rows={events}
-          columns={eventColumns}
-          getRowId={(row) => row.id}
-          emptyTitle="Aún no hay eventos"
-          emptyDescription="Crea tu primer evento para comenzar a vender."
-        />
+        <ul
+          role="list"
+          data-testid="studio-events-mobile-cards"
+          className="m-0 list-none space-y-2.5 p-0 md:hidden"
+        >
+          {events.map((row) => {
+            const issued = row.tiers.reduce((acc, t) => acc + t.soldCount + t.courtesiesCount, 0);
+            const cap = row.tiers.reduce((acc, t) => acc + t.capacity, 0);
+            return (
+              <li key={row.id}>
+                <Surface elevation="lowest" className="space-y-2.5 p-4">
+                  <div className="flex items-start justify-between gap-2">
+                    <Link
+                      to="/events/$eventId"
+                      params={{ eventId: row.id }}
+                      className="min-w-0 flex-1 text-sm leading-snug font-semibold text-[var(--ev-on-bg)] no-underline hover:underline [overflow-wrap:break-word]"
+                    >
+                      {row.title}
+                    </Link>
+                    <span className="shrink-0">{eventStatusChip(row.status)}</span>
+                  </div>
+                  <p className="m-0 text-xs text-[var(--ev-muted)]">
+                    {row.cityLabel} · {row.venueName}
+                  </p>
+                  <div className="flex items-center justify-between gap-3 border-t border-[var(--ev-outline-variant)] pt-2.5 text-xs">
+                    <div className="ev-tabular space-y-0.5 text-[var(--ev-secondary)]">
+                      <span className="block">{formatStudioDateTime(row.startsAt)}</span>
+                      <span className="block font-medium text-[var(--ev-on-bg)]">
+                        {formatIntegerCount(issued)} / {formatIntegerCount(cap)} boletos
+                      </span>
+                    </div>
+                    <Link
+                      to="/events/$eventId"
+                      params={{ eventId: row.id }}
+                      className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-3.5 text-xs font-medium whitespace-nowrap text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)]"
+                    >
+                      Administrar
+                    </Link>
+                  </div>
+                </Surface>
+              </li>
+            );
+          })}
+        </ul>
+
+        <div className="hidden md:block">
+          <DataTable
+            caption="Eventos operativos de Promoter Studio"
+            rows={events}
+            columns={eventColumns}
+            getRowId={(row) => row.id}
+            emptyTitle="Aún no hay eventos"
+            emptyDescription="Crea tu primer evento para comenzar a vender."
+          />
+        </div>
       </section>
 
-      {/* Resumen de RPs / Órdenes recientes + Bitácora audit_logs */}
+      {/* Órdenes recientes + Actividad reciente */}
       <div className="grid gap-6 lg:grid-cols-2">
         <section aria-labelledby="studio-recent-orders-heading" className="min-w-0 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -315,38 +359,72 @@ function StudioDashboardPage() {
               id="studio-recent-orders-heading"
               className="m-0 text-lg font-bold text-[var(--ev-on-bg)]"
             >
-              Órdenes recientes y RPs activos
+              Órdenes recientes
             </h2>
             <Chip tone="neutral" mono>
               {pluralizeEs(orders.length, "orden", "órdenes")}
             </Chip>
           </div>
 
-          <DataTable
-            caption="Órdenes recientes de la organización"
-            rows={orders.slice(0, 5)}
-            columns={orderColumns}
-            getRowId={(row) => row.id}
-          />
+          <ul
+            role="list"
+            data-testid="studio-orders-mobile-cards"
+            className="m-0 list-none space-y-2.5 p-0 md:hidden"
+          >
+            {orders.slice(0, 5).map((row) => (
+              <li key={row.id}>
+                <Surface elevation="lowest" className="space-y-2 p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="ev-tabular font-mono text-xs font-semibold text-[var(--ev-on-bg)]">
+                      {row.orderCode}
+                    </span>
+                    <span className="shrink-0">{orderStatusChip(row.status)}</span>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="m-0 text-sm font-medium text-[var(--ev-on-bg)] [overflow-wrap:break-word]">
+                        {row.buyerDisplayName}
+                      </p>
+                      <p className="mt-0.5 mb-0 text-xs text-[var(--ev-muted)]">
+                        {row.rpCode ? `RP: ${row.rpCode}` : "Venta directa"}
+                      </p>
+                    </div>
+                    <span className="ev-tabular shrink-0 text-sm font-semibold text-[var(--ev-on-bg)]">
+                      {formatMxnCents(row.grossCents)}
+                    </span>
+                  </div>
+                </Surface>
+              </li>
+            ))}
+          </ul>
+
+          <div className="hidden md:block">
+            <DataTable
+              caption="Órdenes recientes de la organización"
+              rows={orders.slice(0, 5)}
+              columns={orderColumns}
+              getRowId={(row) => row.id}
+            />
+          </div>
 
           <Surface elevation="low" className="space-y-2 p-4">
             <h3 className="m-0 text-sm font-semibold text-[var(--ev-on-bg)]">
-              Resumen de promotores RP (/r/code)
+              Promotores
             </h3>
             <ul className="m-0 list-none space-y-2 p-0">
               {rpLinks.slice(0, 4).map((rp) => (
                 <li
                   key={rp.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] px-3 py-2 text-xs"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline-variant)] bg-[var(--ev-surface-lowest)] px-3 py-2.5 text-xs"
                 >
                   <div className="min-w-0">
-                    <span className="font-mono font-semibold text-[var(--ev-on-bg)]">
-                      /r/{rp.code}
+                    <span className="block font-semibold text-[var(--ev-on-bg)]">
+                      {rp.displayName}
                     </span>
-                    <span className="ml-2 text-[var(--ev-secondary)]">{rp.displayName}</span>
+                    <span className="font-mono text-[var(--ev-muted)]">/r/{rp.code}</span>
                   </div>
                   <div className="ev-tabular flex shrink-0 items-center gap-3 text-[var(--ev-on-bg)]">
-                    <span>{formatBpsPercent(rp.commissionBps)}</span>
+                    <span className="text-[var(--ev-muted)]">{formatBpsPercent(rp.commissionBps)}</span>
                     <span className="font-semibold">{formatMxnCents(rp.attributedRevenueCents)}</span>
                   </div>
                 </li>
@@ -365,7 +443,7 @@ function StudioDashboardPage() {
               id="studio-audit-logs-heading"
               className="m-0 text-lg font-bold text-[var(--ev-on-bg)]"
             >
-              Bitácora de auditoría
+              Actividad reciente
             </h2>
             <Chip tone="neutral" mono>
               {pluralizeEs(auditLogs.length, "registro", "registros")}
@@ -384,15 +462,11 @@ function StudioDashboardPage() {
                     {formatStudioDateTime(entry.occurredAt)}
                   </time>
                 </div>
-                <p className="m-0 text-sm font-medium text-[var(--ev-on-bg)] [overflow-wrap:anywhere]">
+                <p className="m-0 text-sm font-medium text-[var(--ev-on-bg)] [overflow-wrap:break-word]">
                   {entry.summary}
                 </p>
                 <p className="m-0 text-xs text-[var(--ev-muted)]">
-                  Actor: <span className="text-[var(--ev-secondary)]">{entry.actorLabel}</span> ·
-                  Entidad:{" "}
-                  <code className="font-mono text-[var(--ev-secondary)]">
-                    {entry.entityId.slice(0, 13)}
-                  </code>
+                  {entry.actorLabel}
                 </p>
               </article>
             ))}

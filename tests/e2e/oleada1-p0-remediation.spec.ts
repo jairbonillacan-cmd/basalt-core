@@ -68,7 +68,7 @@ test.describe("@oleada1 — P0 Turnstile Runtime, Full Checkout, Free Event $0, 
       "auth_otp",
     );
     await page.locator("#login-email").fill("qa@eventos.now");
-    await page.getByRole("button", { name: /Enviar código de 6 dígitos/i }).click();
+    await page.getByRole("button", { name: /^Continuar$/i }).click();
     await expect(page.locator("#login-otp")).toBeVisible();
     expect(otpTurnstileHeader).toBe("XXXX.DUMMY.TOKEN.XXXX");
     expect(consoleErrors).toEqual([]);
@@ -392,7 +392,7 @@ test.describe("@oleada1 — P0 Turnstile Runtime, Full Checkout, Free Event $0, 
     await expect(userButton).toBeVisible();
     await userButton.click();
     await page.getByRole("button", { name: /Cerrar sesión/i }).click();
-    await expect(page.getByRole("link", { name: /^Entrar$/i })).toBeVisible();
+    await expect(page.locator("header").getByRole("link", { name: /^Entrar$/i }).first()).toBeVisible();
     expect(loggedOut).toBe(true);
 
     // Studio /onboarding: 401 muestra enlace directo a login y Paso 3 bloquea botones sin organización

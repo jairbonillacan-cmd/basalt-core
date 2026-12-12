@@ -87,7 +87,7 @@ test.describe("@rf05-refund - F1-011 Studio HoldConfirmButton, Immediate QR Revo
 
     // 1. Abrir pestaña Órdenes
     await page.getByRole("tab", { name: /Órdenes/i }).click();
-    await expect(page.getByText("EV-2026-9012")).toBeVisible();
+    await expect(page.getByRole("table").getByText("EV-2026-9012")).toBeVisible();
 
     const holdWrap9012 = page.getByTestId("hold-refund-EV-2026-9012");
     const holdBtn9012 = holdWrap9012.getByRole("button", {

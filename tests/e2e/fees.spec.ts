@@ -12,7 +12,7 @@ test.describe("eventos.now S0-005 — Storefront /fees & Studio E2E + WCAG 2.2 A
     page.on("pageerror", (err) => consoleErrors.push(err.message));
 
     await page.goto("/fees", { waitUntil: "networkidle" });
-    await expect(page.getByRole("heading", { level: 1 })).toContainText("Tarifas transparentes");
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Tarifas");
 
     // Verificar cálculo inicial ($1,000 General SPEI -> $1,071.92 MXN, ahorro $37.12 MXN)
     await expect(page.getByText("$1,071.92 MXN").first()).toBeVisible();

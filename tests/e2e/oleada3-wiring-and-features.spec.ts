@@ -110,15 +110,17 @@ test.describe("@oleada3 — Storefront Phase 2/3 Features, /unsubscribe & Studio
     await expect(page.getByText(/Pase Apple Wallet descargado/i)).toBeVisible();
     expect(appleRequested).toBe(true);
 
-    // Evitar popup real en headless al verificar Google Wallet
+    // Evitar popup real en headless al verificar Google Wallet desde el sheet •••
     await page.evaluate(() => {
       window.open = () => null;
     });
+    await page.getByTestId("ticket-more-btn-EV-9001-QRO").click();
     await page.getByTestId("google-wallet-btn-EV-9001-QRO").click();
     await expect(page.getByText(/Enlace Google Wallet listo/i)).toBeVisible();
     expect(googleRequested).toBe(true);
 
-    // Reventa oficial valida tope de precio nominal (<= $950)
+    // Reventa oficial valida tope de precio nominal (<= $950) desde el sheet •••
+    await page.getByTestId("ticket-more-btn-EV-9001-QRO").click();
     await page.getByTestId("resale-ticket-btn-EV-9001-QRO").click();
     await page.locator("#resale-asking-price").fill("1200");
     await page.getByTestId("ticket-action-submit-resale").click();

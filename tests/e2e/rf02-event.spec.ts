@@ -101,9 +101,9 @@ test.describe("@rf02-event — F1-005 Public Event Page /e/{slug}, Mixed Cart, 2
     expect(ld["@graph"].some((n) => n["@type"] === "Event")).toBe(true);
     expect(ld["@graph"].some((n) => n["@type"] === "BreadcrumbList")).toBe(true);
 
-    // 2. Verificar indicador visible de progresión de fases (Fase 1 agotada -> Fase 2 activa auto-advance)
+    // 2. Verificar atributo de fase auto-advance sin la línea técnica ruidosa de fases partidas
     await expect(page.locator('[data-auto-advance="true"]')).toBeVisible();
-    await expect(page.getByText(/Fase 1.*Agotada/i)).toBeVisible();
+    await expect(page.getByText(/Fase 1.*Agotada/i)).toHaveCount(0);
 
     // 3. Seleccionar carrito mixto: 2x Acceso General Fase 2 (2x1 = -$950) + 1x Mesa Viñedo ($10,000)
     const generalTier = page.locator('[data-tier-kind="general"]').first();
@@ -174,9 +174,13 @@ test.describe("@rf02-event — F1-005 Public Event Page /e/{slug}, Mixed Cart, 2
       document.documentElement.removeAttribute("data-reduced-motion");
     });
 
-    // 8. Vista móvil 390×844: StickyActionBar visible, 0px overflow y WCAG 2.2 AA
+    // 8. Vista móvil 390×844: barra sticky se oculta cuando el hold está en pantalla y aparece al subir arriba
     await page.setViewportSize({ width: 390, height: 844 });
-    await expect(page.getByRole("region", { name: "Resumen rápido de reserva móvil" })).toBeVisible();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.waitForTimeout(150);
+    await expect(
+      page.locator('[aria-label="Resumen rápido de reserva móvil"] [data-open="true"]'),
+    ).toBeVisible();
 
     const mobileOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth,

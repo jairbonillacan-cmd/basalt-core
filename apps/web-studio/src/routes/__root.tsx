@@ -6,7 +6,7 @@ import {
   createRootRoute,
   useRouterState,
 } from "@tanstack/react-router";
-import { BrandLogo, Toaster } from "@eventos/ui";
+import { BrandLogo, Dialog, Toaster } from "@eventos/ui";
 import { useCallback, useEffect, useState } from "react";
 import appCss from "../styles/app.css?url";
 import { resolveStorefrontBaseUrl } from "../utils/external-urls";
@@ -72,6 +72,7 @@ export const Route = createRootRoute({
 function StudioRootLayout() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [sessionUser, setSessionUser] = useState<StudioSessionUser | null>(null);
   const [sessionStatus, setSessionStatus] = useState<"loading" | "authenticated" | "anonymous">(
     "loading",
@@ -156,6 +157,15 @@ function StudioRootLayout() {
     pathname === "/events" ||
     (pathname.startsWith("/events/") && !pathname.startsWith("/events/flyer-copilot"));
 
+  const isMoreSectionActive =
+    pathname.startsWith("/crm") ||
+    pathname.startsWith("/events/flyer-copilot") ||
+    pathname.startsWith("/domains") ||
+    pathname.startsWith("/onboarding");
+
+  const DESKTOP_SECONDARY_ACTIVE = `hidden lg:inline-flex ${NAV_LINK_ACTIVE.replace("inline-flex ", "")}`;
+  const DESKTOP_SECONDARY_INACTIVE = `hidden lg:inline-flex ${NAV_LINK_INACTIVE.replace("inline-flex ", "")}`;
+
   return (
     <html lang="es-MX" data-theme={theme} data-motion="studio" suppressHydrationWarning>
       <head>
@@ -180,7 +190,7 @@ function StudioRootLayout() {
 
             <nav
               aria-label="Navegación principal de Studio"
-              className="ev-scroll-rail col-span-2 row-start-2 flex max-w-full flex-nowrap items-center gap-1 py-0.5 lg:order-2 lg:overflow-visible"
+              className="col-span-2 row-start-2 flex max-w-full flex-nowrap items-center justify-between gap-1 py-0.5 sm:justify-start lg:order-2 lg:gap-1"
             >
               <Link
                 to="/"
@@ -210,33 +220,115 @@ function StudioRootLayout() {
               </Link>
               <Link
                 to="/crm"
-                activeProps={{ className: NAV_LINK_ACTIVE }}
-                inactiveProps={{ className: NAV_LINK_INACTIVE }}
+                activeProps={{ className: DESKTOP_SECONDARY_ACTIVE }}
+                inactiveProps={{ className: DESKTOP_SECONDARY_INACTIVE }}
               >
                 CRM
               </Link>
               <Link
                 to="/events/flyer-copilot"
-                activeProps={{ className: NAV_LINK_ACTIVE }}
-                inactiveProps={{ className: NAV_LINK_INACTIVE }}
+                activeProps={{ className: DESKTOP_SECONDARY_ACTIVE }}
+                inactiveProps={{ className: DESKTOP_SECONDARY_INACTIVE }}
               >
                 Copiloto IA
               </Link>
               <Link
                 to="/domains"
-                activeProps={{ className: NAV_LINK_ACTIVE }}
-                inactiveProps={{ className: NAV_LINK_INACTIVE }}
+                activeProps={{ className: DESKTOP_SECONDARY_ACTIVE }}
+                inactiveProps={{ className: DESKTOP_SECONDARY_INACTIVE }}
               >
                 Dominios
               </Link>
               <Link
                 to="/onboarding"
-                activeProps={{ className: NAV_LINK_ACTIVE }}
-                inactiveProps={{ className: NAV_LINK_INACTIVE }}
+                activeProps={{ className: DESKTOP_SECONDARY_ACTIVE }}
+                inactiveProps={{ className: DESKTOP_SECONDARY_INACTIVE }}
               >
                 Onboarding
               </Link>
+              <button
+                type="button"
+                data-testid="studio-mobile-more-nav"
+                aria-expanded={moreMenuOpen}
+                onClick={() => setMoreMenuOpen(true)}
+                className={`inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border-0 px-3 text-[0.8125rem] lg:hidden ${
+                  isMoreSectionActive
+                    ? "bg-[var(--ev-primary)] font-semibold text-[var(--ev-on-primary)]"
+                    : "bg-transparent font-medium text-[var(--ev-secondary)] hover:bg-[var(--ev-surface)] hover:text-[var(--ev-on-bg)]"
+                }`}
+              >
+                <span>Más</span>
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
+              </button>
             </nav>
+
+            <Dialog
+              open={moreMenuOpen}
+              onClose={() => setMoreMenuOpen(false)}
+              placement="sheet"
+              animation="instant-kbd"
+              title="Más secciones"
+            >
+              <nav aria-label="Secciones adicionales de Studio" className="space-y-1 pb-2">
+                {[
+                  { to: "/crm" as const, label: "CRM" },
+                  { to: "/events/flyer-copilot" as const, label: "Copiloto IA" },
+                  { to: "/domains" as const, label: "Dominios" },
+                  { to: "/onboarding" as const, label: "Onboarding" },
+                ].map((item) => {
+                  const active = pathname.startsWith(item.to);
+                  return (
+                    <Link
+                      key={item.to}
+                      to={item.to}
+                      onClick={() => setMoreMenuOpen(false)}
+                      aria-current={active ? "page" : undefined}
+                      className={`flex min-h-12 w-full items-center justify-between rounded-[var(--ev-radius-sm)] px-3.5 text-sm no-underline ${
+                        active
+                          ? "bg-[var(--ev-surface)] font-semibold text-[var(--ev-on-bg)]"
+                          : "font-medium text-[var(--ev-secondary)] hover:bg-[var(--ev-surface)] hover:text-[var(--ev-on-bg)]"
+                      }`}
+                    >
+                      <span>{item.label}</span>
+                    </Link>
+                  );
+                })}
+                <a
+                  href={STOREFRONT_HOME_URL}
+                  onClick={() => setMoreMenuOpen(false)}
+                  className="mt-2 flex min-h-12 w-full items-center justify-between rounded-[var(--ev-radius-sm)] border-t border-[var(--ev-outline-variant)] px-3.5 pt-2 text-sm font-medium text-[var(--ev-secondary)] no-underline hover:text-[var(--ev-on-bg)]"
+                >
+                  <span>Ver Storefront</span>
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M15 3h6v6" />
+                    <path d="M10 14 21 3" />
+                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+                  </svg>
+                </a>
+              </nav>
+            </Dialog>
 
             <div className="col-start-2 row-start-1 flex shrink-0 items-center justify-end gap-2 lg:order-3">
               <a

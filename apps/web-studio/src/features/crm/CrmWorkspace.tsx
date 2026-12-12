@@ -620,61 +620,61 @@ export function CrmWorkspace() {
         />
       ) : null}
 
-      {/* KPIs de audiencia y saldo de créditos (tabular-nums) */}
+      {/* KPIs de audiencia y saldo de créditos: 2×2 en móvil, 4 cols en desktop */}
       <section
         aria-label="Indicadores de audiencia LFPDPPP y créditos CRM"
-        className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"
+        className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4"
       >
-        <Surface elevation="lowest" className="min-w-0 space-y-1.5 p-4">
+        <Surface elevation="lowest" className="min-w-0 space-y-1 p-3 sm:p-4">
           <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Opt-in Email</p>
           <p
             data-testid="crm-kpi-email-optin"
-            className="ev-tabular m-0 text-2xl font-bold tracking-tight text-[var(--ev-on-bg)]"
+            className="ev-tabular m-0 text-lg font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-2xl"
           >
             {formatIntegerCount(summary.emailOptInCount)}
           </p>
           <p className="ev-tabular m-0 text-xs text-[var(--ev-secondary)]">
-            de {formatContactCount(summary.totalContacts)} en la organización
+            de {formatContactCount(summary.totalContacts)}
           </p>
         </Surface>
 
-        <Surface elevation="lowest" className="min-w-0 space-y-1.5 p-4">
+        <Surface elevation="lowest" className="min-w-0 space-y-1 p-3 sm:p-4">
           <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Opt-in WhatsApp</p>
           <p
             data-testid="crm-kpi-whatsapp-optin"
-            className="ev-tabular m-0 text-2xl font-bold tracking-tight text-[var(--ev-on-bg)]"
+            className="ev-tabular m-0 text-lg font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-2xl"
           >
             {formatIntegerCount(summary.whatsappOptInCount)}
           </p>
           <p className="ev-tabular m-0 text-xs text-[var(--ev-secondary)]">
-            teléfono verificado + consentimiento explícito
+            consentimiento activo
           </p>
         </Surface>
 
-        <Surface elevation="lowest" className="min-w-0 space-y-1.5 p-4">
-          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Suprimidos ARCO / Opt-out</p>
+        <Surface elevation="lowest" className="min-w-0 space-y-1 p-3 sm:p-4">
+          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Suprimidos</p>
           <p
             data-testid="crm-kpi-suppressed"
-            className="ev-tabular m-0 text-2xl font-bold tracking-tight text-[var(--ev-on-bg)]"
+            className="ev-tabular m-0 text-lg font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-2xl"
           >
             {formatIntegerCount(summary.suppressedCount)}
           </p>
           <p className="m-0 text-xs text-[var(--ev-secondary)]">
-            bloqueo automático en Email y WhatsApp
+            bloqueo automático
           </p>
         </Surface>
 
-        <Surface elevation="lowest" className="min-w-0 space-y-1.5 p-4">
-          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Créditos disponibles</p>
+        <Surface elevation="lowest" className="min-w-0 space-y-1 p-3 sm:p-4">
+          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Créditos</p>
           <p
             data-testid="crm-kpi-credits"
-            className="ev-tabular m-0 text-xl font-bold tracking-tight text-[var(--ev-on-bg)]"
+            className="ev-tabular m-0 text-sm font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-xl"
           >
             {formatIntegerCount(summary.emailCreditsBalance)} Email ·{" "}
             {formatIntegerCount(summary.whatsappCreditsBalance)} WA
           </p>
           <p className="m-0 text-xs text-[var(--ev-secondary)]">
-            1 crédito por destinatario elegible enviado
+            1 crédito por envío
           </p>
         </Surface>
       </section>
@@ -734,14 +734,73 @@ export function CrmWorkspace() {
           />
         </Surface>
 
-        <DataTable
-          caption="Audiencia CRM de la organización con estado de consentimiento LFPDPPP y acción ARCO"
-          rows={filteredContacts}
-          columns={audienceColumns}
-          getRowId={(row) => row.contactId}
-          emptyTitle="Ningún contacto coincide con los filtros"
-          emptyDescription="Ajusta los filtros de segmento, canal o estado LFPDPPP para ver asistentes."
-        />
+        {filteredContacts.length === 0 ? (
+          <Surface elevation="lowest" className="space-y-1 p-5 text-center md:hidden">
+            <p className="m-0 text-sm font-semibold text-[var(--ev-on-bg)]">
+              Ningún contacto coincide con los filtros
+            </p>
+            <p className="m-0 text-xs text-[var(--ev-secondary)]">
+              Ajusta los filtros para ver asistentes.
+            </p>
+          </Surface>
+        ) : (
+          <ul role="list" className="m-0 list-none space-y-2.5 p-0 md:hidden">
+            {filteredContacts.map((row) => {
+              const suppressed = isStudioContactSuppressed(row);
+              return (
+                <li key={row.contactId}>
+                  <Surface elevation="lowest" className="space-y-2.5 p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="m-0 text-sm font-semibold text-[var(--ev-on-bg)] [overflow-wrap:break-word]">
+                          {row.fullName}
+                        </p>
+                        <p className="m-0 font-mono text-xs text-[var(--ev-muted)] [overflow-wrap:anywhere]">
+                          {row.emailMasked}
+                        </p>
+                      </div>
+                      <Chip tone={suppressed ? "danger" : "success"}>
+                        {suppressed ? "Suprimido" : "Opt-in"}
+                      </Chip>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 border-t border-[var(--ev-outline-variant)] pt-2.5 text-xs">
+                      <span className="ev-tabular font-semibold text-[var(--ev-on-bg)]">
+                        {formatMxnCents(row.totalSpentCents)} · {formatOrderCount(row.ordersCount)}
+                      </span>
+                      {suppressed ? (
+                        <span className="text-[var(--ev-muted)]">Bloqueado</span>
+                      ) : (
+                        <Button
+                          type="button"
+                          variant="danger"
+                          size="sm"
+                          ripple={false}
+                          motion="none"
+                          data-testid={`crm-optout-mobile-${row.contactId}`}
+                          aria-label={`Registrar opt-out de ${row.fullName}`}
+                          onClick={() => setPendingOptOutContact(row)}
+                        >
+                          Opt-out
+                        </Button>
+                      )}
+                    </div>
+                  </Surface>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        <div className="hidden md:block">
+          <DataTable
+            caption="Audiencia CRM de la organización con estado de consentimiento LFPDPPP y acción ARCO"
+            rows={filteredContacts}
+            columns={audienceColumns}
+            getRowId={(row) => row.contactId}
+            emptyTitle="Ningún contacto coincide con los filtros"
+            emptyDescription="Ajusta los filtros de segmento, canal o estado LFPDPPP para ver asistentes."
+          />
+        </div>
       </section>
 
       {/* Compositor de campaña + Vista previa de supresión y créditos */}

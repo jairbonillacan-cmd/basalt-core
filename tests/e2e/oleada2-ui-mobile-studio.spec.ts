@@ -158,7 +158,7 @@ test.describe("@oleada2 — Ratchet Regressions: Popovers, Mobile >=44px, Scroll
 
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto("/tickets?demo=1", { waitUntil: "networkidle" });
-    await expect(page.getByTestId("wallet-order-summary")).toBeVisible();
+    await expect(page.locator('article svg[role="img"][data-qr-version]').first()).toBeVisible();
     await page.waitForTimeout(300);
 
     const clsScore = await page.evaluate(() => Number(Reflect.get(window, "__ev_cls_score") ?? 0));

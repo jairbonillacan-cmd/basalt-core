@@ -1587,14 +1587,74 @@ function StudioEventWorkspacePage() {
             ) : null}
           </Surface>
 
-          <DataTable
-            caption="Órdenes registradas del evento"
-            rows={filteredOrders}
-            columns={orderColumns}
-            getRowId={(row) => row.id}
-            emptyTitle="Sin órdenes para los filtros seleccionados"
-            emptyDescription="Cambia el estado o canal RP para inspeccionar otras transacciones."
-          />
+          {filteredOrders.length === 0 ? (
+            <Surface elevation="lowest" className="space-y-1 p-5 text-center md:hidden">
+              <p className="m-0 text-sm font-semibold text-[var(--ev-on-bg)]">
+                Sin órdenes para los filtros seleccionados
+              </p>
+              <p className="m-0 text-xs text-[var(--ev-secondary)]">
+                Cambia el estado o canal RP para ver otras órdenes.
+              </p>
+            </Surface>
+          ) : (
+            <ul role="list" className="m-0 list-none space-y-2.5 p-0 md:hidden">
+              {filteredOrders.map((row) => (
+                <li key={row.id}>
+                  <Surface elevation="lowest" className="space-y-2 p-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="ev-tabular font-mono text-xs font-semibold text-[var(--ev-on-bg)]">
+                        {row.orderCode}
+                      </span>
+                      <Chip
+                        tone={
+                          row.status === "paid"
+                            ? "success"
+                            : row.status === "pending"
+                              ? "warning"
+                              : row.status === "refunded"
+                                ? "danger"
+                                : "neutral"
+                        }
+                      >
+                        {row.status === "paid"
+                          ? "Pagada"
+                          : row.status === "pending"
+                            ? "Pendiente"
+                            : row.status === "refunded"
+                              ? "Reembolsada"
+                              : "Cancelada"}
+                      </Chip>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="m-0 text-sm font-medium text-[var(--ev-on-bg)] [overflow-wrap:break-word]">
+                          {row.buyerDisplayName}
+                        </p>
+                        <p className="mt-0.5 mb-0 text-xs text-[var(--ev-muted)]">
+                          {ORDER_METHOD_LABELS[row.method]}
+                          {row.rpCode ? ` · RP ${row.rpCode}` : ""}
+                        </p>
+                      </div>
+                      <span className="ev-tabular shrink-0 text-sm font-semibold text-[var(--ev-on-bg)]">
+                        {formatMxnCents(row.grossCents)}
+                      </span>
+                    </div>
+                  </Surface>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <div className="hidden md:block">
+            <DataTable
+              caption="Órdenes registradas del evento"
+              rows={filteredOrders}
+              columns={orderColumns}
+              getRowId={(row) => row.id}
+              emptyTitle="Sin órdenes para los filtros seleccionados"
+              emptyDescription="Cambia el estado o canal RP para inspeccionar otras transacciones."
+            />
+          </div>
         </section>
       ) : null}
 
@@ -1609,7 +1669,7 @@ function StudioEventWorkspacePage() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
               <h2 className="m-0 text-lg font-bold text-[var(--ev-on-bg)]">
-                Bitácora inmutable de auditoría (audit_logs)
+                Bitácora de auditoría
               </h2>
               <p className="m-0 text-xs text-[var(--ev-secondary)]">
                 Registra automáticamente mutaciones de precio, capacidad, cortesías individuales/CSV

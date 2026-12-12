@@ -27,10 +27,14 @@ test.describe("@rf06-tickets — F1-007 Billetera Digital /tickets (QR SVG Ed255
     await expect(page.getByRole("heading", { level: 1 })).toContainText("Mis boletos");
     await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", "noindex, nofollow");
 
-    // Resumen de órdenes en tabular-nums visible
-    const summary = page.getByTestId("wallet-order-summary");
-    await expect(summary).toBeVisible();
-    await expect(summary).toContainText("$21,142.86 MXN");
+    // Sin resumen contable de 4 cifras al fondo (estética limpia Apple Wallet)
+    await expect(page.getByTestId("wallet-order-summary")).toHaveCount(0);
+
+    // Menú compacto ••• abre bottom sheet con acciones secundarias
+    await page.getByTestId("ticket-more-btn-EV-9001-QRO").click();
+    await expect(page.getByTestId("ticket-actions-sheet-EV-9001-QRO")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("ticket-actions-sheet-EV-9001-QRO")).toHaveCount(0);
 
     // TicketPass + SVG QR determinista visible
     const qrSvgs = page.locator('article svg[role="img"][data-qr-version]');
@@ -226,7 +230,7 @@ test.describe("@rf06-tickets — F1-007 Billetera Digital /tickets (QR SVG Ed255
     await expect(
       page.getByRole("heading", { level: 3, name: "Solaris Sessions · Boleto Autenticado" }),
     ).toBeVisible();
-    await expect(page.getByTestId("wallet-order-summary")).toContainText("$1,019.02 MXN");
+    await expect(page.getByText("EV-API1-QRO")).toBeVisible();
     expect(pageErrors).toEqual([]);
   });
 });

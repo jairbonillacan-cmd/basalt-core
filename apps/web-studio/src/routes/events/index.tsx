@@ -218,14 +218,91 @@ function StudioEventsListPage() {
         </div>
       </Surface>
 
-      <DataTable
-        caption="Listado de eventos de Promoter Studio"
-        rows={filteredEvents}
-        columns={columns}
-        getRowId={(row) => row.id}
-        emptyTitle="Sin eventos que coincidan"
-        emptyDescription="Ajusta tus filtros o crea un evento nuevo para comenzar."
-      />
+      {filteredEvents.length === 0 ? (
+        <Surface elevation="lowest" className="space-y-1 p-6 text-center md:hidden">
+          <p className="m-0 text-sm font-semibold text-[var(--ev-on-bg)]">Sin eventos que coincidan</p>
+          <p className="m-0 text-xs text-[var(--ev-secondary)]">
+            Ajusta tus filtros o crea un evento nuevo para comenzar.
+          </p>
+        </Surface>
+      ) : (
+        <ul
+          role="list"
+          data-testid="studio-events-list-mobile-cards"
+          className="m-0 list-none space-y-2.5 p-0 md:hidden"
+        >
+          {filteredEvents.map((row) => {
+            const minCents =
+              row.tiers.length > 0 ? Math.min(...row.tiers.map((t) => t.priceCents)) : 0;
+            const issued = row.tiers.reduce((acc, t) => acc + t.soldCount + t.courtesiesCount, 0);
+            const cap = row.tiers.reduce((acc, t) => acc + t.capacity, 0);
+            const statusLabel =
+              row.status === "published"
+                ? "Publicado"
+                : row.status === "paused"
+                  ? "Pausado"
+                  : row.status === "ended"
+                    ? "Finalizado"
+                    : "Borrador";
+            return (
+              <li key={row.id}>
+                <Surface elevation="lowest" className="space-y-2.5 p-4">
+                  <div className="flex items-start justify-between gap-2">
+                    <Link
+                      to="/events/$eventId"
+                      params={{ eventId: row.id }}
+                      className="min-w-0 flex-1 text-sm leading-snug font-semibold text-[var(--ev-on-bg)] no-underline hover:underline [overflow-wrap:break-word]"
+                    >
+                      {row.title}
+                    </Link>
+                    <Chip
+                      tone={
+                        row.status === "published"
+                          ? "success"
+                          : row.status === "paused"
+                            ? "warning"
+                            : "neutral"
+                      }
+                    >
+                      {statusLabel}
+                    </Chip>
+                  </div>
+                  <p className="m-0 text-xs text-[var(--ev-muted)]">
+                    {row.cityLabel} · {row.venueName}
+                  </p>
+                  <div className="flex items-center justify-between gap-3 border-t border-[var(--ev-outline-variant)] pt-2.5 text-xs">
+                    <div className="ev-tabular space-y-0.5 text-[var(--ev-secondary)]">
+                      <span className="block">{formatStudioDateTime(row.startsAt)}</span>
+                      <span className="block font-medium text-[var(--ev-on-bg)]">
+                        {minCents === 0 ? "Gratis" : formatMxnCents(minCents)} ·{" "}
+                        {formatIntegerCount(issued)} / {formatIntegerCount(cap)}
+                      </span>
+                    </div>
+                    <Link
+                      to="/events/$eventId"
+                      params={{ eventId: row.id }}
+                      className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-[var(--ev-radius-sm)] border border-[var(--ev-outline)] bg-[var(--ev-surface)] px-3.5 text-xs font-medium whitespace-nowrap text-[var(--ev-on-bg)] no-underline hover:bg-[var(--ev-surface-high)]"
+                    >
+                      Abrir panel
+                    </Link>
+                  </div>
+                </Surface>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      <div className="hidden md:block">
+        <DataTable
+          caption="Listado de eventos de Promoter Studio"
+          rows={filteredEvents}
+          columns={columns}
+          getRowId={(row) => row.id}
+          emptyTitle="Sin eventos que coincidan"
+          emptyDescription="Ajusta tus filtros o crea un evento nuevo para comenzar."
+        />
+      </div>
     </div>
   );
 }

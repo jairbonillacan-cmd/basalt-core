@@ -120,7 +120,9 @@ test.describe("@rf11-crm — F2-006 CRM de Asistentes LFPDPPP en Promoter Studio
 
     // 4. Resistencia visual worst-case (`?data=worst`): 0px overflow + 0 violaciones WCAG 2.2 AA
     await page.goto(`${STUDIO_ORIGIN}/crm?data=worst`, { waitUntil: "networkidle" });
-    await expect(page.getByText("Aleksandra Wiśniewska-Kowalczyk")).toBeVisible();
+    await expect(
+      page.getByRole("table").first().getByText("Aleksandra Wiśniewska-Kowalczyk"),
+    ).toBeVisible();
     await assertWcagAndZeroOverflow(page, "rf11-crm-worst-case");
 
     expect(consoleErrors).toEqual([]);

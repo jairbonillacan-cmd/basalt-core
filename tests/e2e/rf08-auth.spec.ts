@@ -59,9 +59,9 @@ test.describe("@rf08-auth — F1-003 Zero-Friction /login (Passkeys Conditional 
 
     await page.goto("/login", { waitUntil: "networkidle" });
 
-    // 1. Verificar encabezado y métodos Zero-Friction (Passkey, Apple, Google)
-    await expect(page.getByRole("heading", { level: 1 })).toContainText("Entra a eventos.now");
-    await expect(page.getByRole("button", { name: /Passkey/i })).toBeVisible();
+    // 1. Verificar encabezado y métodos Zero-Friction (Biométrico, Apple, Google)
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Entrar");
+    await expect(page.getByRole("button", { name: /Acceso biométrico/i })).toBeVisible();
     await expect(page.getByRole("button", { name: /Apple/i })).toBeVisible();
     await expect(page.getByRole("button", { name: /Google/i })).toBeVisible();
 
@@ -101,7 +101,7 @@ test.describe("@rf08-auth — F1-003 Zero-Friction /login (Passkeys Conditional 
     // 3. Probar correo worst-case (`break-ui`) y transición al paso OTP único
     const worstCaseEmail = "bartholomew.fitzgerald@northwind-industries-holdings.example.com";
     await emailInput.fill(worstCaseEmail);
-    await page.getByRole("button", { name: /Enviar código de 6 dígitos/i }).click();
+    await page.getByRole("button", { name: /^Continuar$/i }).click();
 
     // Verificar que existe estrictamente UN solo input OTP con `autocomplete="one-time-code"` e `inputmode="numeric"`
     const otpInputs = page.locator('input[autocomplete="one-time-code"]');

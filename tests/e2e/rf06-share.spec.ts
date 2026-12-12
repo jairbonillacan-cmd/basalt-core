@@ -58,7 +58,8 @@ test.describe("@rf06-share — F1-008 Canvas 2D Share Generators (1080x1080 + 10
     );
     expect(shareChunkBeforeClick).toEqual([]);
 
-    // 2. Pulsar "Compartir" en el primer boleto -> dispara lazy-load y genera PNG 1080x1080 (< 600ms)
+    // 2. Abrir menú ••• y pulsar "Compartir pase" -> dispara lazy-load y genera PNG 1080x1080 (< 600ms)
+    await page.getByTestId("ticket-more-btn-EV-9001-QRO").click();
     const shareBtn = page.getByTestId("share-ticket-btn-EV-9001-QRO");
     await expect(shareBtn).toBeVisible();
     await shareBtn.click();

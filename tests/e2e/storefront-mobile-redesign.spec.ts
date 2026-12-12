@@ -160,13 +160,22 @@ test.describe("@storefront-redesign — Clean shows.link-Style Mobile-First Stor
       expect(Math.abs(priceCenterY - btnCenterY)).toBeLessThan(28);
     }
 
-    // Adding 1 general ticket reveals centered checkout summary + mobile sticky bar
+    // Adding 1 general ticket reveals centered checkout summary; sticky bar shows ONLY when scrolled above summary (never covering promo input or duplicating Reserve)
     const generalTier = page.locator('[data-tier-kind="general"]').first();
     await generalTier.getByRole("button", { name: /Agregar/i }).click();
     await expect(page.locator("#summary-heading")).toBeVisible();
-    await expect(stickyBar).toBeVisible();
+
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.waitForTimeout(150);
+    const stickyPanel = stickyBar.locator("[data-open]");
+    await expect(stickyPanel).toHaveAttribute("data-open", "true");
     await expect(stickyBar.getByText("1 boleto")).toBeVisible();
-    await expect(stickyBar.getByRole("button", { name: /Reservar \(10 min\)/i })).toBeVisible();
+    await expect(stickyBar.getByRole("button", { name: /^Continuar$/i })).toBeVisible();
+
+    await stickyBar.getByRole("button", { name: /^Continuar$/i }).click();
+    await page.waitForTimeout(350);
+    await expect(stickyPanel).toHaveAttribute("data-open", "false");
+    await expect(page.locator("#promo-code-input")).toBeVisible();
 
     // Lightbox opens and closes cleanly
     await page.getByRole("button", { name: /Ampliar flyer/i }).click();

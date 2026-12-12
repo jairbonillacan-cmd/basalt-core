@@ -1034,12 +1034,11 @@ export function BoxOfficeWorkspace() {
             className="m-0 text-2xl font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-3xl"
             style={{ fontFamily: "var(--ev-font-display)", textWrap: "balance" }}
           >
-            Taquilla Presencial (Box Office)
+            Taquilla Presencial
           </h1>
 
           <p className="m-0 max-w-2xl text-sm text-[var(--ev-secondary)]">
-            Cobra en efectivo o Tap-to-Pay NFC, imprime boletos térmicos al instante y cuadra tu
-            corte de caja por turno.
+            Cobra en efectivo o Tap-to-Pay, emite boletos y cuadra tu caja por turno.
           </p>
         </div>
       </div>
@@ -1053,16 +1052,16 @@ export function BoxOfficeWorkspace() {
         />
       ) : null}
 
-      {/* KPIs del Turno Actual (tabular-nums) */}
+      {/* KPIs del Turno Actual: 2×2 en móvil, 4 cols en desktop */}
       <section
         aria-label="Resumen financiero del turno de taquilla"
-        className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"
+        className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4"
       >
-        <Surface elevation="lowest" className="min-w-0 space-y-1.5 p-4">
-          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Fondo inicial de caja</p>
+        <Surface elevation="lowest" className="min-w-0 space-y-1 p-3 sm:p-4">
+          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Fondo inicial</p>
           <p
             data-testid="bo-kpi-opening-float"
-            className="ev-tabular m-0 text-xl font-bold tracking-tight text-[var(--ev-on-bg)]"
+            className="ev-tabular m-0 text-base font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-xl"
           >
             {formatMxnCents(liveShiftSnapshot.openingFloatCents)}
           </p>
@@ -1071,45 +1070,45 @@ export function BoxOfficeWorkspace() {
           </p>
         </Surface>
 
-        <Surface elevation="lowest" className="min-w-0 space-y-1.5 p-4">
+        <Surface elevation="lowest" className="min-w-0 space-y-1 p-3 sm:p-4">
           <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">
-            Efectivo esperado en cajón
+            Efectivo en cajón
           </p>
           <p
             data-testid="bo-kpi-expected-cash"
-            className="ev-tabular m-0 text-xl font-bold tracking-tight text-[var(--ev-on-bg)]"
+            className="ev-tabular m-0 text-base font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-xl"
           >
             {formatMxnCents(liveShiftSnapshot.expectedCashInDrawerCents)}
           </p>
-          <p className="ev-tabular m-0 text-xs text-[var(--ev-secondary)]">
-            Ventas netas efectivo: {formatMxnCents(liveShiftSnapshot.cashNetCents)}
+          <p className="ev-tabular m-0 truncate text-xs text-[var(--ev-secondary)]">
+            Ventas: {formatMxnCents(liveShiftSnapshot.cashNetCents)}
           </p>
         </Surface>
 
-        <Surface elevation="lowest" className="min-w-0 space-y-1.5 p-4">
-          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Tap-to-Pay NFC neto</p>
+        <Surface elevation="lowest" className="min-w-0 space-y-1 p-3 sm:p-4">
+          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Tap-to-Pay</p>
           <p
             data-testid="bo-kpi-tap-net"
-            className="ev-tabular m-0 text-xl font-bold tracking-tight text-[var(--ev-on-bg)]"
+            className="ev-tabular m-0 text-base font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-xl"
           >
             {formatMxnCents(liveShiftSnapshot.tapToPayNetCents)}
           </p>
-          <p className="ev-tabular m-0 text-xs text-[var(--ev-secondary)]">
-            Venta neta total: {formatMxnCents(liveShiftSnapshot.totalNetSalesCents)}
+          <p className="ev-tabular m-0 truncate text-xs text-[var(--ev-secondary)]">
+            Total: {formatMxnCents(liveShiftSnapshot.totalNetSalesCents)}
           </p>
         </Surface>
 
-        <Surface elevation="lowest" className="min-w-0 space-y-1.5 p-4">
-          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Boletos del turno</p>
+        <Surface elevation="lowest" className="min-w-0 space-y-1 p-3 sm:p-4">
+          <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Boletos</p>
           <p
             data-testid="bo-kpi-tickets"
-            className="ev-tabular m-0 whitespace-nowrap text-base font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-lg"
+            className="ev-tabular m-0 text-sm font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-lg"
           >
             {liveShiftSnapshot.ticketsActiveCount} activos · {liveShiftSnapshot.ticketsRevokedCount}{" "}
             revocados
           </p>
-          <p className="ev-tabular m-0 text-xs text-[var(--ev-secondary)]">
-            Firma v{shift.keyVersion} {keyReadyVersion > 0 ? "activa" : "preparando"}
+          <p className="ev-tabular m-0 truncate text-xs text-[var(--ev-secondary)]">
+            Firma v{shift.keyVersion} {keyReadyVersion > 0 ? "activa" : "lista"}
           </p>
         </Surface>
       </section>
@@ -1205,7 +1204,7 @@ export function BoxOfficeWorkspace() {
                 maxLength={120}
                 value={buyerName}
                 onChange={(e) => setBuyerName(e.target.value)}
-                hint="Si se deja vacío se imprimirá como Cliente Taquilla (sanitizado ASCII para ESC/POS)."
+                hint="Opcional · si queda vacío se imprime como Cliente Taquilla."
                 placeholder="Ej. Sofía Velasco"
                 disabled={shift.status !== "open"}
               />
@@ -1637,11 +1636,10 @@ export function BoxOfficeWorkspace() {
                 id="bo-reconciliation-heading"
                 className="m-0 text-lg font-semibold text-[var(--ev-on-bg)]"
               >
-                Corte de Turno / Reconciliación de Caja
+                Corte de turno
               </h2>
               <p className="m-0 text-xs text-[var(--ev-muted)]">
-                Aritmética entera exacta en centavos: Efectivo esperado = Fondo inicial + Ventas
-                efectivo − Anulaciones efectivo.
+                Cuadra el efectivo del cajón al finalizar el turno.
               </p>
             </div>
 
