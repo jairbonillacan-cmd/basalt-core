@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 
-const STUDIO_ORIGIN = "http://localhost:3001";
+const STUDIO_ORIGIN = `http://localhost:${process.env.E2E_STUDIO_PORT ?? "3001"}`;
 
 async function assertWcagAndZeroOverflow(page: Page, screenshotPrefix: string) {
   // 1. Desktop 1280x900: 0px overflow + WCAG 2.2 AA en OLED Oscuro y Alabastro Claro

@@ -2,7 +2,8 @@ import { expect, test } from "@playwright/test";
 
 const PAID_EVENT_PATH = "/e/solaris-sessions-vinicola-el-marques";
 const FREE_EVENT_PATH = "/e/mesa-abierta-promotores-tech-mx";
-const STUDIO_ORIGIN = process.env.STUDIO_BASE_URL ?? "http://localhost:3001";
+const STUDIO_ORIGIN =
+  process.env.STUDIO_BASE_URL ?? `http://localhost:${process.env.E2E_STUDIO_PORT ?? "3001"}`;
 
 test.describe("@oleada1 — P0 Turnstile Runtime, Full Checkout, Free Event $0, SeatMap Session/Wheel & Auth Hydration", () => {
   test("@oleada1 exposes PUBLIC_TURNSTILE_SITE_KEY in /_public/config.json and sends X-Turnstile-Token on holds & login OTP", async ({

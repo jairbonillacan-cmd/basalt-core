@@ -88,7 +88,9 @@ test.describe("eventos.now S0-005 — Storefront /fees & Studio E2E + WCAG 2.2 A
     });
     page.on("pageerror", (err) => consoleErrors.push(err.message));
 
-    await page.goto("http://localhost:3001/", { waitUntil: "networkidle" });
+    await page.goto(`http://localhost:${process.env.E2E_STUDIO_PORT ?? "3001"}/`, {
+      waitUntil: "networkidle",
+    });
     await expect(page.locator("html")).toHaveAttribute("data-motion", "studio");
     const motionScale = await page.evaluate(() =>
       getComputedStyle(document.documentElement).getPropertyValue("--ev-motion-scale").trim(),

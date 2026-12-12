@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-const STUDIO_ORIGIN = "http://localhost:3001";
+const STUDIO_ORIGIN = `http://localhost:${process.env.E2E_STUDIO_PORT ?? "3001"}`;
 const SEEDED_EVENT_ID = "019b04a2-8c1e-7a21-b410-9f4a20260101";
 
 async function holdPointerOn(page: Page, locator: Locator, holdMs: number) {

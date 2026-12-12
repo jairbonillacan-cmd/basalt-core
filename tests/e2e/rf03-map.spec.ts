@@ -2,7 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 
 const EVENT_PATH = "/e/solaris-sessions-vinicola-el-marques";
-const STUDIO_ORIGIN = "http://localhost:3001";
+const STUDIO_ORIGIN = `http://localhost:${process.env.E2E_STUDIO_PORT ?? "3001"}`;
 const WCAG_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
 async function assertWcagAndZeroOverflow(page: Page, screenshotPrefix: string) {

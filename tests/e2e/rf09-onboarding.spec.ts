@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 
-const STUDIO_ONBOARDING_URL = "http://localhost:3001/onboarding";
+const STUDIO_ONBOARDING_URL = `http://localhost:${process.env.E2E_STUDIO_PORT ?? "3001"}/onboarding`;
 
 test.describe("@rf09-onboarding — F1-004 Studio /onboarding (0ms Motion, Trust Tiers 1-3, Stripe/MP OAuth & WCAG 2.2 AA)", () => {
   test("@rf09-onboarding verifies data-motion=studio 0ms, 3-step B2B onboarding, Trust Tiers 1-3 selector, Stripe/MP connect, 0px overflow and 0 axe-core violations", async ({
