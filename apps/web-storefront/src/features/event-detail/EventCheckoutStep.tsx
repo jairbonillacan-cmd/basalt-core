@@ -605,7 +605,7 @@ export default function EventCheckoutStep({
         ) : (
           <div className="space-y-2 text-xs text-[var(--ev-secondary)]">
             <p className="m-0">
-              Sesión Stripe lista por{" "}
+              Pago con tarjeta listo por{" "}
               <strong className="ev-tabular text-[var(--ev-on-bg)]">
                 {formatMxnCents(cents(order.buyerTotalCents))}
               </strong>
@@ -649,7 +649,7 @@ export default function EventCheckoutStep({
       data-testid="event-checkout-form"
       onSubmit={handleSubmitCheckout}
       noValidate
-      className="space-y-4 border-t border-[var(--ev-outline-variant)] pt-4"
+      className="ev-stage-enter space-y-4 border-t border-[var(--ev-outline-variant)] pt-4"
     >
       <div className="space-y-1">
         <h3 className="m-0 text-sm font-semibold text-[var(--ev-on-bg)]">

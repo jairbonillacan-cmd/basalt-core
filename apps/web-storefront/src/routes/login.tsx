@@ -4,7 +4,6 @@ import {
   Banner,
   BrandCoreLogo,
   Button,
-  Chip,
   Divider,
   Input,
   Surface,
@@ -392,18 +391,14 @@ function LoginPage() {
       aria-labelledby="login-heading"
       className="mx-auto flex w-full max-w-md flex-col items-center py-4 sm:py-10"
     >
-      <Surface elevation="low" className="w-full min-w-0 space-y-6 p-5 sm:p-7">
-        {/* Encabezado de marca OLED v2.2.0 */}
-        <div className="flex flex-col items-center space-y-3 text-center">
+      <Surface elevation="low" className="ev-stage-enter w-full min-w-0 space-y-6 p-5 sm:p-7">
+        {/* Encabezado limpio sin badge decorativo */}
+        <div className="flex flex-col items-center space-y-2.5 text-center">
           <BrandCoreLogo variant="stacked" size="sm" decorative />
-
-          <Chip liveDot tone="live">
-            Acceso sin contraseñas
-          </Chip>
 
           <h1
             id="login-heading"
-            className="text-2xl font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-[1.75rem]"
+            className="m-0 pt-1 text-2xl font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-[1.75rem]"
             style={{ fontFamily: "var(--ev-font-display)", textWrap: "balance" }}
           >
             {step === "otp"
@@ -413,10 +408,10 @@ function LoginPage() {
                 : "Entra a eventos.now"}
           </h1>
 
-          <p className="m-0 max-w-sm text-sm leading-relaxed text-[var(--ev-secondary)]">
+          <p className="m-0 max-w-xs text-sm leading-relaxed text-[var(--ev-secondary)]">
             {step === "otp"
-              ? "Ingresa el código único de 6 dígitos para abrir tu billetera y vincular compras previas."
-              : "Tus boletos comprados como invitado aparecen automáticamente al verificar tu correo."}
+              ? "Escribe el código de 6 dígitos que enviamos a tu correo."
+              : "Tus boletos aparecen automáticamente al verificar tu correo."}
           </p>
         </div>
 

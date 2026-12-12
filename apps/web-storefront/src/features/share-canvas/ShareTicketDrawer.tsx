@@ -11,7 +11,7 @@
  * - Cumple Modern Web Guidance (`<dialog>` nativo, live region activa dentro del diálogo, WCAG 2.2 AA).
  */
 
-import { Button, Chip, Dialog } from "@eventos/ui";
+import { Button, Dialog } from "@eventos/ui";
 import { Download, Share2, ShieldCheck, Smartphone, Square } from "lucide-react";
 import {
   useCallback,
@@ -362,9 +362,7 @@ export default function ShareTicketDrawer({ open, ticket, onClose }: ShareTicket
             </div>
 
             <figcaption className="flex w-full min-w-0 flex-wrap items-center justify-between gap-2 text-xs text-[var(--ev-secondary)]">
-              <Chip tone="live" liveDot>
-                Generada en tu dispositivo
-              </Chip>
+              <span>Sin código QR privado</span>
               <span
                 data-testid="share-render-ms"
                 data-render-ms={preview ? String(preview.image.renderMs) : ""}
@@ -385,10 +383,10 @@ export default function ShareTicketDrawer({ open, ticket, onClose }: ShareTicket
             />
             <p className="m-0 min-w-0">
               <strong className="font-semibold text-[var(--ev-on-bg)]">
-                Boleto protegido contra clonación:
+                Seguro para compartir:
               </strong>{" "}
-              esta imagen omite tu código QR y firma Ed25519 privados. Solo muestra metadatos
-              públicos del show y la orden parcial{" "}
+              esta imagen omite tu código QR privado y solo muestra datos públicos del show y la
+              orden parcial{" "}
               <span className="ev-tabular font-semibold text-[var(--ev-on-bg)]">{maskedOrder}</span>.
             </p>
           </div>

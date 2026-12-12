@@ -237,7 +237,7 @@ export default function WaitingRoomPanel({
       <Surface
         elevation="low"
         aria-labelledby={headingId}
-        className="min-w-0 space-y-5 p-4 sm:p-6"
+        className="ev-stage-enter min-w-0 space-y-5 p-4 sm:p-6"
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1 space-y-1">
@@ -271,8 +271,8 @@ export default function WaitingRoomPanel({
                 Es tu turno para comprar
               </p>
               <p className="m-0 text-xs leading-relaxed text-[var(--ev-secondary)] text-pretty">
-                Tu pase firmado está activo en esta sesión. Entra ahora para elegir tus lugares
-                antes de que la cuenta regresiva llegue a 00:00.
+                Tu lugar está activo en esta sesión. Entra ahora para elegir tus boletos antes de
+                que termine el reloj.
               </p>
             </div>
 

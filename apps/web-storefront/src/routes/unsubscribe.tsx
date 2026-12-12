@@ -1,4 +1,4 @@
-import { Banner, Button, Chip, Surface } from "@eventos/ui";
+import { Banner, Button, Surface } from "@eventos/ui";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 
@@ -84,7 +84,7 @@ function UnsubscribePage() {
       className="mx-auto max-w-xl space-y-6 py-6 sm:py-10"
     >
       <div className="space-y-2">
-        <Chip tone="neutral">Derechos ARCO · LFPDPPP</Chip>
+        <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">Derechos ARCO · LFPDPPP</p>
         <h1
           id="unsubscribe-heading"
           className="m-0 text-2xl font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-3xl"

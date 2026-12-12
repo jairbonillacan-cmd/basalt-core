@@ -13,8 +13,8 @@ export default function TicketsEmptyState({ scope }: TicketsEmptyStateProps) {
       title={isUpcoming ? "Aún no tienes boletos próximos" : "Sin historial de eventos pasados"}
       description={
         isUpcoming
-          ? "Cuando compres tus boletos o aceptes una cortesía en eventos.now, aparecerán aquí listos con QR Ed25519 offline."
-          : "Los boletos escaneados de shows anteriores se archivarán aquí con su registro de acceso."
+          ? "Cuando compres tus boletos o recibas una cortesía en eventos.now, aparecerán aquí listos para escanear."
+          : "Los boletos escaneados de shows anteriores se archivarán aquí."
       }
       action={
         <Link

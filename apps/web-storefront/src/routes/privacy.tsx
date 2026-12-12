@@ -1,4 +1,4 @@
-import { Breadcrumb, Chip, Surface } from "@eventos/ui";
+import { Breadcrumb, Surface } from "@eventos/ui";
 import { Link, createFileRoute } from "@tanstack/react-router";
 
 export const Route = createFileRoute("/privacy")({
@@ -26,13 +26,8 @@ function PrivacyPolicyPage() {
         ]}
       />
 
-      <header className="space-y-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <Chip tone="live" liveDot>
-            LFPDPPP · México
-          </Chip>
-          <Chip tone="neutral">Derechos ARCO</Chip>
-        </div>
+      <header className="space-y-2.5">
+        <p className="m-0 text-xs font-medium text-[var(--ev-muted)]">LFPDPPP · México · Derechos ARCO</p>
         <h1
           className="m-0 text-3xl font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-4xl"
           style={{ fontFamily: "var(--ev-font-display)", textWrap: "balance" }}

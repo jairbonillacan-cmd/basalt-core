@@ -144,7 +144,7 @@ function isSeatDeltaWireFrame(raw: unknown): raw is SeatDeltaWireFrame {
 const VIEW_TABS: readonly TabItem<SeatMapViewMode>[] = [
   {
     value: "canvas",
-    label: "Mapa visual (LOD)",
+    label: "Plano",
     icon: <Layers className="size-4" aria-hidden="true" />,
   },
   {
@@ -155,9 +155,9 @@ const VIEW_TABS: readonly TabItem<SeatMapViewMode>[] = [
 ];
 
 const LOD_LABELS: Readonly<Record<0 | 1 | 2, string>> = {
-  0: "LOD 0 · Secciones",
-  1: "LOD 1 · Filas",
-  2: "LOD 2 · Asientos",
+  0: "Secciones",
+  1: "Filas",
+  2: "Asientos",
 };
 
 export default function SeatMapPanel({
@@ -875,7 +875,7 @@ export default function SeatMapPanel({
       elevation="low"
       data-testid="seat-map-panel"
       aria-labelledby="seat-map-panel-heading"
-      className="min-w-0 space-y-5 p-4 sm:p-5"
+      className="ev-stage-enter min-w-0 space-y-5 p-4 sm:p-5"
       style={{
         contentVisibility: "auto",
         containIntrinsicSize: "auto 640px",
@@ -885,37 +885,30 @@ export default function SeatMapPanel({
         {liveStatus}
       </p>
 
-      {/* Encabezado del panel */}
+      {/* Encabezado limpio sin jerga técnica */}
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--ev-outline-variant)] pb-4">
         <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <Chip liveDot tone="live">
-              Tiempo real · seq {scene.seq}
-            </Chip>
-            <Chip tone="neutral" mono>
-              {scene.seats.length.toLocaleString("es-MX")} localidades
-            </Chip>
-          </div>
           <h3
             id="seat-map-panel-heading"
             className="m-0 text-lg font-bold tracking-tight text-[var(--ev-on-bg)]"
             style={{ fontFamily: "var(--ev-font-display)" }}
           >
-            Mapa interactivo · {eventTitle}
+            Elige tus asientos · {eventTitle}
           </h3>
-          <p className="m-0 text-xs text-[var(--ev-secondary)]">
-            {scene.venueName} · Zoom/pan LOD o selección 100% por teclado con WCAG 2.2 AA.
+          <p className="ev-tabular m-0 text-xs text-[var(--ev-secondary)]">
+            {scene.venueName} · {scene.seats.length.toLocaleString("es-MX")} localidades disponibles
           </p>
         </div>
 
         <Button
           variant="surface"
           size="sm"
+          shape="pill"
           onClick={onClose}
           leftIcon={<X className="size-4" aria-hidden="true" />}
           aria-label="Cerrar mapa de asientos"
         >
-          Cerrar mapa
+          Cerrar
         </Button>
       </div>
 
@@ -1084,15 +1077,15 @@ export default function SeatMapPanel({
         <div className="min-w-0 flex-1 space-y-1">
           <p className="m-0 text-xs font-semibold text-[var(--ev-on-bg)]">
             {selectedSeatsDetail.length === 0
-              ? "Selecciona asientos desde el plano o con teclado ARIA"
+              ? "Selecciona asientos en el plano o por teclado"
               : `${selectedSeatsDetail.length} ${selectedSeatsDetail.length === 1 ? "asiento seleccionado" : "asientos seleccionados"}: ${selectedSeatLabels.join(", ")}`}
           </p>
           <p className="ev-tabular m-0 text-xs text-[var(--ev-secondary)]">
-            Subtotal localidades:{" "}
+            Subtotal:{" "}
             <strong className="text-[var(--ev-on-bg)]">
               {formatMxnCents(cents(totalSelectedCents))}
             </strong>
-            {activeLock ? ` · Bloqueo activo (${activeLock.seatLockId.slice(0, 8)})` : " · Hold 10 min"}
+            {activeLock ? ` · Reserva activa (${activeLock.seatLockId.slice(0, 8)})` : " · Reserva 10 min"}
           </p>
         </div>
 
@@ -1101,6 +1094,7 @@ export default function SeatMapPanel({
             <Button
               variant="surface"
               size="sm"
+              shape="pill"
               loading={lockSubmitting}
               onClick={handleReleaseSeatLocks}
               data-testid="seat-map-release-lock"
@@ -1111,6 +1105,7 @@ export default function SeatMapPanel({
             <Button
               variant="primary"
               size="sm"
+              shape="pill"
               disabled={selectedSeatLabels.length === 0}
               loading={lockSubmitting}
               onClick={handleConfirmSeatLock}

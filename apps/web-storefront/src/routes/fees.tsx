@@ -105,26 +105,18 @@ function FeesCalculatorPage() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-12 py-2 sm:py-6">
-      {/* Encabezado */}
-      <header className="space-y-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <Chip liveDot tone="live">
-            Cero cargos ocultos · PROFECO
-          </Chip>
-          <Chip tone="neutral">Cálculo exacto al centavo en MXN</Chip>
-        </div>
-
+      {/* Encabezado editorial limpio */}
+      <header className="space-y-2.5">
         <h1
-          className="text-3xl font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-4xl"
+          className="m-0 text-3xl font-bold tracking-tight text-[var(--ev-on-bg)] sm:text-4xl"
           style={{ fontFamily: "var(--ev-font-display)", textWrap: "balance" }}
         >
-          Tarifas transparentes al centavo
+          Tarifas transparentes
         </h1>
 
-        <p className="max-w-2xl text-base leading-relaxed text-[var(--ev-secondary)]">
-          Vendes hoy, cobras hoy directamente en tu cuenta Stripe Connect o Mercado Pago. Simula
-          exactamente cuánto paga tu asistente, cuánto IVA 16 % corresponde y cuánto ahorran pagando
-          con SPEI.
+        <p className="m-0 max-w-2xl text-base leading-relaxed text-[var(--ev-secondary)]">
+          Vendes hoy, cobras hoy directamente en Stripe Connect o Mercado Pago. Simula al centavo
+          cuánto paga tu público, el IVA 16 % y el ahorro con SPEI.
         </p>
       </header>
 
@@ -265,7 +257,7 @@ function FeesCalculatorPage() {
                           : "Servicio eventos.now (5% + $5/u)",
                       amount: formatMxnCents(b.platformFeeCents),
                       tooltip:
-                        "Comisión tecnológica facturable (CFDI 4.0) que cubre infraestructura edge, antifraude y QR Ed25519.",
+                        "Comisión tecnológica facturable (CFDI 4.0) que cubre infraestructura, antifraude y emisión segura de boletos.",
                     },
                     {
                       id: "gateway-fee",
@@ -418,7 +410,7 @@ function FeesCalculatorPage() {
             summary="¿Cuánto cuestan los eventos gratuitos y las cortesías?"
           >
             Los eventos con entrada libre y las cortesías emitidas desde Promoter Studio tienen costo
-            de $0.00 MXN: cero comisiones, cero IVA y firma criptográfica Ed25519 incluida.
+            de $0.00 MXN: cero comisiones, cero IVA y boletos QR verificados incluidos.
           </Details>
         </div>
       </section>

@@ -32,6 +32,9 @@ export interface TicketPassProps {
   interactive?: boolean;
   /** Slot para renderizar el QR real Ed25519 */
   qrSlot?: ReactNode;
+  /** Acción opcional al tocar el código QR (ej. abrir modo brillo en puerta) */
+  onQrClick?: (() => void) | undefined;
+  qrActionLabel?: string | undefined;
   actions?: ReactNode;
   className?: string;
 }
@@ -47,7 +50,7 @@ const STATUS_META: Record<
     dimQr?: boolean;
   }
 > = {
-  valid: { chipLabel: "Ed25519 Activo", tone: "live" },
+  valid: { chipLabel: "Activo", tone: "live" },
   scanned: {
     chipLabel: "Escaneado",
     tone: "live",
@@ -106,6 +109,8 @@ export function TicketPass({
   stampSublabel,
   interactive = true,
   qrSlot,
+  onQrClick,
+  qrActionLabel,
   actions,
   className,
 }: TicketPassProps) {
@@ -159,7 +164,7 @@ export function TicketPass({
               </div>
             ) : null}
             <div>
-              <dt className="text-[0.6875rem] font-medium text-[var(--ev-muted)] uppercase">Firma offline</dt>
+              <dt className="text-[0.6875rem] font-medium text-[var(--ev-muted)] uppercase">Folio</dt>
               <dd className="ev-tabular m-0 inline-flex items-center gap-1 text-xs text-[var(--ev-secondary)]">
                 <ShieldCheck className="size-3.5 text-[var(--ev-success)]" aria-hidden="true" />
                 {code}
@@ -185,30 +190,41 @@ export function TicketPass({
             ) : null}
           </dl>
 
-          <div
-            className={cn(
-              "relative flex size-24 shrink-0 items-center justify-center rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-white p-2 text-black",
-              meta.dimQr && "opacity-35 grayscale",
-            )}
-          >
-            {qrSlot ?? <QrCode className="size-16" aria-label={`Código QR ${code}`} />}
+          {onQrClick && !meta.dimQr ? (
+            <button
+              type="button"
+              onClick={onQrClick}
+              aria-label={qrActionLabel ?? `Ampliar código QR de ${eventTitle}`}
+              className="ev-btn relative flex size-24 shrink-0 cursor-pointer items-center justify-center rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-white p-2 text-black"
+            >
+              {qrSlot ?? <QrCode className="size-16" aria-label={`Código QR ${code}`} />}
+            </button>
+          ) : (
+            <div
+              className={cn(
+                "relative flex size-24 shrink-0 items-center justify-center rounded-[var(--ev-radius-md)] border border-[var(--ev-outline-variant)] bg-white p-2 text-black",
+                meta.dimQr && "opacity-35 grayscale",
+              )}
+            >
+              {qrSlot ?? <QrCode className="size-16" aria-label={`Código QR ${code}`} />}
 
-            {meta.stamp && meta.dimQr ? (
-              <span
-                className={cn(
-                  "pointer-events-none absolute -rotate-10 rounded-[0.625rem] border-2 border-dashed px-2 py-1 text-center shadow-[var(--ev-shadow-xs)]",
-                  meta.stampClass,
-                )}
-              >
-                <span className="ev-display block text-[0.5625rem] leading-tight font-bold tracking-wider uppercase">
-                  {meta.stamp}
+              {meta.stamp && meta.dimQr ? (
+                <span
+                  className={cn(
+                    "pointer-events-none absolute -rotate-10 rounded-[0.625rem] border-2 border-dashed px-2 py-1 text-center shadow-[var(--ev-shadow-xs)]",
+                    meta.stampClass,
+                  )}
+                >
+                  <span className="ev-display block text-[0.5625rem] leading-tight font-bold tracking-wider uppercase">
+                    {meta.stamp}
+                  </span>
+                  <span className="ev-tabular mt-0.5 block text-[0.5rem] leading-none opacity-85">
+                    {stampSublabel ?? meta.defaultSub}
+                  </span>
                 </span>
-                <span className="ev-tabular mt-0.5 block text-[0.5rem] leading-none opacity-85">
-                  {stampSublabel ?? meta.defaultSub}
-                </span>
-              </span>
-            ) : null}
-          </div>
+              ) : null}
+            </div>
+          )}
         </div>
 
         <div className="mt-auto flex flex-nowrap items-center justify-between gap-2 border-t border-[var(--ev-outline-variant)] pt-3">

@@ -300,7 +300,7 @@ export default function EventWaitlistResalePanel({
     <Surface
       elevation="low"
       data-testid="event-waitlist-resale-panel"
-      className="min-w-0 space-y-4 p-4 sm:p-5"
+      className="ev-stage-enter min-w-0 space-y-4 p-4 sm:p-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -325,7 +325,7 @@ export default function EventWaitlistResalePanel({
             Reventa oficial ({listings.length})
           </Button>
         </div>
-        <Chip tone="success">Tope precio nominal</Chip>
+        {section === "resale" ? <Chip tone="success">Precio justo garantizado</Chip> : null}
       </div>
 
       {section === "waitlist" ? (

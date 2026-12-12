@@ -165,6 +165,7 @@ export default function TicketActionsDialog({
     <Dialog
       open={open}
       onClose={onClose}
+      animation="spring-pop"
       title={mode === "transfer" ? "Transferir boleto" : "Poner en reventa oficial"}
       description={
         mode === "transfer"
